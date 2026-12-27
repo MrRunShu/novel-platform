@@ -1,5 +1,5 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, useId, watch } from "vue";
-import { STAGE_ROUTE } from "../labels/stageRoute.js";
+import { STAGE_PANEL, STAGE_ROUTE } from "../labels/stageRoute.js";
 import { lineInk, scaleOf } from "../ui/index.js";
 import { KIND_KEYS, OTHERS_VIEW, cut } from "./stageStory.js";
 import { ALL, layoutStageRoute } from "./stageLayout.js";
@@ -169,7 +169,7 @@ export default {
       sub: props.draft?.kind === "stage" ? STAGE_ROUTE.settling : STAGE_ROUTE.notSettled,
     }));
     return {
-      box, map, size, hillId, dragging, startText, seedling, STAGE_ROUTE, ALL,
+      box, map, size, hillId, dragging, startText, seedling, STAGE_PANEL, STAGE_ROUTE, ALL,
       pan, openSeg, onWheel, onDown, onDrag, onUp, onClickCapture, onKey, onFocusIn, onChapter,
       px, at, fade, color, kind, dotTip, asideTip, cut, lineInk,
     };
@@ -197,7 +197,7 @@ export default {
           <div class="sr-zone" :class="{ 'sr-zone--alt': z.alt }" :style="{ left: px(z.x), width: px(z.width) }"></div>
           <button type="button" class="sr-rule" :class="{ 'sr-rule--alt': z.alt }" :data-tip="STAGE_ROUTE.stageTip" :aria-label="STAGE_ROUTE.stageLabel(z.stage.no, z.stage.name)"
                   :style="{ left: px(z.x), width: px(z.width), paddingLeft: px(z.indent) }" @click="$emit('stage', z.stage.id)">
-            <span class="sr-no">{{ z.stage.no }}</span><span class="sr-rule__name ui-serif">{{ z.stage.name }}</span><span v-if="z.range" class="sr-rule__sub">{{ STAGE_ROUTE.span(...z.range) }}</span></button>
+            <span class="sr-no">{{ z.stage.no }}</span><span class="sr-rule__name ui-serif">{{ z.stage.name || STAGE_PANEL.noName }}</span><span v-if="z.range" class="sr-rule__sub">{{ STAGE_ROUTE.span(...z.range) }}</span></button>
         </template>
 
         <template v-for="g in map.segs" :key="g.key">
@@ -256,7 +256,7 @@ export default {
         </template>
 
         <div v-for="e in map.ends" :key="'e' + e.stage.id" class="sr-end" :class="[{ 'sr-end--todo': !e.done }, e.side && 'sr-end--' + e.side]" :style="at(e)"><i></i>
-          <em :style="fade(e.fade)"><s>{{ STAGE_ROUTE.end(e.stage.no) }}</s><small v-if="e.stage.outcome">{{ e.stage.outcome }}</small><span v-if="e.stage.ending || !e.done" class="ui-serif">{{ e.stage.ending || STAGE_ROUTE.noEnding }}</span></em></div>
+          <em :style="fade(e.fade)"><s>{{ STAGE_ROUTE.end(e.stage.no) }}</s><small v-if="e.stage.outcome && !e.bare" :style="{ maxWidth: e.most ? px(e.most) : null }">{{ e.stage.outcome }}</small><span v-if="(e.stage.ending || !e.done) && !e.bare" class="ui-serif" :style="{ maxWidth: e.most && e.most < 130 ? px(e.most) : null }">{{ e.stage.ending || STAGE_ROUTE.noEnding }}</span></em></div>
         <button v-if="map.plus" type="button" class="sr-plus" data-walk :data-tip="STAGE_ROUTE.nextStage" :aria-label="STAGE_ROUTE.nextStage" :style="at(map.plus)" @click="$emit('next', { kind: 'stage', chapterId: '' })">+</button>
       </div>
       <template v-if="map.over && !map.moving">

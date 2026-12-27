@@ -144,8 +144,9 @@
 .sr-end em { position: absolute; left: 0; bottom: 14px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; font-style: normal; white-space: nowrap; }
 .sr-end s { color: var(--ui-deep); font-size: var(--ui-fs-11-5); font-weight: 700; line-height: 16px; }
 .sr-end span { max-width: 10em; font-size: var(--ui-fs-13); line-height: 20px; overflow: hidden; text-overflow: ellipsis; }
-.sr-end small { color: var(--ui-muted); font-size: var(--ui-fs-11); line-height: 14px; }
+.sr-end small { color: var(--ui-muted); font-size: var(--ui-fs-11); line-height: 14px; overflow: hidden; text-overflow: ellipsis; }
 .sr-end--last em { transform: translateX(-80%); }
+.sr-end--after em { transform: translateX(-20%); }
 .sr-end--left em { transform: translateX(-96%); align-items: flex-end; }
 .sr-end--start > i { left: -9px; top: -9px; width: 18px; height: 18px; border: 5px solid var(--ui-deep); background: var(--ui-surface); }
 .sr-end--start em { left: -14px; bottom: -22px; width: 118px; transform: translateX(-100%); align-items: flex-end; color: var(--ui-deep); font-weight: 700; text-align: right; white-space: normal; }
@@ -230,6 +231,28 @@
 .sr-turnrow { display: flex; align-items: center; gap: 8px; min-height: 20px; }
 .sr-change { display: grid; grid-template-columns: 1fr 18px 1fr; gap: 6px; align-items: center; padding: 8px 10px; border-radius: var(--ui-r-12); background: var(--ui-bg); font-size: var(--ui-fs-13); line-height: 21px; }
 .sr-change s { display: block; color: var(--ui-muted); font-family: var(--ui-font); font-size: var(--ui-fs-11-5); }
+
+/* 阶段卡能改的几格（StageFacts.js） */
+.sr button:disabled { cursor: default; opacity: 0.45; }
+.sr-stage__hint { margin-bottom: 6px; color: var(--ui-muted); font-size: var(--ui-fs-12); }
+.sr-stage__error { margin-bottom: 6px; color: var(--ui-err-text); font-size: var(--ui-fs-12); line-height: 18px; }
+.sr .sr-panel__title.ui-edit__view { padding: 0; font-family: var(--ui-font-work); font-size: var(--ui-fs-15); font-weight: 600; line-height: 22px; cursor: text; overflow: hidden; }
+.sr button.sr-edit { display: block; width: 100%; box-sizing: border-box; padding: 0 4px; margin: 0 -4px; border-bottom: 1px dashed var(--ui-dashed); border-radius: 6px 6px 0 0; font-family: var(--ui-font-work); font-size: var(--ui-fs-14); line-height: 24px; white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.sr button.sr-edit:hover { background: rgba(31, 42, 36, 0.06); box-shadow: none; }
+.sr button.sr-edit--none { color: var(--ui-faint); font-family: var(--ui-font); }
+.sr-ways { display: flex; flex-wrap: wrap; gap: 4px; }
+.sr .sr-ways button { padding: 2px 9px; border-radius: var(--ui-r-pill); box-shadow: inset 0 0 0 1px var(--ui-line-paper); font-size: var(--ui-fs-12); line-height: 20px; }
+.sr .sr-ways button:hover:enabled { background: var(--ui-soft-2); }
+.sr .sr-ways button[aria-checked="true"] { background: var(--ui-soft); box-shadow: inset 0 0 0 1px var(--ui-mid-green); color: var(--ui-deep); font-weight: 700; }
+.sr-paces.ui-seg { padding: 2px; background: var(--ui-map-seg); box-shadow: inset 0 0 0 1px var(--ui-map-seg-line); }
+.sr .sr-paces .ui-seg__opt { min-height: 24px; padding: 2px 11px; border-radius: var(--ui-r-pill); color: var(--ui-ink-2); line-height: 20px; }
+.sr .sr-paces .ui-seg__opt--on { background: var(--ui-surface); color: var(--ui-ink); font-weight: 700; box-shadow: 0 1px 3px rgba(31, 42, 36, 0.14); }
+.sr-turnrow > span { flex: 1; min-width: 0; }
+.sr .sr-swap { flex: none; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--ui-surface); box-shadow: inset 0 0 0 1px var(--ui-ring); color: var(--ui-deep); }
+.sr .sr-swap:hover:enabled { background: var(--ui-soft); }
+.sr-swap svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.25s; }
+.sr-swap:hover:enabled svg { transform: rotate(50deg); }
+.sr .sr-link--quiet { border-bottom-color: rgba(74, 82, 76, 0.35); color: var(--ui-ink-2); font-weight: 400; }
 
 /* ---- 停在线上的小卡片、停在按钮上的说明 ---- */
 .sr-linecard { position: fixed; z-index: var(--ui-z-dropdown); box-sizing: border-box; width: 320px; padding: 12px 14px; border-radius: var(--ui-r-14); background: var(--ui-surface); box-shadow: 0 12px 32px rgba(31, 42, 36, 0.2), 0 0 0 1px var(--ui-line); font-size: var(--ui-fs-13); line-height: 20px; pointer-events: none; animation: sr-in 0.16s ease-out; }

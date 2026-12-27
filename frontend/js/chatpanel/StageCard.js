@@ -1,8 +1,8 @@
 import { computed, ref } from "vue";
 import { COMMON, OUTCOMES, SLOW, STAGE_PACES } from "../labels/base.js";
-import { RefPicker, Segmented } from "../ui/index.js";
-import { EditText, OpinionBar, SaidLine } from "./IdeaParts.js";
-import { canAskTurn, cellOf, finishAnswer, isAddedTurn, refsOf, stageAnswer, turnsOf } from "./ideaEdits.js";
+import { RefPicker, SayBar, Segmented } from "../ui/index.js";
+import { EditText, SaidLine } from "./IdeaParts.js";
+import { cellOf, finishAnswer, isAddedTurn, refsOf, stageAgain, stageAnswer, turnsOf } from "./ideaEdits.js";
 import { IDEA } from "./labels.js";
 import { usePanel } from "./panelContext.js";
 
@@ -12,7 +12,7 @@ const CELLS = ["name", "situation", "goal"];
 // 给已经定下的阶段加一个转折点时也是它，只有转折点那一格。
 // card.last 是上一个阶段 { name, before }，不知道就没有。draft 见 ideaEdits.js。
 export default {
-  components: { EditText, OpinionBar, RefPicker, SaidLine, Segmented },
+  components: { EditText, RefPicker, SaidLine, SayBar, Segmented },
   props: { card: { type: Object, required: true }, draft: { type: Object, required: true }, busy: Boolean },
   emits: ["answer"],
   setup(props, { emit }) {
@@ -45,14 +45,13 @@ export default {
     }
 
     function again(key) {
-      const text = key === "redo" ? props.draft.opinion.trim() : "";
-      props.draft.asked = { key, text };
-      emit("answer", { key, text });
+      const reply = stageAgain(idea.value, props.draft, key);
+      props.draft.asked = reply;
+      emit("answer", reply);
     }
     const yes = () => emit("answer", stageAnswer(idea.value, props.draft));
     const finish = () => emit("answer", finishAnswer(idea.value, props.draft));
-    const askable = computed(() => added.value || canAskTurn(idea.value));
-    return { idea, locked, added, cell, set, slow, turns, setTurn, dropTurn, writeTurn, refGroups, picker, chosen, drop, toggle, openPicker, again, yes, finish, askable, CELLS, COMMON, IDEA, OUTCOMES, STAGE_PACES };
+    return { idea, locked, added, cell, set, slow, turns, setTurn, dropTurn, writeTurn, refGroups, picker, chosen, drop, toggle, openPicker, again, yes, finish, CELLS, COMMON, IDEA, OUTCOMES, STAGE_PACES };
   },
   template: `
     <div class="ch-leaf__body">
@@ -80,17 +79,17 @@ export default {
           <span class="ch-fld__k">{{ IDEA.cells.turns }}</span>
           <div class="ch-turns">
             <div v-for="(t, i) in turns" :key="i" class="ch-turn"><i class="ui-turnmk" aria-hidden="true"></i><EditText :model-value="t.text" :label="IDEA.cells.turns" :hint="IDEA.turnHint" :busy="busy" @update:model-value="setTurn(i, $event)" />
-              <button v-if="!i && askable" type="button" class="ch-rr" :title="IDEA.another" :aria-label="IDEA.another" :disabled="locked" @click="again('turn')">
+              <button v-if="!i" type="button" class="ch-rr" :title="IDEA.another" :aria-label="IDEA.another" :disabled="locked" @click="again('turn')">
                 <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M15.6 10.4a5.7 5.7 0 1 1-1.7-4.4M14.4 2.8v3.5h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
               <button v-if="!added" type="button" class="ch-x" :disabled="busy" @click="dropTurn(i)">{{ COMMON.remove }}</button></div>
             <div v-if="turns.length" class="ch-say">{{ added ? idea.body.why : IDEA.turnNote }}</div>
             <div v-else class="ch-noturn"><span class="ch-say">{{ IDEA.noTurn }}</span>
-              <button v-if="askable" type="button" class="ch-x ch-x--go" :disabled="locked" @click="again('turn')">{{ IDEA.askTurn }}</button><button type="button" class="ch-x ch-x--go" :disabled="busy" @click="writeTurn">{{ IDEA.writeTurn }}</button></div>
+              <button type="button" class="ch-x ch-x--go" :disabled="locked" @click="again('turn')">{{ IDEA.askTurn }}</button><button type="button" class="ch-x ch-x--go" :disabled="busy" @click="writeTurn">{{ IDEA.writeTurn }}</button></div>
           </div>
         </template>
       </div>
       <SaidLine :said="idea.said" />
-      <OpinionBar v-model="draft.opinion" :hint="IDEA.stageOpinion" :busy="locked" @submit="again('redo')" />
+      <SayBar v-model="draft.opinion" :hint="IDEA.stageOpinion" :label="IDEA.opinion" :submit="IDEA.redo" :busy="locked" @submit="again('redo')" />
       <RefPicker v-if="picker" :anchor="picker" :groups="refGroups" :chosen="chosen.map((r) => r.ref)" @toggle="toggle" @close="picker = null" />
     </div>
     <div class="ch-acts"><span class="ui-sp"></span>

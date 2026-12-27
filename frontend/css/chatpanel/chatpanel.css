@@ -39,6 +39,7 @@
 .ch-ses__none { padding: 22px; text-align: center; font-size: var(--ui-fs-13); color: var(--ui-muted); }
 
 /* 记录：短的时候贴着下面，长了自己滚 */
+.ch-top { flex: none; margin-bottom: 4px; }
 .ch-logwrap { position: relative; flex: 1 1 0; min-height: 96px; display: flex; flex-direction: column; }
 .ch-box { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
 .ch .ch-box:focus-visible { outline-offset: -2px; border-radius: var(--ui-r-8); }
@@ -190,7 +191,7 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-sec__do { align-self: flex-start; min-height: var(--ui-hit-2); margin: 2px 0; }
 
 /* 等你动手的一张 */
-.ch-dock { flex: 0 2 auto; min-height: 0; align-self: center; width: calc(100% + 8px); max-width: 768px; display: flex; flex-direction: column; gap: 4px; margin: 0 -4px 10px; }
+.ch-dock { flex: 0 1.7 auto; min-height: 0; align-self: center; width: calc(100% + 8px); max-width: 768px; display: flex; flex-direction: column; gap: 4px; margin: 0 -4px 10px; }
 .ch-leaf {
   --ch-leaf-bg: var(--ui-surface);
   position: relative; flex: 0 1 auto; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; max-height: 580px; overflow-y: auto; padding: 12px 14px 0;

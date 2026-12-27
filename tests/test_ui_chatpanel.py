@@ -180,6 +180,7 @@ def test_opening_a_report_section_does_not_jump_to_the_end(show):
     g, area = show("auto")
     more = area.locator(".ch-sec__more").first
     area.locator(".ch-rp__head").scroll_into_view_if_needed()
+    g.page.wait_for_timeout(300)  # 离底很近，先让它贴到最新
     y = area.locator(".ch-sec__label", has_text="AI 代选").bounding_box()["y"]
     more.click()
     g.page.wait_for_timeout(200)
@@ -274,7 +275,7 @@ def test_turning_points_can_be_swapped_dropped_and_written(show):
     leaf = area.locator(".ch-leaf")
     leaf.get_by_role("button", name="换一个").click()
     leaf.get_by_role("button", name="换一个").and_(leaf.locator(":enabled")).wait_for()
-    assert calls(g, "card")[-1] == {"id": "idea:s1", "key": "turn", "text": ""}
+    assert calls(g, "card")[-1] == {"id": "idea:s1", "key": "turn", "text": "", "body": {}}
     leaf.get_by_role("button", name="删除").click()
     leaf.get_by_text("本阶段不设转折点").wait_for()
     leaf.get_by_role("button", name="自己写").click()
@@ -364,6 +365,7 @@ def test_ideas_for_a_chapter_are_ticked_rewritten_and_swapped(show):
         "id": "idea:c1",
         "key": "redo",
         "text": "少打架",
+        "body": {"picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}]},  # 改过的，AI 看得到
         "keep": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了"}],
     }
     assert leaf.get_by_label("自行填写本章内容").input_value() == "少打架"  # 新的一批到了才清
@@ -562,7 +564,6 @@ def test_report_folds_when_new_work_starts_and_stays_folded(show):
     area.locator(".ch-rp").wait_for(state="detached")
     # 刚出来的一行，浏览器排过以后才读得到字（content-visibility），所以等到字对上
     area.locator(".ch-pg__text", has_text=re.compile("^第 1 章 · 正在写正文$")).wait_for()
-    assert area.get_by_role("button", name="定第 5 章").is_disabled()
     area.locator(".ch-stop").click()
     assert "stop-job" in g.log()
     g.page.wait_for_timeout(100)
@@ -629,10 +630,18 @@ def test_quotes_and_notes_can_be_dropped_and_notes_visited(show):
     assert g.log().splitlines()[-2:] == ["only-notes", "handoff"]
 
 
-def test_next_step_is_grey_with_a_reason_while_a_card_waits(show):
+def test_the_box_on_top_says_what_is_next_or_what_is_running(show):
+    g, area = show("notesdone")
+    box = area.locator(".ui-next")
+    box.get_by_text("定第 5 章").click()
+    assert g.log().splitlines()[-1] == "next"
+    g, area = show("pushing")
+    assert "写第 5 章" in area.locator(".ui-next").inner_text()
+    area.locator(".ui-next").get_by_role("button", name="停").click()
+    assert "stop-job" in g.log()
+    # 有意见要交，又有一件等他定的：先定
     _, area = show("choose")
-    button = area.get_by_role("button", name="定第 5 章", exact=True)
-    assert button.is_disabled() and button.get_attribute("title") == "请先处理上方的待确认项"
+    assert area.get_by_role("button", name="改完接着做").count() == 0
 
 
 # ---- 切换对话 ----
@@ -744,7 +753,7 @@ def test_short_window_with_tray_and_long_card_keeps_everything_inside(show):
 def test_every_kind_of_job_has_a_line_and_unknown_ones_do_not_break_the_log(show):
     g, area = show("talk")
     rows = area.locator(".ch-row").count()
-    for kind, text in {"expand": "正在展开阶段卡", "plan": "正在规划章节", "以后新加的": "AI 正在处理"}.items():
+    for kind, text in {"promote": "正在升级为卷", "以后新加的": "AI 正在处理"}.items():
         g.page.evaluate("(kind) => (__cases.talk.job = { kind })", kind)
         area.locator(".ch-pg__text", has_text=text).wait_for()
         assert area.locator("[data-row]").count() == rows

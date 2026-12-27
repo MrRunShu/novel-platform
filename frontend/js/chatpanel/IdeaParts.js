@@ -16,24 +16,6 @@ export const EditText = {
   template: `<textarea v-auto-grow class="ch-edt" rows="1" :value="modelValue" :aria-label="label" :placeholder="hint" :disabled="busy" @keydown.enter="onEnter" @input="$emit('update:modelValue', $event.target.value)"></textarea>`,
 };
 
-// 一句意见，AI 照它重来
-export const OpinionBar = {
-  directives: { autoGrow },
-  props: { modelValue: { type: String, required: true }, hint: { type: String, required: true }, busy: Boolean },
-  emits: ["update:modelValue", "submit"],
-  setup(props, { emit }) {
-    const submit = () => !props.busy && props.modelValue.trim() && emit("submit");
-    const onEnter = (e) => !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (e.preventDefault(), submit());
-    return { submit, onEnter, IDEA };
-  },
-  template: `
-    <div class="ch-chg">
-      <textarea v-auto-grow rows="1" :value="modelValue" :placeholder="hint" :aria-label="IDEA.opinion" @keydown.enter="onEnter" @input="$emit('update:modelValue', $event.target.value)"></textarea>
-      <button type="button" class="ch-chg__go" :disabled="busy || !modelValue.trim()" :title="IDEA.redo" :aria-label="IDEA.redo" @click="submit">
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
-    </div>`,
-};
-
 // 一行小字，能勾能去
 export const SmallCheck = {
   props: { modelValue: Boolean, busy: Boolean },

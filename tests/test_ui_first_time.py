@@ -8,7 +8,6 @@ import fake_app
 import pytest
 import test_ui_app
 import ui_kit
-from fake_story import outcome
 from test_ui_app import Gate
 
 start, teller = test_ui_app.start, test_ui_app.teller  # 两个夹具
@@ -63,7 +62,7 @@ def test_a_new_book_shows_what_it_asks_him_to_agree_to(start, monkeypatch, width
         if (ways := leaf.locator(".ch-opt:enabled")).count():
             ways.first.click()
         page.wait_for_timeout(300)
-    app.chat.get_by_text("开书第 2 件，共 6 件：想哪里和别人不一样").wait_for()
+    app.chat.locator(".ch-pg").get_by_text("开书第 2 件，共 6 件：想哪里和别人不一样").wait_for()
     app.shot("开书_第几件")
     gate.release.set()
 
@@ -167,11 +166,11 @@ def test_a_book_written_from_scratch_says_so_and_asks_before_swapping(start, wid
 def test_a_card_without_a_name_from_stage_to_chapter(start, monkeypatch, width):
     """没起名的卡到处叫「故事一」；没起草成写明原因、能再来；意见重来时他写过的格子不盖；想到一半能停。"""
     app = start(width)
-    page, leaf, bar = app.page, app.leaf, app.page.locator(".cp-next")
+    page, leaf, bar = app.page, app.leaf, app.next_box
     app.new_book("送货的")
     app.new_card("", "阿吉接了送货的活，货是一只会说话的箱子")
     name = page.locator(".cp-head__name").inner_text()
-    assert name.startswith("故事") and name in page.locator(".side-row--on").inner_text() and name in bar.inner_text()
+    assert name.startswith("故事") and name in page.locator(".side-row--on").inner_text() and name in bar.locator(".ui-next__seg").get_attribute("title")
 
     real, broken = fake_app.reply_for, [True]
     monkeypatch.setattr(
@@ -179,7 +178,7 @@ def test_a_card_without_a_name_from_stage_to_chapter(start, monkeypatch, width):
         "reply_for",
         lambda role, user: "不是 JSON" if role == "stage_card" and broken else real(role, user),
     )
-    app.next("定阶段卡")
+    app.next("定第一张阶段卡")
     page.locator(".ch-leaf[data-card=error]").wait_for()
     assert "起草阶段卡" in leaf.inner_text()
     app.shot("起草阶段卡_没成")
@@ -215,12 +214,11 @@ def test_a_card_without_a_name_from_stage_to_chapter(start, monkeypatch, width):
     # 自己写一条，改了还能停、能看着它写
     ideas.get_by_label("自行填写本章内容").fill("他把箱子扔进河里")
     app.press("确认并写作")
-    page.locator(".cp-sheet").wait_for()  # 左边翻到这一章，看着它写
+    page.locator(".cp-read").wait_for()  # 左边翻到这一章，看着它写
     app.settle(app.report("写好了第 1 章"))
-    assert "他把箱子扔进河里" in page.locator(".cp-srcbar").inner_text()
-    app.button("‹ 回到卡").click()
-    page.locator(".cp-chrow").first.wait_for()
-    app.shot("章列表_来源")
+    app.button("‹ 章节").click()
+    assert "他把箱子扔进河里" in page.locator(".cp-row[data-chapter]").first.inner_text()
+    app.shot("章列表")
 
 
 @WIDTHS
@@ -230,7 +228,7 @@ def test_a_card_he_ignores_folds_and_what_he_typed_on_it_stays(start, width):
     page = app.page
     app.new_book("送货的")
     app.new_card("送箱子", "阿吉接了送货的活")
-    app.next("定阶段卡")
+    app.next("定第一张阶段卡")
     app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
     app.button("线库").first.click()
     page.locator(".ch-leaf[data-card=stage_card]").wait_for(state="detached")
@@ -278,37 +276,6 @@ def test_the_new_story_he_is_typing_survives_and_starts_blank_the_next_time(star
     assert app.idea("story").get_by_label("梗概").input_value() == ""
 
 
-@WIDTHS
-def test_rejoining_says_which_steps_go(start, teller, width):
-    """改一步的选择，能接到紧挨着的下一步，一步都不丢；接远一点，写明哪几步会被拿掉。"""
-    app = start(width)
-    page, made = app.page, app.made
-    route = f"fetch('/api/novels/{made['novel_id']}/cards/{made['route_card']}/route').then((r) => r.json()).then((x) => x.steps.map((s) => s.id))"
-
-    app.go(f"/n/{made['novel_id']}/card/{made['route_card']}")
-    before = page.evaluate(route)
-    clear_loose(app)
-    page.get_by_role("switch", name="剧情路线图").click()
-    page.locator(".rt-mini button").first.click()
-    page.get_by_role("button", name="第 2 步", exact=False).first.click()
-    page.locator(".rt-opt--new").click()
-    form = page.locator(".cp-form")
-    form.get_by_text("第 3 步 · 名册自己翻开").wait_for()
-    assert "会被拿掉" not in form.inner_text()
-    app.button("接回晚一点", form).click()
-    form.get_by_text("这几步会被拿掉").wait_for()
-    assert "第 3 步　名册自己翻开" in form.inner_text()
-    app.shot("接回_拿掉哪几步")
-    app.button("接回早一点", form).click()
-    form.locator("textarea").nth(0).fill("喊一声")
-    form.locator("textarea").nth(1).fill("更热闹")
-    teller.odd[("deduce_result", 2)] = outcome("有人应了", 到了=True)
-    form.locator(".ui-ai").click()
-    form.wait_for(state="detached")
-    app.settle(app.report("推完了").or_(app.report("改走向")))
-    assert page.evaluate(route) == before  # 四步都还在
-
-
 def test_words_not_sent_yet_survive_a_reload_book_by_book(start):
     app = start()
     page = app.page
@@ -336,37 +303,89 @@ def test_words_not_sent_yet_survive_a_reload_book_by_book(start):
 
 
 @WIDTHS
-def test_a_noted_paragraph_is_marked_and_the_two_ways_differ(start, width):
-    """批注过的一段左边有记号，浮出来的按钮不盖字；「只改」改完就停，「改完接着做」改完再往下。"""
+def test_an_opinion_on_one_paragraph_changes_only_that_one(start, width):
+    """停在一段上浮出「修改」；交了意见那一段写着正在改；改好了先看改前改后，保留原文就一个字不动。"""
     app = start(width)
     page, made = app.page, app.made
     app.go(f"/n/{made['novel_id']}/card/{made['written_card']}")
     clear_loose(app)
-    page.locator(".cp-chrow").first.click()
-    para = page.locator(".cp-para").first
-    para.hover()
-    over = para.evaluate("""(p) => {
-        const caps = p.querySelector('.cp-caps').getBoundingClientRect(), range = document.createRange();
-        range.selectNodeContents(p.firstChild);
-        return [...range.getClientRects()].some((r) => r.right > caps.left + 4 && r.bottom > caps.top && r.top < caps.bottom);
-    }""")
-    assert not over
+    page.locator(".cp-row[data-chapter]").first.click()
+    paras = page.locator("p.cp-para")
+    paras.first.wait_for()
+    before = paras.all_inner_texts()
+    paras.first.hover()
     app.shot("正文_悬停")
-    app.button("批注", para).click()
-    page.locator(".cp-notebox input").fill("写得再狼狈一点")
-    app.button("添加批注").click()
-    page.locator(".cp-para--noted").wait_for()
-    assert page.locator(".cp-para--noted").count() == 1 and "写得再狼狈一点" in para.get_attribute("title")
+    app.button("修改", paras.first).click()
+    page.locator(".cp-op textarea").fill("写得再狼狈一点")
+    page.locator(".cp-op textarea").press("Enter")
+    diff = page.locator(".cp-diff")
+    diff.wait_for()
+    assert "写得再狼狈一点" in diff.inner_text() and diff.count() == 1
+    app.shot("正文_改前改后")
+    app.button("保留原文", diff).click()
+    diff.wait_for(state="detached")
     page.mouse.move(5, 5)
-    app.shot("正文_批注过")
-    assert app.button("只改这 1 条").count() == 1
-    app.button("改完接着做").click()
-    app.leaf.get_by_text("照意见改好了 1 段").wait_for()
-    page.locator(".cp-para--noted").wait_for(state="detached")
-    app.press("采用")
-    app.press("不用改")  # 别处有一段对不上，不跟着改
-    # 都定完了，接着往下：这张卡还没定过阶段卡，AI 起草一张
-    app.idea("stage_card")
+    assert paras.all_inner_texts() == before
+
+
+@WIDTHS
+def test_how_a_stage_ended_is_his_to_change_and_stays(start, width):
+    """写完一个阶段，定下一张时先说上一段怎么收的尾：改了就存在上一张上，图上看得到；请 AI 重来，他改过的还在。"""
+    app = start(width)
+    page = app.page
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活")
+    app.next("定第一张阶段卡")
+    app.idea("stage_card").get_by_label("结尾").fill("他站在塔顶")
+    app.press("确定")
+    # 自己写一条，写完阶段就完了
+    app.next("定第 1 章")
+    ideas = app.idea("chapter_ideas")
+    ideas.get_by_label("自行填写本章内容").fill("他把箱子扔进河里")
+    ideas.get_by_role("checkbox", name="写完这一章，这个阶段就完了").last.click()
+    app.press("确认并写作")
+    app.settle(app.next_box.get_by_text("定下一张阶段卡", exact=True))
+    app.button("‹ 章节").click()
+
+    app.next("定下一张阶段卡")
+    stage = app.idea("stage_card")
+    stage.get_by_label("上一段的结尾").fill("箱子沉了，债还在")
+    stage.get_by_role("radio", name="没办成，而且更糟").click()
+    stage.get_by_label("修改意见").fill("别太急")
+    app.button("提交，AI 据此重新起草", stage).click()
+    page.get_by_text("已照你的意见重排：别太急").wait_for()
+    assert stage.get_by_label("上一段的结尾").input_value() == "箱子沉了，债还在"
+    app.press("确定")
+    page.locator(".sr-rule").first.click()
+    panel = page.locator(".sr-panel")
+    panel.get_by_text("箱子沉了，债还在").wait_for()
+    assert panel.get_by_role("radio", name="没办成，而且更糟").get_attribute("aria-checked") == "true"
+    app.shot("上一段的结尾")
+
+
+@WIDTHS
+def test_a_turning_point_can_wait_and_what_he_picked_comes_back(start, width):
+    """写转折点前停下来问；他说先不定，前面那几条建议回来，挑过的、改过的字、自己写的都在。"""
+    app = start(width)
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活")
+    app.next("定第一张阶段卡")
+    app.press("确定")
+    app.next("定第 1 章")
+    ideas = app.idea("chapter_ideas")
+    ideas.get_by_label("第 1 条").fill("箱子在桥上开口了")
+    ideas.get_by_label("自行填写本章内容").fill("他给家里写信")
+    ideas.locator("[data-idea=turn] .ch-ck").click()
+    ideas.locator("[data-idea=turn] .ch-tick").click()
+    app.press("确认并写作")
+    turn = app.idea("turning_point")
+    assert turn.get_by_role("checkbox", name="写完这一章，这个阶段就完了").get_attribute("aria-checked") == "true"
+    app.button("先不定", turn).click()
+    ideas = app.idea("chapter_ideas")
+    assert ideas.locator("[data-idea='1'] .ch-ck").get_attribute("aria-checked") == "true"
+    assert ideas.get_by_label("第 1 条").input_value() == "箱子在桥上开口了"
+    assert ideas.get_by_label("自行填写本章内容").input_value() == "他给家里写信"
+    app.shot("转折点_先不定")
 
 
 def test_the_log_stays_at_the_newest_line(start):
@@ -473,16 +492,16 @@ def test_see_lands_somewhere_for_every_kind_of_thing(start):
     from novel_platform.storage import abilities, novels, route
 
     with novels.session(svc.root, nid) as s:
-        found = route.look(s, made["route_card"])
+        found = route.look(s, made["past_card"])
         marks = {"name": "印记", "layers": [{"name": "几道印", "shared": False}], "items": [{"name": "一道印"}]}
         system = abilities.put_system(s, marks)["id"]
     first_entry = page.locator(".wp-pane [data-card^='entry:']").first
     places = {
-        "card": (f"card:{made['card_id']}", page.locator(".cp-chrow").first),
-        "inbox": (f"inbox:{made['route_card']}", page.locator(".cp-inbox")),
-        "step": (f"step:{found.steps[2]['id']}", page.locator(".rt-panel").get_by_text("名册自己翻开").first),
-        "stage": (f"stage:{found.stages[0]['id']}", page.locator(".cp-detail")),
-        "chapter": (f"chapter:{made['past_chapters'][0]}", page.locator(".cp-sheet")),
+        "card": (f"card:{made['card_id']}", page.locator(".cp-row[data-chapter]").first),
+        "inbox": (f"inbox:{made['route_card']}", page.locator("[data-land=inbox]")),
+        "step": (f"step:{found.steps[2]['id']}", page.locator(".sr-panel").get_by_text("第3夜").first),
+        "stage": (f"stage:{found.stages[0]['id']}", page.locator(".sr-panel .sr-stage__hint")),
+        "chapter": (f"chapter:{made['past_chapters'][0]}", page.locator(".cp-read")),
         "volume": (f"volume:{made['volume2']}", page.locator(".vp-upper")),
         "line": (f"line:{made['lines']['main']}", page.get_by_text("弄明白那三页是谁加的").first),
         "seed": (f"seed:{made['seeds']['open']}", page.get_by_text("前台抽屉里上了锁的名册").first),

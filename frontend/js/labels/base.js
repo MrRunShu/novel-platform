@@ -36,7 +36,6 @@ export const COMMON = {
   remove: "删除",
   quote: "引用",
   note: "批注",
-  confirm: "确认",
   adopt: "采纳",
   ignore: "忽略",
   resume: "从中断处继续",
@@ -63,7 +62,6 @@ export const COMMON = {
   chapters: (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}–${to} 章`),
   chaptersShort: (from, to) => (from === to ? `章 ${from}` : `章 ${from}–${to}`),
   steps: (n) => `${n} 步`,
-  stepsShort: (from, to) => (from === to ? `步 ${from}` : `步 ${from}–${to}`),
   today: "今天",
   yesterday: "昨天",
 };
@@ -135,8 +133,6 @@ const OUTLINE = { stage: "正在起草阶段卡", another_turn: "正在想一个
 const JOBS = {
   push: (j) => (CLOSING.includes(j.phase) ? "推演收尾" : COMMON.step(j.n)),
   repush: (j) => `重新推演第 ${j.n} 步`,
-  expand: () => "正在展开阶段卡",
-  plan: () => "正在规划章节",
   outline: (j) => OUTLINE[j.act] || "正在构思",
   write: (j) => COMMON.chapter(j.n),
   write_many: (j) => `第 ${j.n} 章（共 ${j.of} 章）`,

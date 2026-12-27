@@ -25,5 +25,4 @@ export const SAID = {
   undoLost: "会一起撤掉",
   undoKept: (names) => `${names} 撤不回去，会留着。`,
   nothing: "没有",
-  noInsertFirst: "第一步的前面还不能插入。可以把第一步改成这件事。",
 };

@@ -132,6 +132,15 @@ export const STAGE_PANEL = {
   changed: "主角变了",
   before: "开始",
   after: "写完",
+  name: "阶段名",
+  noName: "还没起名",
+  editHint: "点击文字可修改。",
+  optional: "可不填",
+  dropTurn: "删除",
+  swapTurn: "换一个：去掉这一个，由 AI 另提一个",
+  askTurn: "由 AI 建议",
+  end: "这个阶段到这里结束",
+  endTip: "不再往下写这个阶段，接着定下一张阶段卡。可以撤销",
 };
 
 export const STAGE_LINE = {

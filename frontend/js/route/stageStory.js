@@ -37,26 +37,27 @@ function stateOf(chapter, writing) {
 }
 
 function toStage(g, names) {
-  const turns = g.turns.map((x) => ({ text: x.text, written: !!x.chapter_id }));
+  const turns = g.turns.map((x) => ({ text: x.text, chapterId: x.chapter_id || "", written: !!x.chapter_id }));
   const refs = g.refs.map((ref) => names[ref]).filter(Boolean);
-  const { id, n: no, name, goal, situation, pace, ending, outcome, before, after, ended } = g;
+  const { id, n: no, name, goal, situation, pace, ending = "", outcome = "", before, after, ended } = g;
   return { id, no, name, goal, situation, pace, ending, outcome, before, after, ended, turns, refs, canTurn: !ended && pace !== SLOW };
 }
 
 /**
- * route 是后端那一份；writing 是正在写的那一章的 id；finished 是作者说过这张故事卡写完了；draft 是右边正摆着的草稿 { kind, name }。
+ * route 是后端那一份；writing 是正在写的那一章的 id；finished 是作者说过这张故事卡写完了；draft 是右边正摆着的草稿 { kind, name }；
+ * firstNo 是这张卡的头一章在全书是第几章：章自己带着号，一章都还没有时才用得上。
  * → { stages, chapters, next, ended, last }
  *   chapters  { id, no, stageId, state: done｜writing｜broken｜empty, title, content, rise 往目标走了一步, level 走到第几格,
  *               turning, choice, options, effect, lineId, plants, closes, people, asides }
  *   next      还没定的下一章 { no, chapterId 后端已经占了位的那一章, turning 它就是转折点, label }；不该有就是 null
  *   ended     眼下这个阶段写完了；last 是最后一张阶段卡
  */
-export function storyOf(route, { writing = "", finished = false, draft = null } = {}) {
+export function storyOf(route, { writing = "", finished = false, draft = null, firstNo = 1 } = {}) {
   const stages = route.stages.map((g) => toStage(g, route.names || {}));
   const steps = new Map(route.steps.map((s) => [s.id, s]));
   const seen = route.chapters.flatMap((c) => c.step_ids.flatMap((id) => [...steps.get(id).recalls, ...steps.get(id).closes].map((x) => ({ seedId: x.id, chapterId: c.id }))));
   let level = 0;
-  let no = 0;
+  let no = firstNo - 1;
   const chapters = route.chapters.map((c) => {
     const own = c.step_ids.map((id) => steps.get(id));
     const main = own.filter((s) => !s.aside);
@@ -84,6 +85,7 @@ export function storyOf(route, { writing = "", finished = false, draft = null } 
       people: c.people,
       asides: state === "done" ? own.filter((s) => s.aside).map((s) => toAside(s, c, seen)) : [],
       settled: own.length > 0,
+      stepIds: c.step_ids,
     };
   });
   const last = stages[stages.length - 1] || null;

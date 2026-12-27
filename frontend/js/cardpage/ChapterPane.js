@@ -1,104 +1,108 @@
-import { computed, reactive } from "vue";
-import { COMMON, PHASES, optionsOf } from "../labels/base.js";
-import { EditInPlace, Glyph, Segmented, StateBlock, useTask } from "../ui/index.js";
-import ChapterOutline from "./ChapterOutline.js";
+import { computed, nextTick, reactive, ref, watch } from "vue";
+import { COMMON } from "../labels/base.js";
+import { EditInPlace, Glyph, StateBlock, useDraft, useTask } from "../ui/index.js";
+import ChapterBrief from "./ChapterBrief.js";
 import ChapterText from "./ChapterText.js";
+import { CHAPTER, CHAPTERS } from "./labels.js";
+import { changedParagraphs, countWords, paragraphs, pointsOf, revisionsOn } from "./model.js";
 import WritingProcess from "./WritingProcess.js";
-import { CHAPTER } from "./labels.js";
 
 const AROUND = 2; // 顶行圆号：当前这章前后各列几章
+const NEAR_END = 80; // 离最下面这么近，正文往下长时跟着滚
 
-// 看某一章：占内容区。顶行（回到卡、前后几章的圆号、正文｜章纲），标题（第几章、章名、写到哪），
-// 出处条（出自哪张阶段卡、哪几步），下面是正文（上面一行写章过程）或章纲。
-// 章名、章纲、正文的改动走 perform（等结果）；回卡、换章、去阶段卡各有事件；去看设定、材料发 go；引用、批注发 act。
+// 看某一章，就在下半块里，不跳页。顶行：回到清单、前后几章的圆号、编辑或停；下面是标题、这一章写什么、写章过程、正文。
+// 会改到书的都走 perform（等结果）；换章、回清单各有事件。
 export default {
-  components: { ChapterOutline, ChapterText, EditInPlace, Glyph, Segmented, StateBlock, WritingProcess },
+  components: { ChapterBrief, ChapterText, EditInPlace, Glyph, StateBlock, WritingProcess },
   props: {
-    chapter: { type: Object, required: true }, // 章列表里的这一项：{ id, no, title, story, status, words, stepIds }
-    chapters: { type: Array, required: true },
-    // 这一章单独取的内容：null = 还在读；{ error } = 读失败；否则
-    // { chapterId, text, interrupted, process, needs, withheld, techniques, materials }。翻得快时晚到的是上一章的，chapterId 对不上就当成还在读
+    chapter: { type: Object, required: true }, // route/stageStory.js 里的这一章
+    chapters: { type: Array, required: true }, // 同上，这张卡的全部，按先后
+    story: { type: String, default: "" }, // 这一章写什么那段话
+    // 这一章单独取的：null = 还在读；{ chapterId, error } = 读失败；否则 { chapterId, text, process }。翻得快时晚到的是上一章的，chapterId 对不上就当成还在读
     detail: { type: Object, default: null },
-    views: { type: Array, required: true }, // stageViews：算这一章出自哪张阶段卡、哪几步
-    tab: { type: String, default: "text" }, // text | outline
-    notes: { type: Array, default: () => [] }, // 见 ChapterText
+    broken: { type: String, default: "" }, // 断了的原因
+    items: { type: Array, default: () => [] }, // 这张卡的待处理：照意见改好的几段从这里认
+    revising: { type: Array, default: () => [] }, // AI 正在改的 [{ chapter_id, index }]
+    busy: Boolean, // AI 正在这张卡上干活
     perform: { type: Function, required: true },
   },
-  emits: ["update:tab", "back", "open-chapter", "open-stage", "go", "act", "retry"],
-  setup(props, { emit }) {
+  emits: ["back", "open", "retry"],
+  setup(props) {
+    const body = ref(null);
+    const titleBox = ref(null);
     const own = computed(() => (props.detail?.chapterId === props.chapter.id ? props.detail : null));
-    const sorted = computed(() => [...props.chapters].sort((a, b) => a.no - b.no));
-    const at = computed(() => sorted.value.findIndex((c) => c.id === props.chapter.id));
+    const at = computed(() => props.chapters.findIndex((c) => c.id === props.chapter.id));
     const nearby = computed(() => {
-      const from = Math.max(0, Math.min(at.value - AROUND, sorted.value.length - AROUND * 2 - 1));
-      return sorted.value.slice(from, from + AROUND * 2 + 1);
+      const from = Math.max(0, Math.min(at.value - AROUND, props.chapters.length - AROUND * 2 - 1));
+      return props.chapters.slice(from, from + AROUND * 2 + 1);
     });
     const phase = computed(() => own.value?.process?.phase || "");
-    const status = computed(() => {
-      const c = props.chapter;
-      if (phase.value) return PHASES[phase.value];
-      const words = (c.words || 0).toLocaleString("en-US");
-      if (c.status === "done") return CHAPTER.status.done(words);
-      if (c.status === "half") return CHAPTER.status.half(words);
-      return CHAPTER.status.none;
+    const live = computed(() => props.chapter.state === "writing" || !!phase.value);
+    const broke = computed(() => !live.value && props.chapter.state === "broken");
+    const unwritten = computed(() => !live.value && props.chapter.state === "empty");
+    const paras = computed(() => paragraphs(own.value?.text));
+    const words = computed(() => countWords(own.value?.text));
+    const waiting = computed(() => props.revising.filter((n) => n.chapter_id === props.chapter.id).map((n) => n.index));
+    const revisions = computed(() => revisionsOn(paras.value, props.items));
+    const points = computed(() => pointsOf(props.chapter));
+
+    const act = (type, more = {}) => props.perform({ type, chapterId: props.chapter.id, ...more });
+    const task = reactive(useTask()); // 停、接着写、重写、删：一次一件
+    const press = (type) => task.run(() => act(type), type);
+
+    // ---- 整章一起改字 ----
+    const { draft, open, save, drop } = useDraft(() => `chapter:${props.chapter.id}/text`, () => paras.value);
+    const store = () => save((now) => {
+      const edits = changedParagraphs(JSON.parse(draft.value.from), now);
+      return edits.length ? act("edit-text", { edits }) : true;
     });
-    const source = computed(() => {
-      const ids = new Set(props.chapter.stepIds || []);
-      return props.views.map((v) => ({ view: v, steps: v.steps.filter((s) => ids.has(s.step.id)) })).filter((h) => h.steps.length);
+
+    // 换一章从头看；正在写的跟着往下滚，他往上翻了就不拉他
+    watch(() => props.chapter.id, () => (task.clear(), nextTick(() => body.value && (body.value.scrollTop = 0))));
+    watch(() => own.value?.text?.length, async () => {
+      const box = body.value;
+      if (!live.value || !box || box.scrollHeight - box.scrollTop - box.clientHeight > NEAR_END) return;
+      await nextTick();
+      box.scrollTop = box.scrollHeight;
     });
-    const tabs = optionsOf(CHAPTER.tabs);
-    const textState = computed(() => {
-      if (phase.value === "thinking") return "waiting";
-      if (phase.value) return phase.value === "writing" ? "writing" : "locked";
-      return own.value?.interrupted ? "interrupted" : "";
-    });
-    const edit = (field) => (text) => props.perform({ type: "edit-chapter", chapterId: props.chapter.id, field, value: text });
-    const saveParagraph = (index, value, before) => props.perform({ type: "edit-paragraph", chapterId: props.chapter.id, index, before, value });
-    const act = (type, more = {}) => emit("act", { type, chapterId: props.chapter.id, ...more });
-    const removing = reactive(useTask());
-    return { own, phase, removing, sorted, at, nearby, status, source, tabs, textState, edit, saveParagraph, act, COMMON, CHAPTER };
+    return { body, titleBox, own, at, nearby, live, phase, broke, unwritten, paras, words, waiting, revisions, points, act, task, press, draft, open, store, drop, COMMON, CHAPTER, CHAPTERS };
   },
   template: `
-    <section class="ui-card cp-sheet" data-land :aria-label="COMMON.chapter(chapter.no)">
-      <div class="cp-sheet__top">
-        <button type="button" class="ui-lk ui-lk--s" @click="$emit('back')">{{ CHAPTER.back }}</button><i class="cp-sheet__sep" aria-hidden="true"></i>
-        <button type="button" class="ui-arr" :disabled="at <= 0" :aria-label="CHAPTER.prev" :title="CHAPTER.prev" @click="$emit('open-chapter', sorted[at - 1].id)">‹</button>
-        <button v-for="c in nearby" :key="c.id" type="button" class="cp-num" :class="['cp-num--' + c.status, { 'cp-num--cur': c.id === chapter.id }]"
-                :aria-current="c.id === chapter.id ? 'true' : null" :aria-label="COMMON.chapter(c.no)" :title="c.title" @click="c.id !== chapter.id && $emit('open-chapter', c.id)"><i>{{ c.no }}</i></button>
-        <button type="button" class="ui-arr" :disabled="at >= sorted.length - 1" :aria-label="CHAPTER.next" :title="CHAPTER.next" @click="$emit('open-chapter', sorted[at + 1].id)">›</button>
+    <section class="cp-read" data-land :aria-label="COMMON.chapter(chapter.no)">
+      <header class="cp-read__top">
+        <button type="button" class="cp-tb cp-tb--go" :title="CHAPTER.backTip" @click="$emit('back')">{{ CHAPTER.back }}</button>
+        <button type="button" class="cp-ib" :disabled="at <= 0" :aria-label="CHAPTER.prev" :title="CHAPTER.prev" @click="$emit('open', chapters[at - 1].id)"><Glyph name="left" /></button>
+        <button v-for="c in nearby" :key="c.id" type="button" class="cp-num" :class="['cp-num--' + c.state, { 'cp-num--on': c.id === chapter.id }]" :aria-current="c.id === chapter.id ? 'true' : null"
+                :aria-label="COMMON.chapter(c.no)" :title="COMMON.chapter(c.no) + (c.title ? '「' + c.title + '」' : '')" @click="c.id !== chapter.id && $emit('open', c.id)">{{ c.no }}</button>
+        <button type="button" class="cp-ib" :disabled="at >= chapters.length - 1" :aria-label="CHAPTER.next" :title="CHAPTER.next" @click="$emit('open', chapters[at + 1].id)"><Glyph name="right" /></button>
         <span class="ui-sp"></span>
-        <button type="button" class="ui-lk ui-lk--s ui-lk--del" :disabled="!!phase || !!removing.busy" @click="removing.run(() => perform({ type: 'remove-chapter', chapterId: chapter.id }))">{{ COMMON.remove }}</button>
-        <Segmented :model-value="tab" :options="tabs" :label="CHAPTER.tabLabel" @update:model-value="$emit('update:tab', $event)" />
-      </div>
-      <div class="cp-sheet__body" data-scroll="list">
-        <div class="cp-sheet__title">
-          <span class="cp-sheet__no">{{ COMMON.chapter(chapter.no) }}</span>
-          <EditInPlace class="cp-sheet__rename" :keep="'chapter:' + chapter.id + '/title'" :value="chapter.title || ''" :label="CHAPTER.name" :placeholder="COMMON.unnamed" :save="edit('title')" :max="40" work>
-            <template #view="{ edit }">
-            <h2 class="cp-sheet__name" :title="chapter.title">{{ chapter.title || COMMON.unnamed }}</h2>
-            <button type="button" class="ui-icon ui-icon--s" :aria-label="COMMON.rename" :title="COMMON.rename" @click="edit"><Glyph name="edit" /></button></template></EditInPlace>
-          <span class="cp-sheet__status">{{ status }}</span>
-        </div>
-        <div class="cp-srcbar">
-          <span class="cp-srcbar__lab">{{ CHAPTER.from }}</span>
-          <span v-if="!source.length" class="cp-srcbar__lab">{{ CHAPTER.noSource }}</span>
-          <template v-for="h in source" :key="h.view.stage.id">
-            <button type="button" class="cp-srcbar__stage" @click="$emit('open-stage', h.view.stage.id)"><i class="cp-srcbar__pic" aria-hidden="true"></i><span>{{ h.view.label }}</span>
-              <b class="ui-one">{{ h.view.stage.name }}</b></button>
-            <button v-for="s in h.steps" :key="s.step.id" type="button" class="cp-srcbar__step" :title="s.step.event || s.step.choice" @click="$emit('open-stage', h.view.stage.id)">
-              <b>{{ COMMON.step(s.no) }}</b><span class="ui-one">{{ s.step.event || s.step.choice }}</span></button>
-          </template>
-        </div>
-
+        <span v-if="task.error || (draft && draft.error)" class="fm-warn ui-one" role="alert" :title="task.error || draft.error">{{ task.error || draft.error }}</span>
+        <button v-if="live" type="button" class="cp-sb" :disabled="!!task.busy" @click="press('stop')">{{ COMMON.stop }}</button>
+        <template v-else-if="draft"><span class="cp-sub cp-read__hint">{{ CHAPTER.editing }}</span>
+          <button type="button" class="cp-tb" :disabled="draft.busy || !!task.busy" @click="press('remove-chapter')">{{ COMMON.remove }}</button>
+          <button type="button" class="cp-sb" :disabled="draft.busy" @click="drop">{{ COMMON.cancel }}</button><button type="button" class="cp-pb" :disabled="draft.busy" @click="store">{{ draft.busy ? COMMON.saving : COMMON.save }}</button></template>
+        <template v-else-if="chapter.state === 'done' && paras.length"><span class="cp-sub cp-read__hint">{{ CHAPTER.hint }}</span>
+          <button type="button" class="cp-tb cp-tb--line" :disabled="busy" @click="open">{{ CHAPTER.edit }}</button></template>
+      </header>
+      <div ref="body" class="cp-read__body" data-scroll="text"><div class="cp-read__in">
+        <div class="cp-read__title"><span class="cp-sub">{{ COMMON.chapter(chapter.no) }}</span>
+          <EditInPlace ref="titleBox" class="cp-read__rename" :keep="'chapter:' + chapter.id + '/title'" :value="chapter.title || ''" :label="CHAPTER.name" :placeholder="COMMON.unnamed" :save="(value) => act('edit-chapter', { field: 'title', value })" :max="40" buttons work><template #view><h2 class="ui-serif">{{ chapter.title || COMMON.unnamed }}</h2></template></EditInPlace>
+          <em v-if="chapter.turning" class="cp-tag cp-tag--turn">{{ CHAPTERS.turn }}</em>
+          <em v-if="live" class="cp-tag cp-tag--ai">{{ CHAPTERS.writing }}</em><em v-else-if="broke" class="cp-tag cp-tag--broke">{{ CHAPTERS.broken }}</em><span v-else-if="words" class="cp-sub">{{ CHAPTER.words(words) }}</span>
+          <button v-if="!live" type="button" class="cp-ib cp-read__pen" :aria-label="COMMON.rename" :title="COMMON.rename" @click="titleBox.edit()"><Glyph name="edit" /></button></div>
+        <ChapterBrief :chapter-id="chapter.id" :story="story" :points="points" :live="live" :locked="busy" :written="!unwritten"
+                      :save="(value) => act('edit-chapter', { field: 'story', value })" :rewrite="(story) => act('rewrite-chapter', { story })" />
         <StateBlock v-if="!own" kind="loading" />
         <StateBlock v-else-if="own.error" kind="error" :text="own.error" @retry="$emit('retry')" />
-        <template v-else-if="tab === 'text'">
+        <template v-else>
           <WritingProcess v-if="own.process" :key="chapter.id" :process="own.process" />
-          <ChapterText :chapter-id="chapter.id" :text="own.text" :state="textState" :notes="notes" :save="saveParagraph"
-                       @quote="act('quote', { what: 'paragraph', ...$event })" @note="act('annotate', $event)" />
+          <p v-if="live && !paras.length" class="cp-read__wait">{{ CHAPTER.waiting }}</p>
+          <div v-else-if="unwritten" class="cp-read__none"><span>{{ CHAPTER.unwritten }}</span><button type="button" class="cp-pb" :disabled="busy || !!task.busy" @click="press('write-chapter')">{{ CHAPTER.write }}</button></div>
+          <ChapterText v-if="paras.length" :chapter-id="chapter.id" :paras="paras" :writing="live && phase !== 'checking' && phase !== 'revising'" :fixed="live || broke || busy" :editing="draft && !live ? draft.now : null" :waiting="waiting" :revisions="revisions"
+                       :send="(index, text) => act('opinion', { index, before: paras[index], text })" :answer="(id, key) => perform({ type: 'inbox', id, answer: { key } })" />
+          <div v-if="broke" class="cp-broke" role="status"><b>{{ CHAPTER.broke }}</b><span>{{ broken }}{{ CHAPTER.kept(words) }}</span>
+            <button type="button" class="cp-pb" :disabled="busy || !!task.busy" @click="press('resume-chapter')">{{ CHAPTER.resume }}</button><button type="button" class="cp-sb" :disabled="busy || !!task.busy" @click="press('rewrite-chapter')">{{ CHAPTER.rewrite }}</button></div>
         </template>
-        <ChapterOutline v-else :key="chapter.id" :chapter-id="chapter.id" :story="chapter.story || ''" :written="chapter.status !== 'none'" :needs="own.needs"
-                        :withheld="own.withheld" :techniques="own.techniques" :materials="own.materials" :save="edit('story')" @go="$emit('go', $event)" />
-      </div>
+      </div></div>
     </section>`,
 };

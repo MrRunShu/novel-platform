@@ -15,7 +15,8 @@ const CARD_AFTER = 450; // 在一条线上停这么久才出小卡片
 
 // 故事卡页的剧情路线图。只收数据、往外说动作，不发请求。撑开哪一截、旁边看着哪一章，它自己管。
 // 会自己动的几处：右边开始定阶段卡，全合上；定好一张阶段卡、开始定这一章，撑开最后一截；写完一章，新的点弹出来。
-// 对外的方法：locate(chapterId) 把图走到那一章并闪几下；showPerson({ ref, name }) 圈出这个人出场的章。
+// 对外的方法：locate(chapterId) 把图走到那一章并闪几下；showPerson({ ref, name }) 圈出这个人出场的章；
+// look({ type: "stage"｜"step"｜"chapter", id }) 走到它那里、旁边打开它（step 是路线图上的一个点：一章的主要一件，或一条插曲）。
 export default {
   components: { StageLineCard, StageLineList, StageRouteLow, StageRouteMap, StageRoutePanel },
   props: {
@@ -27,8 +28,12 @@ export default {
     reading: { type: String, default: "" }, // 下面开着哪一章的正文（章 id），没开是空。压矮时标出来
     draft: { type: Object, default: null }, // 右边正摆着的草稿：{ kind: "stage"｜"chapter"｜"turn", name }，没有是 null
     finished: Boolean, // 作者说这张故事卡写完了
+    firstNo: { type: Number, default: 1 }, // 这张卡的头一章在全书是第几章
+    busy: Boolean, // AI 正在这张卡上干活：先不能再开始一件
+    // 改阶段卡的办法，都返回 Promise；不给就只能看：{ save(阶段 id, { 格子: 新的 }), swapTurn(阶段 id, 第几个转折点) 换一个, askTurn(阶段 id) 提一个, end(阶段 id) 到这里结束 }
+    stageActions: { type: Object, default: null },
   },
-  emits: ["update:size", "read", "next", "suggest-turn", "revise", "discuss"],
+  emits: ["update:size", "pick", "read", "next", "suggest-turn", "revise", "discuss"],
   setup(props, { emit }) {
     const size = useModel(props, "size");
     const story = computed(() => storyOf(props.route, props));
@@ -50,6 +55,7 @@ export default {
     // ---- 点着的一章、一条插曲、一张阶段卡 ----
     const picked = ref(null); // { type, id, chapterId }
     const focus = ref("");
+    watch(() => picked.value?.chapterId || focus.value, (id) => emit("pick", id)); // 图上点着哪一章，旁边的章节清单跟着标出来
     const about = computed(() => {
       if (!picked.value) return null;
       const { type, id, chapterId } = picked.value;
@@ -69,7 +75,15 @@ export default {
     }
     function show(type, id, chapterId = id) {
       picked.value = { type, id, chapterId };
+      size.value = "big";
       if (type !== "stage") goTo(chapterId);
+    }
+    function look({ type, id }) {
+      if (type !== "step") return show(type, id);
+      const chapter = story.value.chapters.find((c) => c.stepIds.includes(id));
+      if (!chapter) return;
+      if (chapter.state !== "done") return locate(chapter.id);
+      return chapter.asides.some((q) => q.id === id) ? show("aside", id, chapter.id) : show("chapter", chapter.id);
     }
     function close() {
       picked.value = null;
@@ -146,7 +160,7 @@ export default {
 
     return {
       size, story, lines, open, about, focus, active, person, marked, fresh, hot, lineCard, height, written, legend, stats, canSuggest, ALL, STAGE_ROUTE, cut,
-      show, close, setOpen, locate, showPerson, onLine, countOn, goToLine, ...tipParts(),
+      show, close, setOpen, locate, look, showPerson, onLine, countOn, goToLine, ...tipParts(),
       read: (id) => emit("read", id),
     };
   },
@@ -167,7 +181,7 @@ export default {
           </template>
           <span class="sr-bar__gap"></span>
           <template v-if="size === 'big' && written.length">
-            <button v-if="canSuggest" type="button" class="sr-act" :data-tip="STAGE_ROUTE.suggestTurnTip" @click="$emit('suggest-turn', story.last.id)">{{ STAGE_ROUTE.suggestTurn }}</button>
+            <button v-if="canSuggest" type="button" class="sr-act" :disabled="busy" :data-tip="STAGE_ROUTE.suggestTurnTip" @click="$emit('suggest-turn', story.last.id)">{{ STAGE_ROUTE.suggestTurn }}</button>
             <button type="button" class="sr-act" :data-tip="open === ALL ? STAGE_ROUTE.closeAllTip : STAGE_ROUTE.openAllTip" @click="setOpen(open === ALL ? null : ALL)">{{ open === ALL ? STAGE_ROUTE.closeAll : STAGE_ROUTE.openAll }}</button>
           </template>
         </template>
@@ -176,7 +190,7 @@ export default {
       <div v-if="size === 'big'" class="sr-body" :style="{ height: height + 'px' }">
         <StageRouteMap :story="story" :premise="premise" :lines="lines" :open="open" :focus="focus" :active="active" :hot-line="hot" :marked="marked" :fresh="fresh" :draft="draft"
                        @open="setOpen" @chapter="(id) => show('chapter', id)" @aside="(id, chapterId) => show('aside', id, chapterId)" @stage="(id) => show('stage', id)" @read="read" @next="$emit('next', $event)" @line="onLine" />
-        <StageRoutePanel v-if="about" :about="about" :story="story" :lines="lines" :last-seen="route.last_seen || {}"
+        <StageRoutePanel v-if="about" :about="about" :story="story" :lines="lines" :last-seen="route.last_seen || {}" :busy="busy" :stage-actions="stageActions"
                          @close="close" @chapter="(id) => show('chapter', id)" @aside="(id, chapterId) => show('aside', id, chapterId)" @person="showPerson" @read="read" @revise="$emit('revise', $event)" @discuss="$emit('discuss', $event)" />
       </div>
       <StageLineCard v-if="lineCard" :about="lineCard.about" :near="lineCard.near" />

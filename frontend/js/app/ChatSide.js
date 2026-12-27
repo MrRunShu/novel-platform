@@ -6,6 +6,7 @@ import ChatPanel from "../chatpanel/ChatPanel.js";
 import { reasonOf, refType } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
 import { DESK } from "./labels.js";
+import { nextBox } from "./nextBox.js";
 import { say } from "./notice.js";
 import { ownModel } from "../settings/modelOptions.js";
 import { settings, settingsEvents } from "./settings.js";
@@ -38,11 +39,19 @@ export default {
 
     const composer = computed(() => {
       const notes = desk.notes.value;
-      const step = next.value?.data;
-      return { place: place.value.label, quotes: desk.quotes.value, notes, handoff: notes.length ? { hint: DESK.byNotes(notes.length) } : toNext(step) };
+      return { place: place.value.label, quotes: desk.quotes.value, notes, handoff: notes.length ? DESK.byNotes(notes.length) : "" };
     });
-    // 下一步的按钮：正忙着没有；要他定的已经摆在上面了也没有
-    const toNext = (step) => (step?.label && !(step.kind === "answer" && desk.cards.value.length) ? { label: step.label, hint: step.text } : null);
+
+    // ---- 最上面那个框：下一步只在那里 ----
+    const openCard = computed(() => (place.value.kind === "card" ? book.card(place.value.id).data : null));
+    const step = computed(() => nextBox({ run: running.value, card: desk.cards.value[0], next: next.value?.data, error: next.value?.error, route: openCard.value?.route }));
+    const going = ref(false);
+    async function goNext() {
+      if (step.value.state === "here") return desk.pin(desk.cards.value[0].id); // 他收起来的也展开
+      going.value = true;
+      await soft(desk.proceed(place.value.kind === "card" ? place.value.id : ""));
+      going.value = false;
+    }
 
     // ---- 阶段卡上能引用的：点了「添加」才去读，这几份不小 ----
     const picking = ref(false);
@@ -89,15 +98,15 @@ export default {
     }, { immediate: true });
     const onChat = (choice) => settingsEvents.assign({ task: "chat", ...choice });
     return {
-      groups, picking, book, chat, desk, shelf, show, conversation, status, running, composer, actions, request, openSession, stopJob, soft, openSettings,
+      groups, picking, book, chat, desk, shelf, show, conversation, status, running, step, going, goNext, composer, actions, request, openSession, stopJob, soft, openSettings,
       setModel: (picked) => onChat({ ...picked, effort: "" }),
       setEffort: (effort) => onChat({ ...ownModel(settings.data, "chat"), effort }), // 没单独选模型的，不能因此写死成现在这个
       toInbox: () => goTo(place.value.kind === "card" ? "inbox:" : place.value.kind === "volume" ? `volume:${place.value.id}` : "page:world"),
     };
   },
   template: `
-    <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :status="status" :request="request"
+    <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :step="step" :step-busy="going || !!running?.stopping" :status="status" :request="request"
                :shelf="shelf" :ref-groups="groups" :closable="closable" :actions="actions" @close="$emit('close')" @need-refs="picking = true" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
-               @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
+               @next="goNext" @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
                @model="setModel" @effort="setEffort" @more="openSettings('providers')" @fill-context="openSettings('providers', status.settings.tasks.chat.using.provider)" @compact="soft(chat.compact())" />`,
 };

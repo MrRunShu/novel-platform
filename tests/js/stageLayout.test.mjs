@@ -157,3 +157,31 @@ test("压矮：一章都没有也能画；标出正在看的那一章", () => {
   assert.equal(low.now.chapter.no, 7);
   assert.deepEqual([low.labels.length, low.roads.length], [2, 20]);
 });
+
+test("最后一章就是转折点的阶段：终点和菱形隔开，两边的字不叠", () => {
+  const route = routeOf([[1, {}], [1, { turning: true }]], [stage(1, { ended: true, ending: "他撬开大门走了，手册烧掉一半" })]);
+  const map = layoutStageRoute(storyOf(route), FRAME);
+  const [turn, end] = [map.turns[0], map.ends[0]];
+  assert.ok(end.x - turn.x > 90, `${end.x - turn.x}`);
+});
+
+test("几个终点挨得很近：结尾写窄一点，再近就只写「终点」；没到的终点挨着「还没定」就不写", () => {
+  const route = routeOf(Array.from({ length: 12 }, (_, i) => [i + 1, {}]), Array.from({ length: 13 }, (_, i) => stage(i + 1, { ended: i < 12, ending: "他撬开大门走了，手册烧掉一半", outcome: "办成了，但有代价" })));
+  const { ends } = layoutStageRoute(storyOf(route), FRAME);
+  ends.slice(0, -1).filter((e) => e.fade).forEach((e) => assert.ok(e.bare || e.most, "没收窄"));
+  const near = layoutStageRoute(storyOf(routeOf(Array.from({ length: 7 }, () => [1, {}]), [stage(1, { ending: "" })])), FRAME);
+  assert.equal(near.ends[0].fade, 0);
+});
+
+test("这张卡一章都还没有：下一章的号接着前面几张卡数", () => {
+  const route = routeOf([], [stage(1)]);
+  assert.equal(storyOf(route, { firstNo: 13 }).next.no, 13);
+  assert.equal(storyOf(routeOf([[1, {}]], [stage(1)]), { firstNo: 13 }).next.no, 2); // 有章就照章自己的号
+});
+
+test("最后一个终点左边挨着转折点建议、右边空着：字往右写，不压在菱形上", () => {
+  const route = routeOf([], [stage(1, { ending: "营地保不住了", turns: [{ text: "撞上别的领主的兵", chapter_id: null }] })]);
+  const { ends, suggestion } = layoutStageRoute(storyOf(route), FRAME);
+  assert.ok(suggestion);
+  assert.deepEqual([ends[0].side, ends[0].fade, ends[0].most], ["after", 1, 0]);
+});

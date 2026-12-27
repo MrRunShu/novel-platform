@@ -16,7 +16,7 @@ const NEW_STORY = "new:card"; // 「新建故事卡」那张卡的编号
  *   offer(卡)  请他定一件（升级……）；卡自己带 answer 的就用它，没带的和待处理同一种回答
  *   newStory({ volumeId, where, called, names })  在聊天栏里新建一张故事卡；typing 是正在新建的那张 { volumeId, text 打到一半的梗概 }，没在建是 null
  *   proceed(卡 id)  照后端说的下一步走
- *   notes      还没交给 AI 的意见（{ id, kind, where, text, link, at }，at 是正文哪一段），记在浏览器里
+ *   notes      还没交给 AI 的意见（{ id, kind, where, text, link }），记在浏览器里
  *   say        出了事、旁边没有地方写原因时说一句
  */
 export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes, wake, say: tell }) {
@@ -88,7 +88,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     if (card.id === offered.value?.id) offered.value = null; // 等的时候他也许又请了别的一件
     if (asked) chat.putAside();
     if (reply.key === "no" && book.inbox.data.some((x) => x.id === card.id)) aside.add(card.id);
-    if (made?.chapter_id && place.value.id === card.card_id) await goTo(`chapter:${made.chapter_id}`, { tab: "text" }); // 定下就开写：左边看着它写
+    if (made?.chapter_id && place.value.id === card.card_id) await goTo(`chapter:${made.chapter_id}`); // 定下就开写：左边看着它写
   }
   // 有几样他写了意见：先把别的定下来，再把意见一起说给 AI。AI 改的时候，那几样先不摆出来催他
   async function revise(card, { text, ...reply }) {
@@ -123,7 +123,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     if (next.error) throw new Error(next.error);
     const step = next.data;
     if (!ways[step.kind]) return goTo(NEW_STORY); // 该写下一张故事卡了
-    if (step.target) await goTo(step.target);
+    if (step.target) await goTo(step.target, { fresh: true });
     await nextTick(); // 换了页，那一页的先摆好
     return ways[step.kind](step.target.split(":")[1]);
   }
@@ -151,17 +151,12 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   const note = (made) => ((notes.value = [...notes.value, { ...made, id: String(++count) }]), wake());
   const dropNotes = (done) => (notes.value = notes.value.filter((n) => !done.includes(n)));
 
-  // 正文上的意见交给后台去改那几段；别处的写成一句话给 AI
+  // 写在各处的意见，拼成一句话给 AI
   async function submitNotes() {
-    const onText = Object.groupBy(notes.value.filter((n) => n.at), (n) => n.at.card_id);
-    for (const [cardId, own] of Object.entries(onText)) {
-      await book.change("POST", `/cards/${cardId}/rework`, { notes: own.map(({ at: { card_id: _, ...at }, text }) => ({ ...at, text })) });
-      dropNotes(own);
-    }
-    const rest = notes.value.filter((n) => !n.at).slice(0, NOTES_MOST);
-    if (!rest.length) return;
-    await chat.say(DESK.asNotes, { notes: rest.map((n) => ({ label: `${n.kind} ${n.where}`, text: n.text })) });
-    dropNotes(rest);
+    const mine = notes.value.slice(0, NOTES_MOST);
+    if (!mine.length) return;
+    await chat.say(DESK.asNotes, { notes: mine.map((n) => ({ label: `${n.kind} ${n.where}`, text: n.text })) });
+    dropNotes(mine);
   }
   async function handOver() {
     if (!notes.value.length) return proceed();

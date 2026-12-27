@@ -1,170 +1,94 @@
-// 故事卡页不碰页面的纯函数：阶段卡和章怎么拼、按章排、细路、调整范围、底条「下一步」每一行。
+// 故事卡页不碰页面的纯函数：章节清单怎么分组、这一章写什么那一行、待处理的一条一条、改前改后配到哪一段、出场的人和伏笔。
 // 单独跑：node --test tests/js/cardpage_pure.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NEXT } from "../../frontend/js/cardpage/labels.js";
-import { chapterBlocks, foldChapters, inboxRows, paragraphs, rangeChange, rangeLimits, redoPlan, stageViews, tileGrow, todoCount } from "../../frontend/js/cardpage/model.js";
-import { nextStep } from "../../frontend/js/cardpage/nextStep.js";
+import { castOf, changedParagraphs, chapterGroups, countWords, inboxRows, marksOf, paragraphs, pointsOf, revisionsOn, seedsOf } from "../../frontend/js/cardpage/model.js";
 import { circled, jobText } from "../../frontend/js/labels/base.js";
-import { lineRuns } from "../../frontend/js/route/layout.js";
 
-const stages = [{ id: "a", name: "一" }, { id: "b", name: "二" }, { id: "c", name: "三" }];
-const steps = [
-  { id: "s1", stageId: "a", lineId: "x", written: true },
-  { id: "s2", stageId: "a", lineId: "x", written: true },
-  { id: "s3", stageId: "b", lineId: "", written: true },
-  { id: "s4", stageId: "b", lineId: "y", written: false },
-  { id: "s5", stageId: "c", lineId: "x", written: false },
-  { id: "s6", stageId: "c", lineId: "x", written: false },
-];
-const chapter = (no, status, stepIds, more = {}) => ({ id: "c" + no, no, title: "章" + no, status, stepIds, ...more });
-const chapters = [chapter(1, "done", ["s1"]), chapter(2, "done", ["s2", "s3"]), chapter(3, "none", ["s4"]), chapter(4, "none", ["s4"]), chapter(5, "none", ["s5", "s6"])];
-const card = { phase: "writing" };
+const chapter = (no, stageId, more = {}) => ({ id: "c" + no, no, stageId, state: "done", title: "章" + no, rise: false, turning: false, asides: [], people: [], ...more });
+const storyOf = (chapters, stages) => ({ chapters, stages: stages.map((id, i) => ({ id, no: i + 1, name: id })) });
+const many = (n, stageId, from = 1) => Array.from({ length: n }, (_, i) => chapter(from + i, stageId));
 
 test("编号：圆圈数字到 ⑳，之后写数字", () => {
   assert.deepEqual([1, 9, 10, 20, 21].map(circled), ["①", "⑨", "⑩", "⑳", "21"]);
 });
 
-test("阶段卡、步、章拼到一起：章放在它第一步所在的那张；当前 = 下一章要写的那张", () => {
-  const views = stageViews(stages, steps, chapters);
-  assert.deepEqual(views.map((v) => [v.label, v.stepSpan, v.chapterSpan, v.writtenSteps, v.current]), [
-    ["①", { from: 1, to: 2 }, { from: 1, to: 2 }, 2, false],
-    ["②", { from: 3, to: 4 }, { from: 3, to: 4 }, 1, true],
-    ["③", { from: 5, to: 6 }, { from: 5, to: 5 }, 0, false],
-  ]);
+test("章节清单：一个阶段一组，刚定的阶段没有章也列出来；没归进阶段的自成一组排最前", () => {
+  const groups = chapterGroups(storyOf([chapter(1, null), chapter(2, "a"), chapter(3, "a")], ["a", "b"]));
+  assert.deepEqual(groups.map((g) => [g.id, g.stage?.name, g.from, g.to, g.chapters.length, g.last]), [["", undefined, 1, 1, 1, false], ["a", "a", 2, 3, 2, false], ["b", "b", undefined, undefined, 0, true]]);
+  assert.deepEqual(chapterGroups(storyOf([], [])), []);
 });
 
-test("没有步的阶段卡、没有章的卡都不报错", () => {
-  const views = stageViews([{ id: "z" }], [], []);
-  assert.deepEqual([views[0].steps, views[0].stepSpan, views[0].chapterSpan, views[0].current], [[], null, null, false]);
+test("章节清单：30 章以内全摊开；再多，前面的阶段先收着", () => {
+  const folded = (chapters) => chapterGroups(storyOf(chapters, ["a", "b"])).map((g) => g.folded);
+  assert.deepEqual(folded(many(30, "a")), [false, false]);
+  assert.deepEqual(folded([...many(30, "a"), chapter(31, "b")]), [true, false]);
 });
 
-test("按章排：一章几步排在这一章下面；一步跨几章，几个章头连着排、共用这一步；没分章的自成一块", () => {
-  const views = stageViews(stages, steps, chapters);
-  const shape = (items, list) => chapterBlocks(items, list).map((b) => [b.heads.map((c) => c.no), b.steps.map((s) => s.no)]);
-  assert.deepEqual(shape(views[0].steps, chapters), [[[1], [1]], [[2], [2]]]);
-  assert.deepEqual(shape(views[1].steps, chapters), [[[2], [3]], [[3, 4], [4]]]); // 第 2 章跨两张阶段卡：两张里都有它的章头
-  assert.deepEqual(shape(views[2].steps, chapters), [[[5], [5, 6]]]);
-  assert.deepEqual(shape(views[2].steps, []), [[[], [5, 6]]]);
+test("一章右边的记号：往目标走了一步，加上挂着的几种，重复的只留一个", () => {
+  assert.deepEqual(marksOf(chapter(1, "a", { rise: true, asides: [{ kinds: ["关系", "麻烦"] }, { kinds: ["关系"] }] })), ["阶段目标", "关系", "麻烦"]);
+  assert.deepEqual(marksOf(chapter(1, "a")), []);
 });
 
-test("章列表：写完不到 3 章不折；3 章以上折前面的，留最后一章写完的", () => {
-  assert.equal(foldChapters(chapters).folded.length, 0);
-  const many = [1, 2, 3, 4].map((n) => chapter(n, "done", [])).concat(chapter(5, "none", []));
-  const parts = foldChapters(many);
-  assert.deepEqual([parts.folded.map((c) => c.no), parts.rows.map((c) => c.no)], [[1, 2, 3], [4, 5]]);
-  const all = foldChapters([1, 2, 3].map((n) => chapter(n, "done", [])));
-  assert.deepEqual([all.folded.map((c) => c.no), all.rows.map((c) => c.no)], [[1, 2], [3]]);
+test("「这一章写什么」那一行：推进了目标、是转折点的写章名；平淡的一章只写插曲；他人视角写明是谁", () => {
+  const asides = [{ text: "派人打听他", kinds: ["他人视角"], viewpoint: "苏清月" }, { text: "吃饭", kinds: ["日常"] }, { text: "第三条", kinds: ["日常"] }];
+  assert.deepEqual(pointsOf(chapter(1, "a", { rise: true, asides })).map((p) => p.text), ["章1", "派人打听他", "吃饭"]);
+  assert.deepEqual(pointsOf(chapter(1, "a", { asides })).map((p) => p.tags[0]), [{ kind: "他人视角", text: "苏清月视角" }, { kind: "日常", text: "" }]);
+  assert.deepEqual(pointsOf(chapter(1, "a", { turning: true })), [{ text: "章1", turning: true, tags: [] }]);
+  assert.deepEqual(pointsOf(chapter(1, "a")).map((p) => p.text), ["章1"]);
 });
 
-test("细路：线开始那一截写线名，同一条线后来又出现算「又出现」；线名最多占到下一个线名为止", () => {
-  const views = stageViews(stages, steps, chapters);
-  const seen = new Set();
-  const segs = views.map((v) => lineRuns(v.steps.map((s) => s.step), seen));
-  assert.deepEqual(segs[0].map((s) => [s.starts, s.again, s.ends, s.room]), [[true, false, false, 2], [false, false, true, 1]]);
-  assert.deepEqual(segs[1].map((s) => [s.lineId, s.starts, s.room]), [["", false, 1], ["y", true, 1]]);
-  assert.deepEqual(segs[2].map((s) => [s.starts, s.again]), [[true, true], [false, false]]);
-});
-
-test("一张阶段卡占多宽：步多的略宽，夹在 1 到 1.4", () => {
-  assert.deepEqual([0, 2, 30].map(tileGrow), [1, 1, 1.4]);
-  assert.ok(tileGrow(4) > 1.19 && tileGrow(4) < 1.21);
-});
-
-test("调整范围：第一张的开头、最后一张的结尾不能动；不能把相邻的一张整张吞掉", () => {
-  const views = stageViews(stages, steps, chapters);
-  assert.deepEqual(rangeLimits(views, 0), { minFirst: 1, maxLast: 3, fixedStart: true, fixedEnd: false });
-  assert.deepEqual(rangeLimits(views, 1), { minFirst: 2, maxLast: 5, fixedStart: false, fixedEnd: false });
-  assert.deepEqual(rangeLimits(views, 2), { minFirst: 4, maxLast: 6, fixedStart: false, fixedEnd: true });
-});
-
-test("调整范围：算出纳入、移出哪几步", () => {
-  assert.deepEqual(rangeChange({ from: 8, to: 11 }, 6, 11), { takenIn: [{ from: 6, to: 7 }], movedOut: [] });
-  assert.deepEqual(rangeChange({ from: 8, to: 11 }, 9, 12), { takenIn: [{ from: 12, to: 12 }], movedOut: [{ from: 8, to: 8 }] });
-  assert.deepEqual(rangeChange({ from: 8, to: 11 }, 8, 11), { takenIn: [], movedOut: [] });
-});
-
-test("待处理：批量的一条展开成一样一行；优化建议排最后、不算进件数", () => {
-  const items = [
-    { id: "t", kind: "tip", type: "proposal", title: "建议", body: "可选" },
-    { id: "n", kind: "new", type: "batch", groups: [{ kind: "setting", items: [{ id: "a", name: "甲", text: "第 1 步" }, { id: "b", name: "乙" }] }] },
-    { id: "e", kind: "error", type: "error", title: "出错" },
-  ];
-  assert.deepEqual(inboxRows(items).map((r) => [r.rowId, r.title, r.sub, r.pick]), [["n:a", "甲", "设定 · 第 1 步", "a"], ["n:b", "乙", "设定", "b"], ["e", "出错", undefined, undefined], ["t", "建议", "可选", undefined]]);
-  assert.equal(todoCount(items), 3);
-});
-
-test("待处理的按钮：和聊天里那张卡同一套回答；要细看、要填的只负责去聊天里展开", () => {
-  const keys = (item) => inboxRows([{ id: "x", kind: "decision", title: "", ...item }])[0].buttons.map((b) => b.key);
-  assert.deepEqual(keys({ type: "error" }), ["yes"]);
-  assert.deepEqual(keys({ type: "error", no: "手动处理" }), ["yes", "no"]);
-  assert.deepEqual(keys({ type: "proposal", more: [{ key: "line", text: "留作故事线" }] }), ["yes", "line", "no"]);
-  for (const type of ["question", "confirm", "chapter_ideas"]) assert.deepEqual(keys({ type }), ["open"]);
-});
-
-test("调整走向：能接回紧挨着的下一步；算出重推几步、其中几步已写成章", () => {
-  assert.deepEqual(redoPlan(steps, "s1", ""), { candidates: ["s2", "s3", "s4", "s5", "s6"], redoCount: 5, writtenCount: 2 });
-  assert.deepEqual(redoPlan(steps, "s1", "s3"), { candidates: ["s2", "s3", "s4", "s5", "s6"], redoCount: 1, writtenCount: 1 });
-  assert.deepEqual(redoPlan(steps, "s5", "s6"), { candidates: ["s6"], redoCount: 0, writtenCount: 0 });
-});
-
-test("正文拆成段：空一行才算一段，和后端一样", () => {
+test("正文拆成段：空一行才算一段，和后端一样；字数不算空白", () => {
   assert.deepEqual(paragraphs("一\n还是一\n\n\n二\r\n\r\n三"), ["一\n还是一", "二", "三"]);
   assert.deepEqual(paragraphs(""), []);
+  assert.equal(countWords("一 二\n\n三"), 3);
 });
 
-// 底条「下一步」：该做什么由后端说，这里只管写成哪句话、几个按钮
-const WRITE = { kind: "write", label: "写第 3 章", text: "写「卡」的第 3 章" };
-const ask = (over) => nextStep({ next: WRITE, steps, chapters, run: null, viewing: null, ...over });
-const keys = (plan) => plan.actions.map((a) => a.key);
-
-test("下一步：定阶段卡、定下一章、新故事卡，字和按钮都照后端给的；还没读出来不给按钮", () => {
-  for (const next of [{ kind: "stage", label: "定阶段卡", text: "定「卡」的阶段卡" }, { kind: "chapter", label: "定第 4 章", text: "定「卡」的第 4 章写什么" }, { kind: "next_card", label: "新故事卡", text: "「卡」写完了" }]) {
-    const plan = ask({ next });
-    assert.deepEqual([plan.text, plan.actions], [next.text, [{ key: "next", label: next.label, primary: true }]]);
-  }
-  assert.deepEqual(ask({ next: { kind: "busy", label: "", text: "正在起草阶段卡" } }).actions, []);
-  assert.deepEqual(ask({ next: null }).actions, []);
+test("整章改字：只交改过的几段，带着原文；清空的一段是删掉", () => {
+  assert.deepEqual(changedParagraphs(["一", "二", "三"], ["一 ", "两", ""]), [{ index: 1, before: "二", value: "两" }, { index: 2, before: "三", value: "" }]);
 });
 
-test("下一步：停着等作者选", () => {
-  const waiting = ask({ run: { kind: "push", state: "waiting" } });
-  assert.deepEqual([waiting.text, waiting.busy, keys(waiting)], [NEXT.waiting, false, ["stop"]]);
+test("改好的几段：照原文认是第几段；认不出的不摆", () => {
+  const item = { id: "rework:1", diff: [{ name: "第 3 章：压短了", before: "二", after: "两" }, { name: "第 3 章：别的", before: "别的章的", after: "x" }] };
+  assert.deepEqual([...revisionsOn(["一", "二"], [{ id: "issue:1" }, item])], [[1, { id: "rework:1", after: "两", why: "压短了", count: 2 }]]);
 });
 
-test("下一步：该写下一章 → 点一次就写；带「查看上一章」，来源是全部几步", () => {
-  const plan = ask({});
-  assert.deepEqual([plan.text, plan.hint, keys(plan)], [NEXT.nextChapter(3, "章3"), NEXT.source({ from: 4, to: 4 }), ["open-prev", "write"]]);
-  assert.deepEqual(plan.actions.map((a) => a.chapterId), ["c2", "c3"]);
-  const wide = ask({ chapters: chapters.map((c) => (c.no === 3 ? { ...c, stepIds: ["s5", "s4"] } : c)) });
-  assert.equal(wide.hint, "来源：第 4–5 步");
+const rowOf = (item) => inboxRows([{ id: "x", kind: "decision", title: "标题", ...item }])[0];
+test("待处理：一批新内容是一条，里面逐样能勾；建议排最后", () => {
+  const groups = [{ kind: "setting", items: [{ id: "a", name: "甲" }, { id: "b", name: "乙" }] }];
+  const rows = inboxRows([{ id: "t", kind: "tip", type: "question", title: "建议", options: [] }, { id: "n", kind: "new", type: "batch", title: "2 样", groups }]);
+  assert.deepEqual(rows.map((r) => [r.id, r.groups, r.buttons]), [["n", groups, []], ["t", null, []]]);
 });
 
-test("下一步：看着没写的章 → 写这一章；看着没写完的 → 继续生成，另给重写", () => {
-  const none = ask({ viewing: chapters[2] });
-  assert.deepEqual([none.text, keys(none), none.actions[0].chapterId], [NEXT.chapterNone(3), ["write"], "c3"]);
-  const half = ask({ viewing: { ...chapters[2], status: "half" } });
-  assert.deepEqual([half.text, keys(half)], [NEXT.chapterHalf(3), ["rewrite", "resume"]]);
+test("待处理的按钮：和聊天里那张卡同一套回答；要细看、要填的只负责去右边展开", () => {
+  const keys = (item) => rowOf(item).buttons.map((b) => b.key);
+  assert.deepEqual(keys({ kind: "error", type: "error", more: [{ key: "no", text: "不用了" }] }), ["yes", "no"]);
+  assert.deepEqual(keys({ kind: "error", type: "error", no: "不记了" }), ["yes", "no"]);
+  assert.deepEqual(keys({ type: "proposal" }), ["yes", "no"]);
+  for (const type of ["confirm", "chapter_ideas", "template"]) assert.deepEqual(keys({ type }), ["open"]);
+  // 查出的问题：每个办法一个按钮；只剩「忽略」时不把它画成主按钮
+  const options = [{ key: "fix", text: "解决" }, { key: "ignore", text: "忽略" }];
+  assert.deepEqual(rowOf({ kind: "issue", type: "question", options }).buttons.map((b) => [b.key, b.primary]), [["fix", true], ["ignore", false]]);
+  assert.equal(rowOf({ kind: "tip", type: "question", options: options.slice(1) }).buttons[0].primary, false);
+  // 要他选走向的：当场列出来选
+  assert.deepEqual([rowOf({ type: "question", options }).ways.length, keys({ type: "question", options })], [2, []]);
 });
 
-test("下一步：下一章写到一半 → 底条直接「继续生成」", () => {
-  const plan = ask({ chapters: chapters.map((c) => (c.no === 3 ? { ...c, status: "half" } : c)) });
-  assert.deepEqual([plan.text, keys(plan), plan.actions[1].chapterId], [NEXT.chapterHalf(3), ["open-prev", "resume"], "c3"]);
+test("出场的人：主角第一，出场多的在前，记着最近第几章；只数写完的章；世界观里删掉的认得出", () => {
+  const who = (name) => ({ ref: "person:" + name, name });
+  const chapters = [chapter(1, "a", { people: [who("乙"), who("甲")] }), chapter(4, "a", { people: [who("乙")] }), chapter(5, "a", { people: [who("乙")], state: "writing" })];
+  const world = { people: [{ id: "甲", name: "甲", tier: "lead", one: "主角" }] };
+  assert.deepEqual(castOf(chapters, world).map((p) => [p.name, p.times, p.last, p.tier, p.known]), [["甲", 1, 1, "lead", true], ["乙", 2, 4, "", false]]);
+  assert.deepEqual(castOf([], null), []);
 });
 
-test("下一步：看着写完的章 → 还是指向下一章；正在看上一章时不再给「查看上一章」", () => {
-  assert.deepEqual(keys(ask({ viewing: chapters[0] })), ["open-prev", "write"]);
-  assert.deepEqual(keys(ask({ viewing: chapters[1] })), ["write"]);
-});
-
-test("下一步：正在写、正在起草", () => {
-  const plan = ask({ run: { kind: "write", state: "running", n: 15, phase: "checking" }, viewing: chapters[2] });
-  assert.deepEqual([plan.text, plan.busy, keys(plan)], ["第 15 章 · 正在检查", true, ["stop"]]);
-  assert.equal(ask({ run: { kind: "outline", state: "running", act: "chapter" } }).text, "正在想这一章写什么");
+test("伏笔：只列这张卡的章里埋下的；收没收看收在哪一章，打算收的不算收了", () => {
+  const seed = (id, chapterId, more = {}) => ({ id, text: id, planted: { chapter_id: chapterId, no: 1 }, planned_close: null, closed: null, closed_text: "", ...more });
+  const found = seedsOf([chapter(1, "a")], [seed("s1", "c1"), seed("s2", "别的章"), seed("s3", "c1", { closed: { chapter_id: "c9", no: 9 } }), seed("s4", "c1", { planned_close: { chapter_id: "c8", no: 8 }, closed_text: "打算" })]);
+  assert.deepEqual(found.map((s) => [s.id, s.closed, s.closedNo]), [["s1", false, 0], ["s3", true, 9], ["s4", false, 0]]);
 });
 
 test("正在干的活：每一种都有话说，不认识的种类也不出错", () => {
-  assert.equal(jobText({ kind: "expand" }), "正在展开阶段卡");
-  assert.equal(jobText({ kind: "plan" }), "正在规划章节");
+  assert.equal(jobText({ kind: "outline", act: "chapter" }), "正在想这一章写什么");
   assert.equal(jobText({ kind: "以后新加的", phase: "writing" }), "AI 正在处理 · 正在写正文");
 });

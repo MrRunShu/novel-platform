@@ -48,11 +48,12 @@ export function openBook(id, { changed, moved, said = () => {} }) {
     await nextTick(); // 新数据进了页面才算完
   };
   // 活的进展和它改出来的内容要一起变（不然活做完了，新写的步还没到）：重读完才换上
-  const news = new Map(); // 拥有者 id → 事件里来的、还没换上的活
+  const news = new Map(); // 活的 id → 事件里来的、还没换上的活
   function settle(job) {
     const old = jobs[job.owner_id];
     if (old?.id === job.id && old.rev > job.rev) return; // 晚到的旧消息
-    if (job.gone) delete jobs[job.owner_id];
+    // 一张卡上可能同时有两件（一件没写完的，一件起草）：旧的那件没了，不能把新的也拿掉
+    if (job.gone) old?.id === job.id && delete jobs[job.owner_id];
     else jobs[job.owner_id] = job;
     if (job.state !== "running") delete live[job.id];
   }
@@ -87,8 +88,8 @@ export function openBook(id, { changed, moved, said = () => {} }) {
     }
     await refresh();
     // 活很快就做完的，事件已经先到了，回来的这一份反而是旧的
-    const later = made.job && news.get(made.job.owner_id);
-    if (made.job && !(later?.id === made.job.id && later.rev > made.job.rev)) settle(made.job);
+    const later = made.job && news.get(made.job.id);
+    if (made.job && !(later?.rev > made.job.rev)) settle(made.job);
     if (made.change_id && !quiet) changed(made.change_id);
     return made;
   }
@@ -96,7 +97,7 @@ export function openBook(id, { changed, moved, said = () => {} }) {
   // ---- 后台的活 ----
 
   function onJob(job) {
-    news.set(job.owner_id, job);
+    news.set(job.id, job);
     refreshSoon();
   }
   // 逐字来得很密：攒着，一帧画一次

@@ -111,6 +111,10 @@ function widthsFor(segs, avail, open) {
   return { widths: segs.map((g) => (g === chosen ? g.full : Math.max(Math.min(g.shut, GEO.edge), g.shut * squeeze))), shift };
 }
 
+// 最后一章就是转折点的阶段：菱形和终点挨在一起，两边的字会叠。菱形后面留出这么多给终点
+const turnsAtEnd = (g) => !!g.turn && g.lastOfStage;
+const roomForEnd = (g, width) => (turnsAtEnd(g) ? Math.min(120, width * 0.4) : 0);
+
 // 给定每截的宽，算每一章在哪
 function place(segs, widths, shift) {
   const at = {};
@@ -119,7 +123,7 @@ function place(segs, widths, shift) {
     const from = x;
     const width = widths[k];
     const b = g.full > g.shut + 1 ? clamp((width - g.shut) / (g.full - g.shut), 0, 1) : 1;
-    const spot = (even, real) => from + width * ((even / g.slots) * (1 - b) + (real / g.spread) * b);
+    const spot = (even, real) => from + (width - roomForEnd(g, width)) * (even / g.slots) * (1 - b) + width * (real / g.spread) * b;
     g.chapters.forEach((c, i) => (at[c.id] = spot(i + 1, g.offsets[i])));
     if (g.pending) at.next = spot(g.chapters.length + 1, g.pendingAt);
     x += width;
@@ -203,14 +207,15 @@ export function layoutStageRoute(story, view) {
     if (g.pending) points.push({ x: placed.at.next, y: endY, chapter: null, seg: g });
   }
 
+  const marks = chapterMarks(frame, spot, height);
   return {
     ...frame,
     spots: Object.fromEntries(segs.flatMap((g) => g.chapters.map((c) => [c.id, spot(c)]))),
     ...stageBands(story, frame, view),
     roads: points.slice(1).map((p, i) => ({ d: roadPath(points[i], p), done: p.chapter?.state === "done", lineId: p.chapter?.state === "done" ? p.chapter.lineId : "" })),
     hills: segs.map((g) => hillOf(g, points, height)).filter(Boolean),
-    ...chapterMarks(frame, spot, height),
-    ...ahead(story, frame, points, endY),
+    ...marks,
+    ...ahead(story, frame, points, endY, marks.turns),
   };
 }
 
@@ -254,6 +259,7 @@ function hillOf(seg, points, height) {
   return { key: seg.key, x: seg.from, width: seg.width, d, fade: seg.u * 0.9 };
 }
 
+const turnHalf = (narrow) => (narrow ? 26 : 50); // 菱形上面那行字的一半宽
 // 每一章：小圆点或大菱形、上面的字、下面挂的插曲
 function chapterMarks(frame, spot, height) {
   const { segs, over, left, right, anyOpen, width } = frame;
@@ -269,7 +275,7 @@ function chapterMarks(frame, spot, height) {
     if (c.turning && c.state !== "empty") {
       const next = segs[g.index + 1];
       const narrow = g.width < 120 || (next && next.width < 120);
-      const half = narrow ? 26 : 50;
+      const half = turnHalf(narrow);
       turns.push({ chapter: c, x, y, narrow, fade: Math.max(g.u, next ? next.u : 0, 1 - anyOpen), cardX: clamp(x, 110, width - 110), cardY: y - 96 > 30 ? y - 96 : y + 28 });
       taken.push([x - half, x + half, y - 44]);
       return;
@@ -303,7 +309,7 @@ function chapterMarks(frame, spot, height) {
 const saysSame = (aside, title) => aside.includes(title) || title.includes(aside) || (title.length >= 2 && aside.startsWith(title.slice(0, 2)));
 
 // 还没写的：下一章的虚线圈、阶段卡里提的转折点、每张阶段卡的终点、终点后面的加号
-function ahead(story, frame, points, endY) {
+function ahead(story, frame, points, endY, turns) {
   const { segs, anyOpen } = frame;
   const seg = segs.find((g) => g.pending);
   const last = points[points.length - 1];
@@ -324,11 +330,38 @@ function ahead(story, frame, points, endY) {
     const room = sum(segs.filter((q) => q.stageId === g.stageId), (q) => q.width);
     const hidden = (!done && g.width < 240) || room < 150;
     const beforeEmpty = !isLast && !segs[g.index + 1].chapters.length;
-    return { stage, x, y, done, road: p ? { from: p.x } : null, side: isLast ? "last" : beforeEmpty ? "left" : "", fade: hidden ? 0 : 1 - anyOpen };
+    return { stage, x, y, done, road: p ? { from: p.x } : null, side: turnsAtEnd(g) ? "after" : isLast ? "last" : beforeEmpty ? "left" : "", fade: hidden ? 0 : 1 - anyOpen };
   });
+  const marks = [...turns.map((d) => ({ x: d.x, half: turnHalf(d.narrow) })), ...(next ? [{ x: next.x, half: NEXT_HALF }] : []), ...(suggestion ? [{ x: suggestion.x, half: HINT_HALF }] : [])];
+  fitEnds(ends, marks, frame.width);
   const tail = ends[ends.length - 1];
   const plus = story.ended && !story.finished && tail ? { x: tail.x + 34, y: tail.y } : null;
   return { next, suggestion, ends, plus };
+}
+
+// 终点上面那几行字往左、往右各占几成（和 stage-route.css 里挪的一样）
+const END_SHARE = { "": [0.5, 0.5], last: [0.8, 0.2], after: [0.2, 0.8], left: [0.96, 0.04] };
+const END_LEAST = 56; // 比这还窄就只写「① 终点」
+const NEXT_HALF = 26;
+const HINT_HALF = 20;
+
+// 几个终点挨得近、紧跟在转折点或「还没定」后面时，字会叠在一起：最后一个右边空着就往右写，别的窄到放得下，放不下就只留「① 终点」。
+// marks 是图上占着地方的 { x, half 往两边各占多少 }
+function fitEnds(ends, marks, width) {
+  ends.forEach((e, i) => {
+    const before = ends[i - 1];
+    const after = ends[i + 1];
+    const walls = marks.filter((m) => m.x < e.x).map((m) => m.x + m.half).concat(before ? (before.x + e.x) / 2 : []);
+    const left = e.x - Math.max(-Infinity, ...walls);
+    const right = after ? (after.x - e.x) / 2 : width - e.x;
+    const wide = Math.max(textWidth(e.stage.ending || "", 13), textWidth(e.stage.outcome || "", 11));
+    const roomAt = (side) => Math.min(left / END_SHARE[side][0], after || side === "after" ? right / END_SHARE[side][1] : Infinity) - 4;
+    if (e.side === "last" && roomAt("last") < wide && roomAt("after") > roomAt("last")) e.side = "after";
+    const room = roomAt(e.side);
+    if (!e.done && room < END_LEAST) e.fade = 0;
+    e.bare = room < Math.min(END_LEAST, wide);
+    e.most = room < wide ? room : 0;
+  });
 }
 
 /** 压矮的那一条：一条矮曲线。reading 是正在看或正在写的那一章，在图上标出来。 */

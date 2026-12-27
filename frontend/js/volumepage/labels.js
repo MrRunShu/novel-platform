@@ -43,6 +43,7 @@ export const CARDS = {
   mapTip: "开着：下面是整卷的剧情路线图；关上：下面换成看一张故事卡里面",
   mergeTip: "把这一排故事卡并成一条，看整卷的起伏",
   add: "＋ 新建故事卡",
+  addVolume: "＋ 开下一卷",
   addCell: "故事卡",
   addFirst: "写第一张故事卡",
   draft: "未创建",
@@ -93,25 +94,10 @@ export const PEEK = {
   stepsHint: "点击步骤可前往修改",
   unchosen: "还没选",
   after: (no) => `接在第 ${no} 张后面，那里最后的转折`,
-  hint: "未推演。请在故事卡页推演，完成后将显示在整卷的剧情路线图中。",
+  hint: "还没开写。打开这张故事卡，一章一章定、一章一章写，写过的会画在整卷的剧情路线图上。",
   done: (n) => `已完成，共 ${n} 章`,
   writing: (last, left) => `写到第 ${last} 章，剩余 ${left} 章`,
   planned: (n) => `未写，排了 ${n} 章`,
-};
-
-export const NEXT = {
-  empty: ["这一卷暂无故事卡。", "填写第一张故事卡的梗概"],
-  write: (no, name) => `接着写第 ${no} 张「${name}」`,
-  wrote: (last, left) => ` · 写到第 ${last} 章，剩余 ${left} 章`,
-  pushed: " · 推演完成，未写",
-  push: (no, name) => `去推第 ${no} 张${name ? `「${name}」` : ""}`,
-  pushSub: " · 前面的都已完成",
-  allDone: (n) => `这一卷的 ${n} 张故事卡都已完成。`,
-  allDoneSub: "继续本卷或开始下一卷",
-  open: "打开故事卡",
-  start: "开始推演",
-  addNext: "写下一张故事卡",
-  addVolume: "开下一卷",
 };
 
 export const NONE = { title: "这一卷的路还没开始走。", text: "先写第一张故事卡讲什么。推演以后，它的每一步会连成一条路，画在这里：圆点是变故，路是主角的选择和结果。" };

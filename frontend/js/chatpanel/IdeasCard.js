@@ -3,7 +3,7 @@ import { autoGrow } from "../autogrow.js";
 import { COMMON } from "../labels/base.js";
 import { KindTag, refType } from "../ui/index.js";
 import { EditText, SaidLine, SmallCheck } from "./IdeaParts.js";
-import { chapterAnswer, chapterRedo, hasPick, ideaEnds, ideaText } from "./ideaEdits.js";
+import { chapterAnswer, chapterRedo, hasPick, ideaEnds, ideaText, turnEnds } from "./ideaEdits.js";
 import { IDEA } from "./labels.js";
 
 // 这一章写什么：三条建议，可以多选、改字、自己写。阶段卡上有还没写的转折点，这一章也能写它，几样能一起挑。
@@ -42,8 +42,9 @@ export default {
       props.draft.asked = reply;
       emit("answer", reply);
     }
+    const ending = computed(() => turnEnds(idea.value, props.draft));
     const end = () => emit("answer", { key: "end" });
-    return { idea, locked, rows, toggle, press, write, goal, ready, yes, redo, end, COMMON, IDEA };
+    return { idea, locked, rows, toggle, press, write, goal, ready, yes, redo, ending, end, COMMON, IDEA };
   },
   template: `
     <div class="ch-leaf__body">
@@ -60,7 +61,8 @@ export default {
       <div v-if="idea.body.turn" class="ch-sg" :class="{ 'ch-sg--on': draft.turn }" data-idea="turn" @click="!busy && (draft.turn = !draft.turn)">
         <button type="button" class="ch-ck" role="checkbox" :aria-checked="draft.turn" :aria-label="IDEA.writeTurning" :disabled="busy" @click.stop="draft.turn = !draft.turn"><i aria-hidden="true"></i></button>
         <div class="ch-sg__main"><div class="ch-sg__kinds"><span class="ui-kindtag ui-kindtag--turn"><i class="ui-turnmk ui-turnmk--s" aria-hidden="true"></i>{{ IDEA.writeTurning }}</span></div>
-          <div class="ch-sg__text">{{ idea.body.turn }}</div><div class="ch-sg__why">{{ IDEA.writeTurningHint }}</div></div></div>
+          <div class="ch-sg__text">{{ idea.body.turn }}</div><div class="ch-sg__why">{{ IDEA.writeTurningHint }}</div>
+          <SmallCheck v-if="draft.turn" :model-value="ending" :busy="busy" @update:model-value="draft.turnEnds = $event">{{ IDEA.endsStage }}</SmallCheck></div></div>
       <SaidLine :said="idea.said" />
       <textarea v-model="draft.own" v-auto-grow rows="1" class="ch-area" :placeholder="IDEA.ownHint" :aria-label="IDEA.ownHint" :disabled="busy"></textarea>
       <SmallCheck v-if="draft.own.trim()" v-model="draft.ownEnds" :busy="busy">{{ IDEA.endsStage }}</SmallCheck>

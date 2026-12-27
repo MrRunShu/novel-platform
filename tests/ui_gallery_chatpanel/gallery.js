@@ -103,9 +103,9 @@ const App = {
       <div class="g-row">
         <div v-for="c in cases" :key="c.name" class="g-case" :data-case="c.name"><h3>{{ c.title }}</h3>
           <div class="g-chat g-box" :class="{ 'g-chat--wide': c.wide, 'ui-two__chat--wide': c.wide }">
-            <ChatPanel :sessions="c.sessions" :conversation="c.conversation()" :reply="c.reply" :job="c.job" :cards="c.cards" :composer="c.composer" :status="c.status" :ref-groups="c.refGroups" :request="c.request" closable :actions="c.actions"
+            <ChatPanel :sessions="c.sessions" :conversation="c.conversation()" :reply="c.reply" :job="c.job" :cards="c.cards" :composer="c.composer" :step="c.step" :status="c.status" :ref-groups="c.refGroups" :request="c.request" closable :actions="c.actions"
                        @close="note('close')" @need-refs="note('need-refs'); c.refGroups = REF_GROUPS" @go="note('go', $event)" @inbox="note('inbox')" @reload="note('reload')" @open-session="c.openSession" @new-session="note('new-session')"
-                       @stop-reply="note('stop-reply'); c.reply = null" @stop-job="note('stop-job'); c.job = null" @handoff="note('handoff')" @only-notes="note('only-notes')"
+                       @stop-reply="note('stop-reply'); c.reply = null" @stop-job="note('stop-job'); c.job = null" @next="note('next')" @handoff="note('handoff')" @only-notes="note('only-notes')"
                        @drop-note="note('drop-note', $event); c.composer.notes = c.composer.notes.filter((n) => n.id !== $event)"
                        @drop-quote="note('drop-quote', $event); c.composer.quotes = c.composer.quotes.filter((q) => q.id !== $event)"
                        @model="note('model', $event)" @effort="note('effort', $event)" @more="note('more')" @fill-context="note('fill-context')" @compact="note('compact')" />

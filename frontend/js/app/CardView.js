@@ -2,15 +2,15 @@ import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
 import { cardActions } from "../book/cardActions.js";
 import { toCardPage, toChapterDetail } from "../book/cardShapes.js";
-import { inboxAt } from "../book/inbox.js";
+import { countInbox, inboxAt } from "../book/inbox.js";
 import { use } from "../book/resource.js";
 import { toLine } from "../book/shapes.js";
 import CardPage from "../cardpage/CardPage.js";
 import { COMMON, REMOVE } from "../labels/base.js";
-import { dropDrafts } from "../ui/index.js";
+import { dropDrafts, refOf } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
 import { DESK, PROMOTE, REMOVING } from "./labels.js";
-import { ask } from "./notice.js";
+import { ask, say } from "./notice.js";
 
 const WRITES = ["write-chapter", "resume-chapter", "rewrite-chapter"];
 
@@ -19,24 +19,19 @@ export default {
   components: { CardPage },
   setup() {
     const route = useRoute();
-    const { book, desk, goTo, cardView, cards: nodes, title, closable, closePage } = useBook();
+    const { book, desk, goTo, cardView, cards: nodes, title, closable, closePage, removeNode, nameOf } = useBook();
     const cardId = computed(() => route.params.card);
     const source = use(() => cardId.value && book.card(cardId.value));
-    const next = use(() => cardId.value && book.next(cardId.value));
     const lines = use(() => book.lines);
-    const picking = ref(false); // 展开过卡纲才要：全部设定不小，平时不取
+    const picking = ref(false); // 看过「人物与伏笔」才要：全部设定不小，平时不取
     const world = use(() => (picking.value ? book.world : null));
     const view = computed({ get: () => cardView(cardId.value).value, set: (now) => (cardView(cardId.value).value = now) });
 
     const job = computed(() => book.jobOf(cardId.value));
     const raw = computed(() => source.value?.data);
-    const page = computed(() => raw.value && toCardPage(raw.value, { job: job.value, nodes: nodes.value, bookName: title.value || COMMON.unnamed }));
     const inbox = computed(() => inboxAt(desk.inbox.value, { kind: "card", id: cardId.value }));
-    const settings = computed(() => {
-      const { kinds = [], entries = [], people = [] } = world.value?.data || {};
-      const kindName = new Map(kinds.map((k) => [k.id, k.name]));
-      return [...people.map((p) => ({ ref: `person:${p.id}`, head: PROMOTE.person, name: p.name })), ...entries.map((e) => ({ ref: `entry:${e.id}`, head: kindName.get(e.kind_id), name: e.name }))];
-    });
+    const page = computed(() => raw.value && toCardPage(raw.value, { job: job.value, nodes: nodes.value, bookName: title.value || COMMON.unnamed, inbox: inbox.value }));
+    const people = computed(() => picking.value && { world: world.value?.data || null, seeds: lines.value?.data?.seeds || null, error: (!world.value?.data && world.value?.error) || (!lines.value?.data && lines.value?.error) || "" });
 
     // ---- 正在看的那一章 ----
     const chapterId = computed(() => view.value.chapterId);
@@ -46,15 +41,15 @@ export default {
       if (!data) return error ? { chapterId: chapterId.value, error } : null;
       return toChapterDetail(data.chapter, data.material, job.value, job.value && book.live[job.value.id]);
     });
-    const chapters = computed(() => page.value.chapters.map((c) => (c.id === detail.value?.chapterId ? { ...c, words: (detail.value.text || "").replace(/\s/g, "").length } : c)));
+    const chapterOf = (id) => raw.value.route.chapters.find((c) => c.id === id);
 
     const act = computed(() => cardActions(book, cardId.value, () => ({ ...raw.value, job: job.value })));
     // 删一章是真的删掉，先问
     async function removeChapter({ chapterId: id }) {
-      const chapter = page.value.chapters.find((c) => c.id === id);
+      const { no, status } = chapterOf(id);
       const leave = () => (view.value = { ...view.value, chapterId: "" });
       const work = () => act.value({ type: "delete-chapter", chapterId: id, done: leave });
-      const sure = await ask({ title: REMOVING.chapterTitle(chapter.no), gone: REMOVING.chapter(chapter.status !== "none"), note: REMOVE.final, action: REMOVE.action.chapter, work });
+      const sure = await ask({ title: REMOVING.chapterTitle(no), gone: REMOVING.chapter(status !== "planned"), note: REMOVE.final, action: REMOVE.action.chapter, work });
       if (sure) dropDrafts("chapter:" + id);
     }
     async function perform(action) {
@@ -62,37 +57,43 @@ export default {
       if (action.type === "next") return desk.proceed(cardId.value);
       if (action.type === "inbox") return desk.answer(action.id, action.answer);
       const made = await act.value(action);
-      if (WRITES.includes(action.type)) view.value = { ...view.value, chapterId: action.chapterId, tab: "text" }; // 开始写就看着它写
+      if (WRITES.includes(action.type)) view.value = { ...view.value, tab: "chapters", chapterId: action.chapterId, readSize: "low" }; // 开始写就看着它写
       return made;
     }
 
-    // ---- 请他在右边定一件 ----
+    // ---- 请他在右边定一件，或者说给 AI ----
     async function askPromote() {
       const url = `/cards/${cardId.value}/promote`;
       const { name, changes, keeps } = await book.get(url);
       const answer = ({ key, text }) => key === "yes" && book.change("POST", url, { name: text });
       desk.offer({ id: `promote:${cardId.value}`, type: "confirm", title: PROMOTE.title(name || page.value.card.label), changes: changes.join("；"), keeps: keeps.join("、"), input: PROMOTE.input, yes: PROMOTE.yes, answer });
     }
-    const partOf = ({ chapterId: id, index, text }) => {
-      const label = DESK.paragraph(page.value.chapters.find((c) => c.id === id).no, index + 1);
-      return { label, at: { card_id: cardId.value, chapter_id: id, index, before: text } };
-    };
-    const notes = computed(() => desk.notes.value.filter((n) => n.at?.chapter_id === chapterId.value).map((n) => ({ index: n.at.index, text: n.text })));
+    // 路线图旁边那一小块说的一章、一条插曲，引到聊天里
+    const quote = ({ chapterId: id, text }) => desk.quote(`chapter:${id}`, DESK.chapter(chapterOf(id).no, chapterOf(id).title), text);
+    async function revise({ text, ...about }) {
+      quote({ ...about, text: about.asideId ? stepText(about.asideId) : chapterText(about.chapterId) });
+      await desk.say(text).catch((e) => (desk.fill(text), say(e.message))); // 没发出去：话放进输入框，不丢
+    }
+    const stepText = (id) => raw.value.route.steps.find((s) => s.id === id).event;
+    const chapterText = (id) => chapterOf(id).step_ids.map(stepText).filter(Boolean).join("\n") || chapterOf(id).title;
     const doing = {
       "new-card": () => goTo("new:card"),
-      "promote-ask": askPromote,
-      "open-outline": () => (picking.value = true),
-      discuss: ({ id }) => desk.pin(id),
+      "remove-card": () => removeNode({ ref: refOf("card", cardId.value), name: nameOf(cardId.value) }),
+      "promote-ask": () => askPromote().catch((e) => say(e.message)),
+      "need-people": () => (picking.value = true),
+      "discuss-item": ({ id }) => desk.pin(id),
       "reload-chapter": () => reading.value.load(),
-      quote: (a) => (a.what === "premise" ? desk.quote(`card:${cardId.value}`, DESK.premise, page.value.card.premise) : desk.quote(`chapter:${a.chapterId}`, partOf(a).label, a.text)),
-      annotate: ({ note, ...a }) => desk.note({ kind: DESK.text, where: partOf(a).label, text: note, link: `chapter:${a.chapterId}`, at: partOf(a).at }),
+      "reload-people": () => [world.value, lines.value].forEach((r) => r.load()),
+      failed: ({ reason }) => say(reason),
+      discuss: quote,
+      revise,
     };
     const onAct = ({ type, ...more }) => doing[type](more);
     const error = computed(() => (raw.value ? "" : source.value?.error || ""));
-    return { next, source, view, page, inbox, chapters, detail, notes, settings, lines: computed(() => (lines.value.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
+    return { source, view, page, inbox, todoCount: computed(() => countInbox(inbox.value)), detail, people, lines: computed(() => (lines.value?.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
   },
   template: `
-    <CardPage v-if="page" v-model:view="view" v-bind="page" :next="next?.data" :chapters="chapters" :lines="lines" :inbox="inbox" :chapter-detail="detail" :notes="notes" :setting-options="settings" :perform="perform" :closable="closable"
+    <CardPage v-if="page" v-model:view="view" v-bind="page" :lines="lines" :inbox="inbox" :todo-count="todoCount" :chapter-detail="detail" :people="people || null" :perform="perform" :closable="closable"
               @go="goTo" @act="onAct" @close="closePage" />
     <CardPage v-else :error="error" loading :perform="perform" @retry="source.load" />`,
 };

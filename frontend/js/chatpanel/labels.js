@@ -178,8 +178,8 @@ export const IDEA = {
   ownWay: "填写其他选择",
   pickFirst: "请先选择",
   writeThis: "按此写作",
-  noTurning: "先不写转折点",
-  noTurningTip: "收走这张卡，回到「这一章写什么」。收走以后不能找回",
+  noTurning: "先不定",
+  noTurningTip: "回到「这一章写什么」那几条建议，挑过的、改过的字都在",
 };
 
 // 新建故事卡

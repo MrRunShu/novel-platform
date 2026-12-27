@@ -5,10 +5,10 @@ body { margin: 0; background: var(--ui-bg); }
 .app-broken { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 16px; }
 
 .app-said, .app-lost {
-  position: fixed; z-index: var(--ui-z-dropdown); left: 50%; top: 14px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; min-height: 44px; box-sizing: border-box;
+  position: fixed; z-index: var(--ui-z-dropdown); left: 50%; bottom: 26px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; min-height: 44px; box-sizing: border-box;
   max-width: min(720px, 90%); padding: 0 8px 0 20px; border-radius: var(--ui-r-pill); background: var(--ui-ink); color: #F2F1ED; font-size: var(--ui-fs-14); box-shadow: var(--ui-sh-pop); animation: app-in 0.16s ease-out;
 }
 @keyframes app-in { from { opacity: 0; } }
 .app-said button { flex: none; min-height: 36px; padding: 0 12px; border: 0; border-radius: var(--ui-r-pill); background: transparent; color: #BFDCC8; font-weight: 700; cursor: pointer; }
 .app-said button:hover { background: rgba(255, 255, 255, 0.12); }
-.app-lost { left: auto; right: 24px; top: auto; bottom: 20px; transform: none; padding: 0 20px; background: var(--ui-err-bg); color: var(--ui-err-ink); }
+.app-lost { left: auto; right: 24px; bottom: 20px; transform: none; padding: 0 20px; background: var(--ui-err-bg); color: var(--ui-err-ink); }

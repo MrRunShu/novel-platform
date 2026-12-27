@@ -1276,13 +1276,13 @@ def test_volume_line_card_on_the_strip(show):
 
 def test_volume_next_step_new_card_and_demote(show):
     s = show("volume-empty")
-    s.click(".vp-foot .ui-b1", "新建故事卡")
+    s.click(".vp-cardsbar button", "＋ 新建故事卡")
     assert "add-card" in s.log() and s(".vp-ghost").is_visible()
+    assert s(".vp-foot").count() == 0  # 下一步在聊天栏最上面，页面底下不再摆一条
     d = show("volume-done")
-    d.click(".vp-foot .ui-b1", "开下一卷")
+    d.click(".vp-cardsbar button", "＋ 开下一卷")
     assert "add-volume" in d.log()
-    d.click(".vp-foot .ui-b2", "写下一张故事卡")
-    assert "add-card" in d.log()
+    assert show("volume")(".vp-cardsbar button", "＋ 开下一卷").count() == 0  # 还没写完，不催着开
     one = show("volume-one")
     one.click(".ui-head button", "撤销升级")
     one.fail_next("卷里已经有两张卡")

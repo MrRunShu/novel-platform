@@ -11,9 +11,6 @@ export function queueCards(cards, first = "") {
 
 export const batchItems = (card) => card.groups.flatMap((g) => g.items);
 
-// 批量卡一样算一件，和左边「待处理」里的数法一致
-export const countCards = (cards) => cards.reduce((n, c) => n + (c.type === "batch" ? batchItems(c).length : 1), 0);
-
 // 作者在这张卡上填到一半的东西。收起、换到下一张再回来都还在
 export function newDraft(card) {
   if (card.draft) return newEdits(card);

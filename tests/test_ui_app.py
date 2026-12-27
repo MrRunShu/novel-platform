@@ -1,4 +1,4 @@
-"""真的页面接着真的后台（假模型）走一遍：建书、定世界、推演、分章、写一章、读、设置；两个窗口、断网、撤销、删除。
+"""真的页面接着真的后台（假模型）走一遍：建书、定世界、定阶段卡、一章一章写、读、设置；两个窗口、断网、撤销、删除。
 
 服务是 fake_app 起的，数据在临时文件夹里。每条测试完了查一遍：没有 4xx/5xx、控制台没有报错。
 """
@@ -104,8 +104,12 @@ class App:
         return card
 
     def next(self, name: str):
-        """点底下那条「下一步」。"""
-        self.button(name, self.page.locator(".cp-next")).click()
+        """聊天栏最上面那个框写着这一步了，就点它。"""
+        self.next_box.get_by_text(name, exact=True).click()
+
+    @property
+    def next_box(self):
+        return self.page.locator(".ui-next")
 
     def say(self, text: str) -> None:
         self.page.locator(".ch-ta").fill(text)
@@ -224,7 +228,7 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
 
     # 第一张卡：带一个想看的场景；定第一张阶段卡，改一格
     app.new_card("会说话的箱子", "阿吉接了送货的活，货是一只会说话的箱子", "箱子在集市上骂人")
-    app.next("定阶段卡")
+    app.next("定第一张阶段卡")
     app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
     app.shot("流程_定阶段卡")
     app.press("确定")
@@ -253,28 +257,30 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     assert any("新内容，采纳吗" in x for x in asked)  # 阶段写完，新出场的人才拿来问
 
     # 阶段写完了：下一张先说上一段怎么收的；不往下写了，结束这张故事卡
-    app.next("定阶段卡")
+    app.next("定下一张阶段卡")
     assert "写完了，主角的变化" in app.idea("stage_card").inner_text()
     app.shot("流程_定下一张阶段卡")
     app.press("结束这张故事卡")
-    app.settle(app.button("新故事卡", page.locator(".cp-next")))
+    app.settle(app.next_box.get_by_text("写下一张故事卡", exact=True))
 
-    # 交一条意见，只改那一段，看过改前改后再采用
-    para = page.locator(".cp-para").nth(1)
+    # 对一段提意见，只改那一段，看过改前改后再采用；两边都能定，左边定了右边那张卡跟着收走
+    page.locator(".cp-row[data-chapter]").first.click()
+    para = page.locator("p.cp-para").nth(1)
     before = para.inner_text()
     para.hover()
-    app.button("批注", para).click()
-    page.locator(".cp-notebox input").fill("写得再狼狈一点")
-    app.button("添加批注").click()
-    app.button("只改这 1 条").click()
+    app.button("修改", para).click()
+    page.locator(".cp-op textarea").fill("写得再狼狈一点")
+    app.button("提交，AI 据此修改这一段").click()
     desk.get_by_text("照意见改好了 1 段").wait_for()
     app.shot("流程_改前改后")
-    assert para.inner_text() == before
-    app.press("采用")
-    page.wait_for_function("(t) => document.querySelectorAll('.cp-para')[1].innerText !== t", arg=before)
+    assert before.removesuffix("修改").strip() in page.locator(".cp-diff__old").inner_text()
+    app.button("采用", page.locator(".cp-diff")).click()
+    page.wait_for_function("(t) => document.querySelectorAll('p.cp-para')[1].innerText !== t", arg=before)
+    desk.get_by_text("照意见改好了 1 段").wait_for(state="detached")
+    app.settle(app.next_box.get_by_text("写下一张故事卡", exact=True))
 
     # 升级为卷，只问一件；第二张卡建在这一卷里
-    app.button("‹ 回到卡").click()
+    app.button("‹ 章节").click()
     app.button("升级为卷").click()
     app.press("升级")
     desk.get_by_text("这一卷写到什么算完？").wait_for()
@@ -286,18 +292,25 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     app.fill_story("塔里不收货", "塔里的人不认这只箱子")
     page.locator(".cp-head__name").get_by_text("塔里不收货").wait_for()
 
-    # 线库：建一条线，到路线图上把一步归给它，再回来看
+    # 线库：建一条线，把写过的一件事归给它，再看；图上也画着它
     app.button("线库").first.click()
     app.button("＋ 新建故事线").click()
     page.locator(".lp-inline--top input").first.fill("箱子里是谁")
     page.locator(".lp-inline--top textarea, .lp-inline--top input").nth(1).fill("弄清箱子里说话的是谁")
     app.button("创建").click()
     page.locator(".lp-name").get_by_text("箱子里是谁").wait_for()
+    page.evaluate(
+        """async (name) => {
+          const base = `/api/novels/${location.hash.split("/")[2]}`, get = (x) => fetch(base + x).then((r) => r.json());
+          const line = (await get("/lines")).lines.find((l) => l.name === name);
+          const flat = (await get("/shelf")).flatMap((x) => x.cards || [x]);
+          const { steps } = await get(`/cards/${flat.find((c) => c.title === "会说话的箱子").id}/route`);
+          await fetch(`${base}/steps/line`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ step_ids: [steps[0].id], line_id: line.id }) });
+        }""",
+        "箱子里是谁",
+    )
     page.locator(".side-row").filter(has_text="会说话的箱子").locator(".side-row__go").click()
-    page.get_by_role("switch", name="剧情路线图").click()
-    page.locator(".rt-mini button").first.click()  # 摊开，选中第 1 步
-    page.locator(".rt-panel").get_by_text("箱子里是谁").click()
-    page.locator(".rt-panel [aria-pressed=true]").get_by_text("箱子里是谁").wait_for()
+    page.locator(".sr-legend").get_by_text("箱子里是谁").wait_for()
     app.button("线库").first.click()
     page.locator(".lp-row, [data-row]").filter(has_text="箱子里是谁").first.click()
     page.locator(".lp-track, .lp-map").first.wait_for()
@@ -571,26 +584,25 @@ def test_what_changed_can_be_taken_back_and_what_is_deleted_is_gone(start):
     page, made = app.page, app.made
     app.go(f"/n/{made['novel_id']}/card/{made['route_card']}")
 
-    # 自己加一步、删一步，都能撤
-    page.get_by_role("switch", name="剧情路线图").click()
-    page.locator(".rt-mini button").first.click()
-    app.button("＋ 加一步").click()
-    page.locator(".rt-panel textarea").nth(0).fill("塔门锁着")
-    page.locator(".rt-panel textarea").nth(1).fill("翻窗进去")
-    app.button("加上").click()
-    steps = page.locator(".cp-head__progress")
-    steps.get_by_text("5 步").wait_for()
+    # 改卡纲能撤
+    app.button("修改", page.locator(".cp-kg")).click()
+    page.locator(".cp-kg textarea").fill("塔门锁着，他翻窗进去")
+    app.button("保存", page.locator(".cp-kg")).click()
+    outline = page.locator(".cp-kg__text")
+    outline.get_by_text("塔门锁着").wait_for()
     page.locator(".app-said").get_by_role("button", name="撤销").click()
-    steps.get_by_text("4 步").wait_for()
+    outline.get_by_text("一个人守到天亮").wait_for()
     page.locator(".app-said").get_by_text("已撤销").wait_for()
 
     # 删章、删卡、删卷：都说清删了就没了
     page.locator(".side-row").filter(has_text="已写过的卡").locator(".side-row__go").click()
-    page.locator(".cp-chrow").first.click()
-    app.button("删除", page.locator(".cp-sheet__top")).click()
+    page.locator(".cp-row[data-chapter]").first.click()
+    app.button("编辑正文").click()
+    app.button("删除", page.locator(".cp-read__top")).click()
     page.get_by_text("删除后无法恢复。").wait_for()
     app.button("删除这一章").click()
-    page.locator(".cp-compose").wait_for()  # 一章不剩，又是一张空白卡
+    page.locator(".cp-read").wait_for(state="detached")
+    page.locator(".cp-row[data-chapter]").wait_for(state="detached")  # 一章不剩
 
     def remove(name, action):
         row = page.locator(".side-row").filter(has_text=name)
@@ -611,22 +623,22 @@ def test_typed_words_survive_leaving_the_page_and_a_failed_save(start):
     page, made = app.page, app.made
     card = f"/n/{made['novel_id']}/card/{made['card_id']}"
     app.go(card)
-    page.locator(".cp-outline .cp-hover").hover()
-    app.button("修改", page.locator(".cp-outline")).click()
-    page.locator(".cp-outline textarea").fill("新员工发现箱子会说话")
+    app.button("修改", page.locator(".cp-kg")).click()
+    page.locator(".cp-kg textarea").fill("新员工发现箱子会说话")
     app.button("世界观").first.click()
     page.locator(".wp-page").wait_for()
     page.go_back()
-    box = page.locator(".cp-outline textarea")
+    app.button("修改", page.locator(".cp-kg")).click()
+    box = page.locator(".cp-kg textarea")
     assert box.input_value() == "新员工发现箱子会说话"
     page.route("**/console", lambda r: r.fulfill(status=400, json={"detail": "正在写第 1 章，请等它完成"}))
     app.button("保存").click()
-    page.locator(".cp-outline").get_by_text("正在写第 1 章，请等它完成").wait_for()
+    page.locator(".cp-kg").get_by_text("正在写第 1 章，请等它完成").wait_for()
     assert box.input_value() == "新员工发现箱子会说话"
     page.unroute("**/console")
     app.problems.clear()  # 刚才那一次是故意的
     app.button("保存").click()
-    page.locator(".cp-outline__text").get_by_text("新员工发现箱子会说话").wait_for()
+    page.locator(".cp-kg__text").get_by_text("新员工发现箱子会说话").wait_for()
 
 
 def test_an_item_added_elsewhere_is_not_lost_when_saving_a_person(start):
@@ -701,7 +713,7 @@ def test_nothing_is_cut_off_or_overlapping(start, tmp_path):
     found = {}
     for path in paths:
         app.go(path)
-        app.page.locator(".sp-hero, .op-title, .wp-sheet, .rp-article, .cp-next, .lp-scroll, .vp-foot").first.wait_for()
+        app.page.locator(".sp-hero, .op-title, .wp-sheet, .rp-article, .cp-low, .lp-scroll, .vp-upper").first.wait_for()
         app.page.wait_for_timeout(400)  # 出场的动画放完
         app.shot(
             "量一遍_"

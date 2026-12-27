@@ -126,20 +126,23 @@ export function longThread(n) {
 }
 
 const place = `故事卡 · ${CARD_NAME}`;
-const base = (extra) => ({ rows: [], cards: [], job: null, reply: null, sessions: SESSIONS, sessionId: "a", state: "ready", error: "", composer: { place, quotes: [], notes: [], handoff: { label: "定第 5 章", hint: "" } }, ...extra });
-const handoff = (hint, more = {}) => ({ composer: { place, quotes: [], notes: [], handoff: { label: "定第 5 章", hint }, ...more } });
+// step 是最上面那个框：该做什么；正在干活、等他定、没有事做各是一个样子
+const TODO = { state: "todo", small: "下一步", text: "定第 5 章", tip: "", button: "去做" };
+const HERE = { state: "here", small: "等你定", text: "在下面这张卡上", tip: "", button: "去看" };
+const RUNNING = { state: "running", small: "正在", text: "写第 5 章", tip: "", button: "停" };
+const base = (extra) => ({ rows: [], cards: [], job: null, reply: null, sessions: SESSIONS, sessionId: "a", state: "ready", error: "", step: extra.cards?.length ? HERE : extra.job ? RUNNING : TODO, composer: { place, quotes: [], notes: [] }, ...extra });
 
 // 每一格：名字 → {title, wide, short, …数据}。canvas 是画布上同一个场景的按钮名
 export const CASES = {
-  start: base({ title: "从头开始", canvas: "从头开始", rows: [{ id: "p0", kind: "pointer", text: "想让 AI 来推", action: "让 AI 推 ›" }], ...handoff(`推演「${CARD_NAME}」`) }),
+  start: base({ title: "从头开始", canvas: "从头开始", rows: [{ id: "p0", kind: "pointer", text: "想让 AI 来推", action: "让 AI 推 ›" }] }),
   pushing: base({ title: "正在推", canvas: "正在推", rows: [started], job: { kind: "push", n: 2, of: 15, phase: "event" } }),
   choose: base({ title: "等你挑", canvas: "等你挑", rows: [started], cards: [question] }),
   rule: base({ title: "批准新规则", canvas: "批准新规则", rows: [started, picked, said, heard], cards: [rule] }),
   finished: base({ title: "推完交代", canvas: "推完交代", rows: [started, picked, said, heard, ruled, pushReport], cards: [batch] }),
   batch: base({ title: "批准新内容", canvas: "批准新内容", rows: [started, picked, said, heard, ruled, pushReport], cards: [batch] }),
   several: base({ title: "好几件一起等着", canvas: "好几件一起等着", rows: [started, picked, said, heard], cards: [rule, audit, broken] }),
-  notesdone: base({ title: "按意见改完", canvas: "按意见改完", rows: [notesReport], ...handoff("连续生成第 15～20 章") }),
-  auto: base({ title: "完全不问推完", canvas: "完全不问推完", rows: [started, autoReport], ...handoff("连续生成第 1～20 章") }),
+  notesdone: base({ title: "按意见改完", canvas: "按意见改完", rows: [notesReport] }),
+  auto: base({ title: "完全不问推完", canvas: "完全不问推完", rows: [started, autoReport] }),
   promote: base({ title: "升级", canvas: "升级", rows: [{ id: "u1", kind: "author", text: "升级" }], cards: [promote] }),
   error: base({ title: "出错", canvas: "出错", rows: [chapterReport], cards: [broken] }),
   stage: base({ title: "定第一张阶段卡", canvas: "", rows: [], cards: [firstStage] }),
@@ -167,17 +170,17 @@ export const CASES = {
       { id: "k8", kind: "error", text: "回复中断：服务商返回 429，请求过于频繁。", retry: true },
       { id: "k9", kind: "author", text: "那就让她早点来", queued: true, can: ["rewind", "fork"] },
     ],
-    ...handoff("", { quotes: [{ id: "q1", label: "第 5 步" }, { id: "q2", label: "引用：女骑士站在酒馆门口，盔甲上全是泥，说她无论如何都要加入这支队伍" }], notes: NOTES, handoff: { hint: "先按 3 条意见修改，再继续推演" } }),
+    composer: { place, quotes: [{ id: "q1", label: "第 5 步" }, { id: "q2", label: "引用：女骑士站在酒馆门口，盔甲上全是泥，说她无论如何都要加入这支队伍" }], notes: NOTES, handoff: "先按 3 条意见修改，再继续往下" },
   }),
   replying: base({ title: "AI 正在回复", canvas: "", rows: [said, { id: "s1", kind: "ai", text: "", thought: { text: "先看第 4 步。", running: true }, streaming: true }], reply: {} }),
-  empty: base({ title: "新对话", canvas: "", sessionId: "", ...handoff("", { place: "线库 · 故事线", handoff: null }) }),
+  empty: base({ title: "新对话", canvas: "", sessionId: "", step: { ...TODO, state: "idle", text: "暂无" }, composer: { place: "线库 · 故事线", quotes: [], notes: [] } }),
   loading: base({ title: "正在读取", canvas: "", state: "loading", sessions: null }),
   loaderror: base({ title: "读不出来", canvas: "", state: "error", error: "对话读取失败：无法连接本机服务。" }),
   long: base({
     title: "文字很长、很多", canvas: "", sessions: manySessions, sessionId: "m0",
     rows: [{ id: "l1", kind: "author", text: LONG }, { id: "l2", kind: "ai", text: LONG + "\n\nhttps://example.invalid/" + "a".repeat(120) }, { ...picked, id: "l3", text: LONG, answer: LONG }, { id: "l4", kind: "change", text: LONG, change_id: "g1", link: step(1) }, { ...pushReport, id: "l5", title: LONG }],
     cards: [{ ...batch, id: "lb", title: "有 36 项新内容待确认", groups: ["setting", "person", "line", "resource"].map((kind) => ({ kind, items: Array.from({ length: 9 }, (_, i) => item(kind + i, i % 3 ? "长名字的东西" : "名字特别特别长的一样新东西需要换行", i % 2 ? LONG.slice(0, 80) : "短", 1)) })) }, { ...rule, id: "lr", title: LONG }],
-    ...handoff("", { place: `④ ${LONG.slice(0, 60)}`, notes: Array.from({ length: 30 }, (_, i) => ({ ...NOTES[i % 3], id: "ln" + i })) }),
+    step: { ...TODO, text: LONG.slice(0, 80) }, composer: { place: `④ ${LONG.slice(0, 60)}`, quotes: [], notes: Array.from({ length: 30 }, (_, i) => ({ ...NOTES[i % 3], id: "ln" + i })) },
   }),
   thread: base({ title: "500 条", canvas: "", rows: longThread(500) }),
   wide: base({ title: "内容收起，聊天撑满", canvas: "", wide: true, rows: [started, picked, said, heard, ruled, pushReport], cards: [question] }),

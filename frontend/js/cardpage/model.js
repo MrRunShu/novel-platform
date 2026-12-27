@@ -1,134 +1,120 @@
-import { COMMON, circled } from "../labels/base.js";
-import { stepNumber } from "../route/layout.js";
-import { INBOX } from "./labels.js";
+import { COMMON } from "../labels/base.js";
+import { STAGE_ROUTE } from "../labels/stageRoute.js";
+import { OTHERS_VIEW } from "../route/stageStory.js";
 
-// 故事卡页用的纯函数：把后端给的阶段卡、步、章拼成页面要的样子。不碰页面，node 里能直接测。
+// 故事卡页用的纯函数：把路线图上的故事、待处理拼成页面要的样子。不碰页面，node 里能直接测。
 
-// [3,4,5] → { from: 3, to: 5 }；空 → null
-export const span = (numbers) => (numbers.length ? { from: Math.min(...numbers), to: Math.max(...numbers) } : null);
+export const GOAL = "阶段目标";
+const FOLD_OVER = 30; // 超过这么多章，前面的阶段先收着
 
-// 一步对应哪几章（按章号排）
-export function chaptersOfStep(stepId, chapters) {
-  return chapters.filter((c) => (c.stepIds || []).includes(stepId)).sort((a, b) => a.no - b.no);
-}
-
-// 把阶段卡、步、章拼到一起，一张阶段卡一项：
-// { stage, no, label（①）, steps: [{ step, no }], stepSpan, chapters, chapterSpan, writtenSteps, current }
-// 一章放在它第一步所在的那张阶段卡里；current = 下一章要写的那一张
-export function stageViews(stages, steps, chapters) {
-  const noOf = new Map(steps.map((s, i) => [s.id, stepNumber(steps, i)]));
-  const stageOfStep = new Map(steps.map((s) => [s.id, s.stageId]));
-  const order = new Map(steps.map((s, i) => [s.id, i]));
-  const firstStep = (c) => [...(c.stepIds || [])].sort((a, b) => order.get(a) - order.get(b))[0];
-  const next = nextChapter(chapters);
-  return stages.map((stage, i) => {
-    const own = steps.filter((s) => s.stageId === stage.id).map((step) => ({ step, no: noOf.get(step.id) }));
-    const chaps = chapters.filter((c) => stageOfStep.get(firstStep(c)) === stage.id).sort((a, b) => a.no - b.no);
-    return {
-      stage,
-      no: i + 1,
-      label: circled(i + 1),
-      steps: own,
-      stepSpan: span(own.map((s) => s.no)),
-      chapters: chaps,
-      chapterSpan: span(chaps.map((c) => c.no)),
-      writtenSteps: own.filter((s) => s.step.written === true).length,
-      current: !!next && chaps.some((c) => c.id === next.id),
-    };
+/**
+ * 章节清单：一个阶段一组。story 是 route/stageStory.js 的 storyOf。
+ * → [{ id, stage（没归进阶段的是 null）, chapters, from, to, last 是眼下这一组, folded 一上来收不收 }]
+ * 没有章、也不是眼下这一段的，照样列出来（写着「还没写」）。
+ */
+export function chapterGroups(story) {
+  const loose = story.chapters.filter((c) => !story.stages.some((s) => s.id === c.stageId));
+  const groups = story.stages.map((stage) => ({ id: stage.id, stage, chapters: story.chapters.filter((c) => c.stageId === stage.id) }));
+  if (loose.length) groups.unshift({ id: "", stage: null, chapters: loose });
+  const many = story.chapters.length > FOLD_OVER;
+  return groups.map((g, i) => {
+    const last = i === groups.length - 1;
+    return { ...g, last, from: g.chapters[0]?.no, to: g.chapters[g.chapters.length - 1]?.no, folded: many && !last };
   });
 }
 
-// 下一章要写的：第一章没写完的
-export const nextChapter = (chapters) => [...chapters].sort((a, b) => a.no - b.no).find((c) => c.status !== "done") || null;
+// 一条插曲、一件事的类型写成 KindTag 要的 [{ kind, text }]：他人视角写成「苏清月视角」
+export const tagsOf = ({ kinds, viewpoint }) => kinds.map((kind) => ({ kind, text: kind === OTHERS_VIEW && viewpoint ? STAGE_ROUTE.view(viewpoint) : "" }));
 
-// 章列表：写完 3 章以上时，前面写完的折成一行，只留最后一章写完的
-// → { folded: [折起来的章], rows: [照常列出的章] }
-export function foldChapters(chapters) {
-  const sorted = [...chapters].sort((a, b) => a.no - b.no);
-  const firstOpen = sorted.findIndex((c) => c.status !== "done");
-  const doneAhead = firstOpen < 0 ? sorted.length : firstOpen;
-  if (doneAhead < 3) return { folded: [], rows: sorted };
-  return { folded: sorted.slice(0, doneAhead - 1), rows: sorted.slice(doneAhead - 1) };
+// 清单里一行右边的几个记号：往目标走了一步、挂着哪几种插曲。种类重复的只留一个
+export function marksOf(chapter) {
+  const kinds = chapter.asides.flatMap((q) => q.kinds);
+  return [...(chapter.rise ? [GOAL] : []), ...new Set(kinds)];
 }
 
-// 展开一张阶段卡时左栏怎么排：一块 = 几个章头 + 它们下面的步。
-// 一章有几步，就在这一章下面排几步；一步跨几章，几个章头连着排，下面共用这一步。还没分章的步自成一块，没有章头。
-// items: [{ step, no }]（这张阶段卡的步） → [{ heads: [章], steps: [{ step, no, chapters }] }]
-export function chapterBlocks(items, chapters) {
-  const blocks = [];
-  const shown = new Set();
-  for (const item of items) {
-    const own = chaptersOfStep(item.step.id, chapters);
-    const fresh = own.filter((c) => !shown.has(c.id));
-    const last = blocks[blocks.length - 1];
-    const joins = last && !fresh.length && (own.length > 0 || !last.heads.length);
-    const block = joins ? last : { heads: fresh, steps: [] };
-    if (!joins) blocks.push(block);
-    fresh.forEach((c) => shown.add(c.id));
-    block.steps.push({ ...item, chapters: own });
-  }
-  return blocks;
+// 「这一章写什么」那一行收着时写的几件：这一章的主要一件，加头两条插曲。turning 是转折点
+export function pointsOf(chapter) {
+  const main = { text: chapter.title, turning: chapter.turning, tags: chapter.rise && !chapter.turning ? [{ kind: GOAL, text: "" }] : [] };
+  const asides = chapter.asides.slice(0, 2).map((q) => ({ text: q.text, turning: false, tags: tagsOf(q) }));
+  return chapter.rise || chapter.turning || !asides.length ? [main, ...asides] : asides;
 }
-
-// 一张阶段卡在那一排里占多宽（步多的略宽）
-export const tileGrow = (stepCount) => Math.max(1, Math.min(1.4, 0.8 + stepCount * 0.1));
-
-// 调整范围：最多能调到哪。第一张的开头、最后一张的结尾不能动；不能把相邻的一张整张吞掉。
-// views 是 stageViews 的结果，index 是正在调的那一张
-export function rangeLimits(views, index) {
-  const own = views[index].stepSpan;
-  const prev = views[index - 1]?.stepSpan;
-  const next = views[index + 1]?.stepSpan;
-  return {
-    minFirst: prev ? prev.from + 1 : own.from,
-    maxLast: next ? next.to - 1 : own.to,
-    fixedStart: !prev,
-    fixedEnd: !next,
-  };
-}
-
-// 调整范围：和原来比，纳入了哪几步、移出了哪几步
-export function rangeChange(original, first, last) {
-  const list = (from, to) => (from <= to ? { from, to } : null);
-  return {
-    takenIn: [list(first, original.from - 1), list(original.to + 1, last)].filter(Boolean),
-    movedOut: [list(original.from, first - 1), list(last + 1, original.to)].filter(Boolean),
-  };
-}
-
-// 一段话的第一句（阶段卡上只露第一句）
-export const firstSentence = (text) => ((text || "").trim().match(/^[^。！？!?\n]*[。！？!?]?/) || [""])[0];
 
 // 正文拆成段：空一行是一段，和后端的分法一样（改一段、写意见都说「第几段」）
 export const paragraphs = (text) => (text || "").split(/\r?\n\r?\n/).map((p) => p.trim()).filter(Boolean);
+export const countWords = (text) => (text || "").replace(/\s/g, "").length;
 
-// 待处理的一条右边给哪几个按钮。回答和聊天里那张卡用同一套 key；"open" 不是回答：要细看、要填的去聊天里展开那张卡
-function inboxButtons({ type, yes, no, more = [] }) {
-  if (type === "error") return [{ key: "yes", text: yes || COMMON.resume, primary: true }, ...more, ...(no ? [{ key: "no", text: no }] : [])];
-  if (type === "proposal" || type === "batch") return [{ key: "yes", text: yes || COMMON.adopt, primary: true }, ...more, { key: "no", text: no || COMMON.ignore }];
-  return [{ key: "open", text: type === "question" ? INBOX.choose : COMMON.see, primary: true }];
+// 整章一起改字：改过的那几段 → [{ index, before, value }]，后端只动这几段。清空的一段就是删掉
+export const changedParagraphs = (before, now) => now.flatMap((value, index) => (value.trim() === before[index] ? [] : [{ index, before: before[index], value: value.trim() }]));
+
+/**
+ * 照意见改好、等他定的几段，配到正文上：→ Map 第几段 → { id 待处理的编号, after, why, count 这一件一共几段 }。
+ * 待处理里只写了改前改后，所以照原文认是哪一段。
+ */
+export function revisionsOn(paras, items) {
+  const found = new Map();
+  for (const item of items.filter((x) => x.id.startsWith("rework:"))) {
+    for (const d of item.diff) {
+      const index = paras.indexOf(d.before.trim());
+      if (index >= 0) found.set(index, { id: item.id, after: d.after, why: d.name.slice(d.name.indexOf("：") + 1), count: item.diff.length });
+    }
+  }
+  return found;
 }
 
-// 待处理（和聊天的 cards 同一份）→ 一行一样：批量的一条展开成一样一行，优化建议排最后。
-// → [{ rowId, id, kind, title, sub, points（说明拆成的几行，见 book/inbox.js）, link, buttons, discuss（能不能「在对话中讨论」）, pick（批量里的哪一样；不是批量就没有） }]
+// 待处理的一件右边给哪几个按钮：[{ key, text, tip, primary }]。回答和聊天里那张卡用同一套 key；
+// "open" 不是回答：要细看、要填的去右边展开那张卡
+function buttonsOf({ type, kind, yes, no, options, more = [], draft }) {
+  if (type === "error") return [{ key: "yes", text: yes || COMMON.resume, primary: true }, ...more, ...(no ? [{ key: "no", text: no }] : [])];
+  if (type === "proposal") return [{ key: "yes", text: yes || COMMON.adopt, primary: true }, ...more, { key: "no", text: no || COMMON.ignore }];
+  if (type === "question" && ["issue", "tip"].includes(kind) && options) return options.map((o, i) => ({ key: o.key, text: o.text, tip: o.effect, primary: !i && o.key !== "ignore" }));
+  if (type === "batch" || type === "question") return [];
+  return [{ key: "open", text: draft ? "" : COMMON.see, primary: true }];
+}
+
+/**
+ * 待处理（和聊天的 cards 同一份）→ 审核页签的一条一条，建议排最后。
+ * → [{ id, kind, title, sub, points, link, buttons, ways 当场选的几个 [{ key, text, effect }], groups 批量的, yes }]
+ */
 export function inboxRows(items) {
   return items
-    .flatMap((item) => {
-      const row = { id: item.id, kind: item.kind, buttons: inboxButtons(item), discuss: item.type === "proposal" || item.type === "batch" };
-      if (item.type !== "batch") return [{ ...row, rowId: item.id, title: item.title || item.body, sub: item.title && !item.points ? item.body : "", points: item.points, link: item.link }];
-      return item.groups.flatMap((g) => g.items.map((it) => ({ ...row, rowId: `${item.id}:${it.id}`, title: it.name, sub: [INBOX.group[g.kind], it.text].filter(Boolean).join(" · "), link: it.link, pick: it.id })));
-    })
+    .map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      type: item.type,
+      title: item.title || item.body,
+      sub: item.title && !item.points ? item.body : "",
+      points: item.points,
+      link: item.link,
+      buttons: buttonsOf(item),
+      ways: item.type === "question" && !["issue", "tip"].includes(item.kind) ? item.options || [] : [],
+      groups: item.type === "batch" ? item.groups : null,
+      yes: item.yes,
+    }))
     .sort((a, b) => (a.kind === "tip") - (b.kind === "tip"));
 }
 
-// 「待处理 N 件」：优化建议不算
-export const todoCount = (items) => inboxRows(items).filter((r) => r.kind !== "tip").length;
+/**
+ * 出场的人：出场章数多的在前，主角永远第一。route 是后端那一份，world 是世界观那一份（还没读出来是空的）。
+ * → [{ ref, id, name, tier, one, times, last 最近第几章, known 世界观里还有没有这个人 }]
+ */
+export function castOf(chapters, world) {
+  const cards = new Map((world?.people || []).map((p) => [`person:${p.id}`, p]));
+  const found = new Map();
+  for (const c of chapters) {
+    if (c.state !== "done") continue;
+    for (const p of c.people) {
+      const seen = found.get(p.ref) || { ref: p.ref, id: p.ref.slice(p.ref.indexOf(":") + 1), name: p.name, times: 0 };
+      found.set(p.ref, { ...seen, times: seen.times + 1, last: c.no });
+    }
+  }
+  const lead = (p) => p.tier === "lead";
+  return [...found.values()]
+    .map((p) => ({ ...p, known: cards.has(p.ref), tier: cards.get(p.ref)?.tier || "", one: cards.get(p.ref)?.one || "" }))
+    .sort((a, b) => lead(b) - lead(a) || b.times - a.times);
+}
 
-// 调整走向：从哪一步改、能接回哪几步、会重推几步、其中几步已经写成章
-export function redoPlan(steps, fromStepId, toStepId) {
-  const from = steps.findIndex((s) => s.id === fromStepId);
-  const candidates = steps.slice(from + 1).map((s) => s.id);
-  const to = toStepId ? steps.findIndex((s) => s.id === toStepId) : steps.length;
-  const redone = steps.slice(from + 1, to);
-  return { candidates, redoCount: redone.length, writtenCount: redone.filter((s) => s.written === true).length };
+// 这张卡里埋下的伏笔。seeds 是线库那一份（全书的），还没读出来是 undefined
+export function seedsOf(chapters, seeds = []) {
+  const here = new Set(chapters.map((c) => c.id));
+  return seeds.filter((s) => here.has(s.planted?.chapter_id)).map((s) => ({ id: s.id, text: s.text, chapterId: s.planted.chapter_id, no: s.planted.no, closed: !!s.closed, closedNo: s.closed?.no || 0 }));
 }

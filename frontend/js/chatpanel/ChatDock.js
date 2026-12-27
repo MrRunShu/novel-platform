@@ -1,7 +1,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
 import { Reason, useDraft } from "../ui/index.js";
-import { countCards, newDraft, queueCards } from "./cardQueue.js";
+import { newDraft, queueCards } from "./cardQueue.js";
 import { CARDS } from "./cards.js";
 import { carryOver, slotOf } from "./ideaEdits.js";
 import { DOCK } from "./labels.js";
@@ -57,7 +57,7 @@ export default {
   setup(props) {
     const queue = computed(() => queueCards(props.cards, props.pinned?.id));
     const card = computed(() => queue.value[0]);
-    const rest = computed(() => countCards(queue.value.slice(1)));
+    const rest = computed(() => Math.max(0, queue.value.length - 1));
     // 收起的是「这一张」：换了一张排到最前，自然是展开的
     const foldedId = ref("");
     const skipped = ref(false); // 他没理这张卡、直接说话了

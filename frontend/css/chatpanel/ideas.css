@@ -14,7 +14,7 @@
 }
 .ch .ch-edt:hover:enabled { background: var(--ui-hover); }
 .ch .ch-edt:focus { border-radius: 6px; border-bottom-color: transparent; background: var(--ui-surface); box-shadow: 0 0 0 1.5px var(--ui-mid-green); }
-.ch .ch-edt::placeholder, .ch .ch-area::placeholder, .ch-chg textarea::placeholder { color: var(--ui-faint); }
+.ch .ch-edt::placeholder, .ch .ch-area::placeholder { color: var(--ui-faint); }
 .ch-edt--sub.ch-edt { font-size: var(--ui-fs-13); line-height: 21px; color: var(--ui-ink-2); }
 
 /* 上一段写完了：主角从什么样变成什么样，怎么收的尾 */
@@ -54,16 +54,6 @@
 .ch-rr svg { transition: transform 0.25s; }
 .ch-rr:hover:enabled svg { transform: rotate(50deg); }
 .ch-rr:disabled { opacity: 0.45; cursor: default; }
-
-/* 一句意见 */
-.ch-chg { display: flex; align-items: flex-end; gap: 4px; padding: 5px 5px 5px 12px; border-radius: 18px; background: var(--ui-hover); }
-.ch-chg:focus-within { background: var(--ui-surface); box-shadow: inset 0 0 0 1.5px var(--ui-mid-green); }
-.ch .ch-chg textarea { flex: 1; min-width: 0; box-sizing: border-box; padding: 3px 0; max-height: 92px; border: 0; background: transparent; outline: none; resize: none; font-size: var(--ui-fs-13); line-height: 20px; color: var(--ui-ink); }
-.ch-chg__go { flex: none; width: 26px; height: 26px; padding: 0; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: var(--ui-deep); cursor: pointer; }
-.ch .ch-chg__go { color: var(--ui-surface); }
-.ch-chg__go:hover:enabled { background: var(--ui-deep-hover); }
-.ch-chg__go:disabled { background: var(--ui-line); cursor: default; }
-.ch .ch-chg__go:disabled { color: var(--ui-muted); }
 
 /* 一条建议、一种选法 */
 .ch-sg, .ch-tpo { display: flex; align-items: flex-start; gap: 8px; box-sizing: border-box; padding: 8px 12px 8px 8px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-12); background: var(--ui-surface); cursor: pointer; }

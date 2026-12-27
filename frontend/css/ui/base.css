@@ -360,3 +360,33 @@ button.ui-linechip--pill:hover { border-color: var(--ui-ring); background: var(-
 .ui-refs__item:hover { background: var(--ui-soft-2); }
 .ui-root .ui-refs__item[aria-selected="true"] { background: var(--ui-soft); color: var(--ui-deep); font-weight: 700; }
 .ui-refs__none { padding: 14px 10px; font-size: var(--ui-fs-13); color: var(--ui-ink-2); }
+
+/* 一句意见（SayBar.js）：一行浅底，字多了自己长高，右边圆形提交钮 */
+.ui-say { display: flex; align-items: flex-end; gap: 4px; padding: 5px 5px 5px 12px; border-radius: 18px; background: rgba(31, 42, 36, 0.05); transition: background 0.15s, box-shadow 0.15s; }
+.ui-say:focus-within { background: var(--ui-surface); box-shadow: inset 0 0 0 1.5px var(--ui-mid-green); }
+.ui-root .ui-say textarea { flex: 1; min-width: 0; box-sizing: border-box; min-height: 26px; max-height: 92px; padding: 3px 0; border: 0; outline: none; background: transparent; color: var(--ui-ink); font-size: var(--ui-fs-13); line-height: 20px; resize: none; }
+.ui-say textarea::placeholder { color: var(--ui-muted); }
+.ui-root .ui-say__go { flex: none; width: 26px; height: 26px; padding: 0; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: var(--ui-deep); color: var(--ui-surface); cursor: pointer; }
+.ui-root .ui-say__go:hover:enabled { background: var(--ui-deep-hover); }
+.ui-root .ui-say__go:disabled { background: rgba(31, 42, 36, 0.1); color: var(--ui-muted); cursor: default; }
+
+/* 聊天栏最上面那个框（NextBox.js） */
+.ui-next { box-sizing: border-box; height: 46px; border: 1px solid rgba(47, 93, 67, 0.16); border-radius: var(--ui-r-14); background: linear-gradient(178deg, #F6FAF3 0%, #EAF3E6 100%); box-shadow: inset 0 1px 0 rgba(253, 252, 249, 0.9), 0 1px 2px rgba(47, 93, 67, 0.05), 0 8px 16px -14px rgba(47, 93, 67, 0.3); }
+.ui-root .ui-next__seg { width: 100%; height: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 7px; padding: 0 9px 0 12px; border: 0; border-radius: 13px; background: transparent; color: var(--ui-ink); text-align: left; }
+.ui-root button.ui-next__seg { cursor: pointer; transition: background-color 0.16s; }
+.ui-root button.ui-next__seg:hover:enabled { background: rgba(253, 252, 249, 0.82); }
+.ui-root button.ui-next__seg:disabled { cursor: default; }
+.ui-next__main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.ui-next__main small { color: #4E6658; font-size: var(--ui-fs-11-5); line-height: 15px; }
+.ui-next__main b { font-size: var(--ui-fs-15); font-weight: 700; letter-spacing: 0.2px; line-height: 20px; }
+.ui-root .ui-next__go { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; box-sizing: border-box; padding: 0 8px 0 10px; border: 0; border-radius: 13px; background: linear-gradient(180deg, #3F7B59, var(--ui-deep)); color: var(--ui-surface); font-size: var(--ui-fs-12-5); font-weight: 700; white-space: nowrap; box-shadow: 0 1px 2px rgba(30, 60, 40, 0.24), inset 0 1px 0 rgba(253, 252, 249, 0.22); }
+.ui-next__go i { font-style: normal; transition: transform 0.16s; }
+.ui-next--todo .ui-next__seg:hover:enabled .ui-next__go i { transform: translateX(2px); }
+.ui-next__seg:disabled .ui-next__go { opacity: 0.5; }
+.ui-root .ui-next__go--here { background: var(--ui-surface); color: var(--ui-deep); box-shadow: inset 0 0 0 1px rgba(47, 93, 67, 0.32); }
+.ui-root .ui-next__go--stop { padding: 0 11px; background: linear-gradient(180deg, var(--ui-honey-top), var(--ui-honey)); color: var(--ui-honey-ink); box-shadow: 0 1px 4px rgba(231, 196, 67, 0.5); cursor: pointer; }
+.ui-root .ui-next__go--stop:disabled { opacity: 0.5; cursor: default; }
+.ui-next--running .ui-next__main small { color: var(--ui-ai-ink); font-weight: 700; }
+.ui-next--running .ui-next__main small::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--ui-honey); animation: ui-next-on 1s infinite alternate; }
+.ui-next--idle .ui-next__main b { color: var(--ui-ink-2); font-weight: 400; }
+@keyframes ui-next-on { to { box-shadow: 0 0 0 4px rgba(231, 196, 67, 0); } from { box-shadow: 0 0 0 0 rgba(231, 196, 67, 0.6); } }

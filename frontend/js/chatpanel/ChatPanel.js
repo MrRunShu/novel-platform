@@ -1,6 +1,6 @@
 import { computed, nextTick, ref, watch } from "vue";
 import ChatStatusBar from "../chatbar/ChatStatusBar.js";
-import { ConfirmDialog, Glyph } from "../ui/index.js";
+import { ConfirmDialog, Glyph, NextBox } from "../ui/index.js";
 import ChatDock from "./ChatDock.js";
 import ChatLog from "./ChatLog.js";
 import Composer from "./Composer.js";
@@ -17,7 +17,7 @@ import SessionSwitcher from "./SessionSwitcher.js";
 //   card(card, 回答)      待处理的一张卡；回答的形状见 cards.js
 //   searchSessions renameSession removeSession
 export default {
-  components: { ChatDock, ChatLog, ChatStatusBar, Composer, ConfirmDialog, Glyph, SessionSwitcher },
+  components: { ChatDock, ChatLog, ChatStatusBar, Composer, ConfirmDialog, Glyph, NextBox, SessionSwitcher },
   props: {
     sessions: { type: Array, default: null },
     conversation: { type: Object, required: true }, // {id, state:"ready"|"loading"|"error", error, rows}；id 空 = 新对话
@@ -25,6 +25,8 @@ export default {
     job: { type: Object, default: null }, // 正在推演、写章……：{kind, n, of, phase, stopping}，见 labels/base.js 的 jobText
     cards: { type: Array, default: () => [] }, // 等作者动手的，和页面上「待处理」是同一份；canWait 是不答也能往下做的
     composer: { type: Object, default: () => ({}) }, // {place, quotes, notes, handoff}
+    step: { type: Object, default: null }, // 最上面那个框写的下一步，见 ui/NextBox.js
+    stepBusy: Boolean,
     status: { type: Object, default: null }, // 输入框下面一栏：{settings, usedTokens, compacting}；设置还没读出来是 null
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
     shelf: { type: Object, default: null }, // 模板库，和世界观页用同一个（worldtemplates/useShelf.js）；有 type=template 的卡时必须给
@@ -34,7 +36,7 @@ export default {
   },
   emits: [
     "close", "go", "inbox", "reload", "open-session", "new-session", "stop-reply", "stop-job",
-    "handoff", "only-notes", "drop-note", "drop-quote", "model", "effort", "more", "fill-context", "compact", "need-refs",
+    "next", "handoff", "only-notes", "drop-note", "drop-quote", "model", "effort", "more", "fill-context", "compact", "need-refs",
   ],
   setup(props, { emit }) {
     const composerBox = ref(null);
@@ -78,6 +80,7 @@ export default {
         <SessionSwitcher :sessions="sessions" :current-id="conversation.id" :actions="actions" @open="$emit('open-session', $event)" @add="$emit('new-session')" />
         <button v-if="closable" type="button" class="ui-icon" :title="PANEL.close" :aria-label="PANEL.close" @click="$emit('close')"><Glyph name="close" /></button>
       </header>
+      <NextBox v-if="step" class="ch-top" :step="step" :busy="stepBusy" @go="$emit('next')" @stop="$emit('stop-job')" />
       <ChatLog :conversation="conversation" :reply="reply" :job="job" :broken="cards.some((c) => c.type === 'error')" :target="target"
                @reached="target = ''" @stop-job="$emit('stop-job')" @reload="$emit('reload')" />
       <ChatDock :cards="cards" :act="actions.card" :pinned="pinned" :fold-tick="foldTick" @inbox="$emit('inbox')" />

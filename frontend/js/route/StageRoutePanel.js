@@ -1,16 +1,21 @@
 import { computed, ref, watch } from "vue";
 import { STAGE_PANEL } from "../labels/stageRoute.js";
 import { autoGrow } from "../autogrow.js";
+import { EditInPlace } from "../ui/index.js";
+import StageFacts from "./StageFacts.js";
 import { KIND_KEYS, OTHERS_VIEW, cut } from "./stageStory.js";
 
-// 图右边那一小块：说一章、一条插曲，或一张阶段卡。只看；能动手的只有最上面那条修改意见，写好了往外抛。
+// 图右边那一小块：说一章、一条插曲，或一张阶段卡。章和插曲只看，能动手的只有最上面那条修改意见，写好了往外抛；阶段卡能改，见 StageFacts.js。
 export default {
+  components: { EditInPlace, StageFacts },
   directives: { autoGrow },
   props: {
     about: { type: Object, required: true }, // { type: "chapter" | "aside" | "stage", chapter?, aside?, stage? }
     story: { type: Object, required: true },
     lines: { type: Map, required: true },
     lastSeen: { type: Object, required: true }, // 人物引用 → { chapter_id, no }
+    busy: Boolean,
+    stageActions: { type: Object, default: null }, // 见 StageRoute
   },
   emits: ["close", "chapter", "aside", "person", "read", "revise", "discuss"],
   setup(props, { emit }) {
@@ -56,7 +61,9 @@ export default {
   template: `
     <aside class="sr-panel" :aria-label="P.label">
       <header class="sr-panel__head">
-        <template v-if="about.type === 'stage'"><span class="sr-no">{{ about.stage.no }}</span><div class="sr-panel__title sr-panel__title--one ui-serif">{{ about.stage.name }}</div></template>
+        <template v-if="about.type === 'stage'"><span class="sr-no">{{ about.stage.no }}</span>
+          <EditInPlace v-if="stageActions" class="sr-panel__title sr-panel__title--one ui-serif" :keep="'stage:' + about.stage.id + '/name'" :value="about.stage.name" :label="P.name" :placeholder="P.noName" :save="(name) => stageActions.save(about.stage.id, { name })" :max="30" work />
+          <div v-else class="sr-panel__title sr-panel__title--one ui-serif">{{ about.stage.name }}</div></template>
         <div v-else-if="item.aside" class="sr-panel__name"><span v-for="k in item.aside.kinds" :key="k" class="sr-kind" :class="kind(k)"><i class="sr-mk"></i>{{ word(item.aside, k) }}</span><div class="sr-panel__title ui-serif" :data-tip="item.aside.content">{{ item.aside.text }}</div></div>
         <div v-else class="sr-panel__name"><span class="sr-muted">{{ P.nth(item.chapter.no) }}<template v-if="item.chapter.turning"> · <b class="sr-rust">{{ P.turn }}</b></template></span><span v-if="item.line" class="sr-lineword sr-lineword--head" :data-tip="P.line"><i :style="{ background: item.line.color }"></i>{{ item.line.name }}</span><div class="sr-panel__title sr-panel__title--one ui-serif" :data-tip="item.chapter.title">{{ item.chapter.title }}</div></div>
         <button type="button" class="sr-x" :data-tip="P.close" :aria-label="P.close" @click="$emit('close')"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
@@ -94,18 +101,6 @@ export default {
         <div class="sr-panel__acts"><button type="button" class="sr-button" @click="discuss">{{ P.discuss }}</button></div>
       </div>
 
-      <div v-else class="sr-panel__body" data-scroll="text">
-        <dl class="sr-facts sr-facts--stage">
-          <dt>{{ P.situation }}</dt><dd class="ui-serif">{{ about.stage.situation || P.empty }}</dd>
-          <dt>{{ P.goal }}</dt><dd class="ui-serif">{{ about.stage.goal || P.empty }}</dd>
-          <dt>{{ P.ending }}</dt><dd class="ui-serif">{{ about.stage.ending || P.empty }}</dd>
-          <template v-if="about.stage.outcome"><dt>{{ P.outcome }}</dt><dd>{{ about.stage.outcome }}</dd></template>
-          <dt>{{ P.pace }}</dt><dd>{{ about.stage.pace || P.empty }}</dd>
-          <dt>{{ P.turn }}</dt><dd><div v-for="t in about.stage.turns" :key="t.text" class="sr-turnrow"><i class="sr-mk sr-mk--turn"></i><span class="ui-serif">{{ t.text }}</span></div>
-            <span v-if="!about.stage.turns.length" class="sr-muted">{{ P.noTurns }}</span><div v-else-if="about.stage.turns.some((t) => !t.written)" class="sr-facts__sub">{{ P.turnPending }}</div></dd>
-          <dt>{{ P.refs }}</dt><dd><span v-for="r in about.stage.refs" :key="r" class="sr-chip">{{ r }}</span><span v-if="!about.stage.refs.length" class="sr-muted">{{ P.noRefs }}</span></dd>
-          <template v-if="about.stage.after"><dt>{{ P.changed }}</dt><dd><div class="sr-change ui-serif"><div><s>{{ P.before }}</s>{{ about.stage.before }}</div><span>→</span><div><s>{{ P.after }}</s>{{ about.stage.after }}</div></div></dd></template>
-        </dl>
-      </div>
+      <StageFacts v-else :key="about.stage.id" :stage="about.stage" :last="about.stage === story.last" :started="story.chapters.some((c) => c.stageId === about.stage.id && c.state === 'done')" :busy="busy" :actions="stageActions" />
     </aside>`,
 };

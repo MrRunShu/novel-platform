@@ -1,133 +1,72 @@
-// 故事卡页演示页用的写死的数据。不进正式软件。形状就是 CardPage 各个 props 注释里写的。
-import { LINES } from "../ui_gallery/fixtures.js";
+// 故事卡页演示页用的写死的数据：故事和路线图演示页是同一本（../ui_gallery_stageroute/），这里补上正文、人物、待处理。不进正式软件。
+import { CASES, routeOf } from "../ui_gallery_stageroute/fixtures.js";
+import { LINES, PREMISE, SEEDS, SHORT_PREMISE } from "../ui_gallery_stageroute/story.js";
 
-export { LINES };
+export { LINES, SHORT_PREMISE, routeOf };
+export const MANY_LINES = CASES.lines;
 
-const step = (id, stageId, event, choice, ok, text, more = {}) => ({
-  id, stageId, event, choice, options: [], result: { ok, text, tone: null, extra: "" }, lineId: "", extraLineIds: [], lineBy: "ai", written: true, refs: [], ...more,
+const TIERS = { 林烬: "lead", 张老三: "minor", 苏清月: "tool", 米薇尔: "main", 莎莎: "minor", 薇薇安: "tool", 伊芙琳: "tool" };
+const ONES = {
+  林烬: "穿成流民的「英雄」。懒，嘴贫，靠攒强化点把自己养强。",
+  张老三: "流民营地里的老流民，分过他半碗稀粥，替他挨过一刀。",
+  苏清月: "流民营地的女领主。营地被灭后认定他就是那个英雄，一直在找他。",
+  米薇尔: "精灵村的领主。守着小村子，想替父母争一口气。",
+  莎莎: "精灵射手，被他从狗头人营地救回来。嘴上不饶人。",
+  薇薇安: "联盟里的领主，借过矿给精灵村。",
+  伊芙琳: "来投的修女，会治伤，知道四位神的事。",
+};
+export const WORLD = { people: Object.entries(TIERS).map(([name, tier]) => ({ id: name, name, tier, one: ONES[name] })) };
+export const seedsUpTo = (done) =>
+  SEEDS.filter((s) => s.planted <= done).map((s) => ({ id: s.id, text: s.what, planted: { chapter_id: "c" + s.planted, no: s.planted }, closed: s.closed && s.closed <= done ? { chapter_id: "c" + s.closed, no: s.closed } : null, planned_close: null, closed_text: "" }));
+
+export const TEXT = [
+  "修女是傍晚到的，背着一只比她人还宽的木箱。米薇尔在村口问了三句话，她答了三句，第四句是她自己说的：「我会治伤，不要工钱，管饭就行。」",
+  "林烬蹲在祭坛的台阶上啃饼，听到「管饭就行」四个字，觉得这个人可以处。",
+  "晚饭多摆了一副碗筷。莎莎盯着修女的木箱看了半天，问里面是不是装着刀。伊芙琳把箱子打开，是四只小小的木像，磨得发亮。",
+  "「四位神。」她一只一只摆到桌上，「一位管打仗，一位管收成，一位管人心里想什么。」",
+  "「第四位呢？」",
+  "「第四位什么都不管。」伊芙琳把最后一只木像转了个方向，让它脸朝着门外，「祂只爱看热闹。」",
+  "林烬手里的饼停在半空。他想起半夜亮起来的那块面板，想起看人打架那天多出来的点数，然后低头把饼吃完了。这事不能细想，细想饭就不香了。",
+];
+const HALF = [
+  "考核还有九天。米薇尔把账本摊在桌上，粮差一截，人也差一截，她自己不说，眉头替她说了。",
+  "林烬看了一眼账本，又看了一眼窗外。村子往北二里地有两窝怪，一窝狗头人，一窝他叫不出名字。清掉，粮路能近一半；清掉，他新得的那一招也总算有个地方试。",
+  "「我出去转转。」他说。",
+  "莎莎头也没抬：「转转带剑干什么。」",
+  "「防身。」",
+  "「你防的是怪的身吧。」",
+  "他没接话，把那把石斧也别在了腰上。斧子是清上一窝怪的时候捡的，",
+];
+export const BRIEF = "修女伊芙琳傍晚找上门，说自己会治伤，不要工钱，管饭就行。村里多了一个能治伤的人。晚饭时她打开木箱，摆出四只木像，讲起四位神：前三位各管一样，第四位只爱看热闹。林烬听到这里停了一下，没有说破。这一章不打架，写添了一个人以后饭桌上的样子。";
+
+const process = (more = {}) => ({ phase: null, skills: ["开头先给钩子"], thought: ["先写清点粮和人的正事，再让他借口出门；清怪放在后半章。"], found: ["「九天」和第 26 章对过，没有问题。", "有一句像套话。"], changed: [{ before: "空气仿佛凝固了", after: "谁也没说话" }], ...more });
+export const detailOf = (id, kind) => ({
+  done: { chapterId: id, text: TEXT.join("\n\n"), process: process() },
+  plain: { chapterId: id, text: TEXT.join("\n\n"), process: null },
+  half: { chapterId: id, text: HALF.join("\n\n"), process: process({ found: [], changed: [] }) },
+  thinking: { chapterId: id, text: "", process: process({ phase: "thinking", thought: [], found: [], changed: [], skills: [] }) },
+  writing: { chapterId: id, text: HALF.slice(0, 4).join("\n\n"), process: process({ phase: "writing", found: [], changed: [], skills: [] }) },
+  checking: { chapterId: id, text: TEXT.join("\n\n"), process: process({ phase: "checking", changed: [], skills: [] }) },
+  none: { chapterId: id, text: "", process: null },
+}[kind]);
+
+const point = (label, text, tone) => ({ label, text, ...(tone && { tone }) });
+const SETTLE = [{ key: "fix", text: "解决", effect: "只改这一段，改好先给你看" }, { key: "line", text: "留作悬念", effect: "有意留着的谜才选它：放进线库，以后再揭开" }, { key: "ignore", text: "忽略", effect: "以后不再提" }];
+export const INBOX = [
+  { id: "issue:1", kind: "issue", type: "question", title: "第 15 章欠薇薇安一份人情，此后未再提及", points: [point("", "读者可能认为此事被遗忘。"), point("改法", "第 26 章补一句她来信催还", "changes")], link: "chapter:c15", options: SETTLE },
+  { id: "ask:2", kind: "decision", type: "question", title: "四位神仅在第 22 章出现过，要不要当成一条故事线？", body: "当成故事线以后，定章时会提示引用。", link: "chapter:c22", options: [{ key: "a", text: "列为故事线", effect: "线库中新增「四位神」" }, { key: "b", text: "保留为伏笔", effect: "仅记录在「人物与伏笔」中" }] },
+  { id: "pending:3", kind: "new", type: "batch", title: "4 样新内容，采纳吗？", yes: "采纳", groups: [
+    { kind: "person", of: "", items: [{ id: "p1", name: "伊芙琳", text: "修女，会治伤", link: "person:伊芙琳" }, { id: "p2", name: "薇薇安", text: "联盟里的领主，借过矿", link: "person:薇薇安" }] },
+    { kind: "setting", of: "", items: [{ id: "s1", name: "英雄祭坛", text: "觉醒职业的地方", link: "entry:s1" }] },
+    { kind: "resource", of: "林烬", items: [{ id: "r1", name: "强化点", text: "升了系统以后剩 12 点", link: "person:林烬" }] }] },
+  { id: "issue:4", kind: "tip", type: "question", title: "第 16–17 章节奏重复", points: [point("", "两章都在拉矿。")], link: "chapter:c16", options: [SETTLE[2]] },
+];
+export const BROKEN_JOB = { id: "job:9", kind: "error", type: "error", title: "写第 27 章", body: "模型额度用完。", yes: "从中断处继续", more: [{ key: "no", text: "不用了" }] };
+export const reworkOf = (index, after, more = []) => ({ id: "rework:7", kind: "decision", type: "proposal", title: "照意见改好了 1 段", yes: "采用", link: "chapter:c22", diff: [{ name: "第 22 章：照说的压短了", before: TEXT[index], after }, ...more] });
+export const LONG = "一个特别长的名字用来看会不会把旁边的东西挤出去因为作者真的会这样起名字的而且还不止一次地这样起";
+
+export const mainCard = (more = {}) => ({
+  id: "k1", name: "没有领地的英雄", label: "故事一", bookName: "别人建城争霸，我把自己加成神", premise: PREMISE, prevId: "", nextId: "", canPromote: true, finished: false,
+  scenes: [{ text: "全村一起吃一顿长桌饭", used: true }, { text: "他蹲着看别人打架", used: true }, { text: "藏着的本事当众露出来", used: false }],
+  ...more,
 });
-
-// 和画布「一打开」同一个场景：4 张阶段卡、15 步、20 章，写到第 14 章
-export function mainCard() {
-  const stages = [
-    { id: "z1", name: "身无分文", intro: "在异世界站住脚。登记费都交不起，只能先去工地搬砖。", leadIn: "", by: "author" },
-    { id: "z2", name: "问题队友", intro: "凑一支能打的队伍。来应征的一个比一个怪：惠惠一天只能放一次魔法，达克妮丝挥剑打不中人。和真一个都不想要，结果一个都没甩掉。", leadIn: "阿克娅被吞", by: "ai" },
-    { id: "z3", name: "想躺平", intro: "有钱了，不想再拼命。抓高丽菜赚了一大笔，和真想靠日本的知识做点小生意，过清闲日子。可是镇上的怪事越来越多，他想躲也躲不开。", leadIn: "", by: "ai" },
-    { id: "z4", name: "魔王军干部", intro: "对付干部。", leadIn: "干部找上门", by: "ai" },
-  ];
-  const steps = [
-    step("s1", "z1", "登记费交不起，被公会拒之门外", "去工地干两星期", true, "攒够买短剑的钱了", { options: ["让阿克娅去讨钱", "职业最弱，买不起装备"] }),
-    step("s2", "z1", "去打蟾蜍，阿克娅被吞", "硬着头皮砍下去", true, "救回来了，报酬刚够吃饭"),
-    step("s3", "z1", "", "贴告示招队友", true, "招到了上级职业", { options: ["一个人接着干"] }),
-    step("s4", "z2", "想甩掉惠惠，她当街喊话要挟", "只好收下", true, "惠惠不闹了", { lineId: "l5" }),
-    step("s5", "z2", "觉得拿命换钱不划算，达克妮丝却来应征", "赶紧婉拒", false, "没拒掉，她更来劲了"),
-    step("s6", "z2", "拿「打魔王很危险」吓她，她反而更兴奋", "认了", true, "队伍凑齐了", { options: ["连夜跑路"] }),
-    step("s7", "z2", "高丽菜飞来了，全镇都去抓", "跟着抓", true, "赚了一大笔", { result: { ok: true, text: "赚了一大笔", tone: "good", extra: "学会了偷窃" } }),
-    step("s8", "z3", "打算靠日本知识赚钱，留着吗？", "先开个小摊", false, "本钱赔光了", { lineId: "l2" }),
-    step("s9", "z3", "去墓地练级，遇上好人巫妖维兹", "放过她", true, "放走了维兹", { lineId: "l1", lineBy: "review", options: ["当场净化"] }),
-    step("s10", "z3", "想接点简单任务，干部却住进古城，简单任务没了", "先观望", false, "任务越来越少", { lineId: "l1" }),
-    step("s11", "z3", "惠惠天天去轰古城，干部找上门，对达克妮丝放了诅咒", "去找干部算账", true, "诅咒被阿克娅顺手解了", { lineId: "l1", result: { ok: true, text: "诅咒被阿克娅顺手解了", tone: "bad", extra: "干部记了仇" } }),
-    step("s12", "z4", "把阿克娅关进铁笼净化湖水，御剑以为他虐待女神，要决斗", "先偷剑再卖掉", true, "把御剑打发走了", { lineId: "l3", written: false }),
-    step("s13", "z4", "干部又来，不死骑士追阿克娅", "引出城", true, "不死骑士全跟来了", { lineId: "l1", written: false }),
-    step("s14", "z4", "干部怕水", "让阿克娅放洪水", true, "打赢了，城墙也冲垮了", { lineId: "l1", written: false, outOfDate: false }),
-    step("s15", "z4", "讨伐赏金三亿，赔偿三亿四千万", "认账", false, "欠下三亿四千万", { lineId: "l2", written: false }),
-  ];
-  const titles = ["转生", "女神跟来了", "工地", "蟾蜍", "只会爆裂魔法", "女骑士来应征", "凑齐了", "高丽菜", "小摊", "墓地的巫妖", "古城", "每天一发", "诅咒", "湖里的女神", "魔剑勇者", "不死骑士", "没有剑的王牌", "洪水", "偷到干部的头", "三亿四千万"];
-  const owner = ["s1", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s10", "s11", "s12", "s12", "s13", "s14", "s14", "s14", "s15"];
-  const chapters = titles.map((title, i) => ({
-    id: "c" + (i + 1), no: i + 1, title, status: i < 14 ? "done" : "none", words: i < 14 ? 2300 : 0, stepIds: [owner[i]], outOfDate: false,
-    story: i === 4 ? "惠惠来应征，一发魔法把蟾蜍全炸飞，自己也当场倒下。和真想赶她走，她当街大喊，路人越围越多，他只好收下。"
-      : i === 14 ? "把阿克娅关进铁笼净化湖水，御剑以为他虐待女神，要决斗。" : "这一章讲" + title + "。",
-  }));
-  return {
-    next: { kind: "write", label: "写第 15 章", text: "写「欠债三亿的冒险者」的第 15 章" },
-    card: { id: "k1", name: "欠债三亿的冒险者", bookName: "为美好的世界献上祝福！", phase: "writing", prevId: "", nextId: "k2", canPromote: true, origin: "身无分文，连冒险者登记费都交不起。",
-      premise: "和真死后把嘲笑他的女神阿克娅一起拖进异世界，想像打游戏一样冒险，结果队友全是问题人物；一路靠运气和小聪明凑合，最后打赢了魔王军干部，却欠下三亿四千万。",
-      settings: [{ ref: "person:e1", head: "人物", name: "和真" }, { ref: "person:e2", head: "人物", name: "阿克娅" }, { ref: "entry:e3", head: "地点", name: "阿克塞尔" }, { ref: "entry:e4", head: "规则", name: "冒险者卡" }] },
-    cards: [{ id: "k1", name: "欠债三亿的冒险者", phase: "writing" }, { id: "k2", name: "故事二", phase: "empty" }, { id: "k3", name: "一张名字特别特别特别特别特别特别特别特别长的故事卡", phase: "review" }],
-    stages, steps, chapters, lines: LINES, run: null, draft: null, chapterDetail: null, inbox: mainInbox(),
-    settingOptions: [{ ref: "person:e5", head: "人物", name: "惠惠" }, { ref: "person:e6", head: "人物", name: "达克妮丝" }, { ref: "entry:e7", head: "道具", name: "魔王军戒指" }, ...Array.from({ length: 12 }, (_, i) => ({ ref: "entry:x" + i, head: "设定", name: "第 " + (i + 1) + " 条设定" }))],
-  };
-}
-
-// 待处理：和聊天的 cards 同一份形状（接线对照第 3 条）
-export function mainInbox() {
-  return [
-    { id: "i1", kind: "decision", type: "question", title: "第 8 步没有变故，留着吗？", body: "「打算靠日本知识赚钱」", link: "step:s8", options: [{ key: "keep", text: "留着" }, { key: "drop", text: "去掉" }] },
-    { id: "i2", kind: "decision", type: "proposal", title: "第 9 步「来的是好人巫妖维兹」可能属于魔王军线", body: "由审核推断，确认后归入", link: "step:s9", yes: "归入" },
-    { id: "i3", kind: "issue", type: "proposal", title: "第 14 步靠「干部怕水」打赢，前面没有交代过他怕水。", body: "第 14 步 · 点击定位", link: "step:s14", yes: "解决", more: [{ key: "line", text: "留作故事线" }] },
-    { id: "i4", kind: "new", type: "batch",
-      groups: [{ kind: "setting", items: [{ id: "p1", name: "窃盗", text: "第 6 步", link: "entry:e20" }, { id: "p2", name: "飞行高丽菜", text: "第 7 步", link: "entry:e21" }] }, { kind: "person", items: [{ id: "p3", name: "维兹", text: "第 9 步" }] }] },
-    { id: "i5", kind: "error", type: "error", title: "第 15 章生成中断：AI 额度已用完，已生成的 1200 字已保留。", link: "chapter:c15", no: "手动处理" },
-    { id: "i6", kind: "tip", type: "proposal", title: "第 5 步和第 6 步的结果很像，可以让其中一步未达成。", body: "来自审核 · 可选", link: "step:s5", yes: "按此建议重新推演" },
-  ];
-}
-
-// 空白卡
-export function blankCard() {
-  const m = mainCard();
-  return { ...m, next: { kind: "stage", label: "定阶段卡", text: "定「故事二」的阶段卡，这一段要办成什么" }, card: { ...m.card, id: "k2", name: "", label: "故事二", premise: "", settings: [], phase: "empty", prevId: "k1", nextId: "", canPromote: false, origin: "" }, stages: [], steps: [], chapters: [], inbox: [] };
-}
-
-// 推完了、还没分章、整张等确认
-export function reviewCard() {
-  const m = mainCard();
-  m.steps.forEach((s) => Object.assign(s, { written: null, unconfirmed: true }));
-  m.stages[2].rewritten = ["name", "intro"];
-  m.stages[3].needsCheck = true;
-  return { ...m, next: { kind: "chapter", label: "定第 1 章", text: "定「欠债三亿的冒险者」的第 1 章写什么" }, card: { ...m.card, phase: "review", canPromote: true }, chapters: [] };
-}
-
-export const DRAFT_PREMISE = "欠了一身债，冬天镇上又没有简单任务，和真只好去抓雪精灵，结果惊动了冬将军，被一刀砍了，又让阿克娅拉了回来。马厩冷得睡不着，他们接下一栋闹鬼房子的除灵委托，最后白住了进去。安顿下来以后，和真想偷偷发一笔财，一个人摸进新迷宫，阿克娅却跟了来。";
-
-export function draftStages(n = 3) {
-  const all = [
-    { id: "d1", name: "还债过冬", intro: "靠接活还债", estChapters: 3, steps: [
-      step("ds1", "d1", "冬天来了，镇上没有简单任务可接", "去抓雪精灵", true, "抓到了好几只", { result: { ok: true, text: "抓到了好几只", tone: "bad", extra: "惊动了冬将军" } }),
-      step("ds2", "d1", "冬将军拔刀拦在路上", "跪下求饶", false, "和真被一刀砍了"),
-      step("ds3", "d1", "", "让阿克娅复活", true, "又被拉了回来"),
-    ] },
-    { id: "d2", name: "闹鬼的房子", intro: "找个能过冬的住处", estChapters: 3, steps: [
-      step("ds4", "d2", "马厩冷得睡不着", "接下除灵委托", true, "白住进了大房子"),
-    ] },
-    { id: "d3", name: "一个人的迷宫", intro: "想偷偷发一笔财", estChapters: 2, steps: [
-      step("ds5", "d3", "听说有个没人去过的新迷宫", "一个人摸进去", false, "阿克娅跟了来"),
-    ] },
-  ];
-  all.forEach((g) => g.steps.forEach((x) => (x.written = null)));
-  return all.slice(0, n);
-}
-
-export function chapterDetail(kind = "half", chapterId = "c15") {
-  const base = {
-    chapterId,
-    text: "（示例正文。这里是第 15 章「魔剑勇者」的正文，出自第 12 步：把阿克娅关进铁笼净化湖水，御剑以为他虐待女神，要决斗。）\n\n湖水清得能看见底。阿克娅蹲在铁笼里，一边哭一边净化，哭声隔着半个湖都听得见。\n\n「喂，那边的！你对女神大人做了什么！」",
-    interrupted: kind === "half",
-    process: { phase: null, interrupted: kind === "half", seconds: 126, thought: ["决斗怎么打：正面打，和真一招都接不住。能赢的办法只有「窃盗」，留到御剑出剑的那一下才用。", "御剑为什么找上门：他看见阿克娅在铁笼里，以为她被虐待。", "停在哪：御剑拔剑，和真说「可以，不过先讲好规矩」。"], wrote: kind === "half" ? "" : "分 4 段写完，约 2,300 字。",
-      found: kind === "half" ? [] : ["和第 14 章对不上：湖水那时已经净化干净，这里又写成浑的。", "御剑对阿克娅的称呼，前面是「女神大人」，这里有一处写成名字。"],
-      changed: kind === "half" ? [] : [{ before: "湖水还是浑的", after: "湖水已经清了" }, { before: "「阿克娅！」", after: "「女神大人！」" }, { before: "空气仿佛凝固了。", after: "没有人说话。" }] },
-    needs: [{ ref: "person:e1", head: "人物", name: "和真" }, { ref: "person:e2", head: "人物", name: "阿克娅" }, { ref: "person:e8", head: "人物", name: "御剑响夜" }, { ref: "entry:e9", head: "道具", name: "魔剑格拉姆" }],
-    withheld: [{ ref: "person:e10", head: "人物", name: "贝尔迪亚" }],
-    techniques: kind === "half" ? [] : [{ name: "先让读者看到误会，再让人物撞上", how: "前两段只写御剑看见了什么，不解释。等他开口指责，读者已经知道他错在哪。" }, { name: "一场打斗只写一个决定", how: "不写招式来回。只写和真决定什么时候出手。" }, { name: "旧章只有名字的技巧", how: "" }],
-    materials: [{ label: "故事卡", text: "欠债三亿的冒险者：卡纲", link: "card" }, { label: "这一段", text: "④ 魔王军干部：阶段介绍、第 12 步", link: "stage:z4" }, { label: "剧情路线图", text: "第 1–12 步的选择和结果", link: "route" }, { label: "前文", text: "第 14 章「湖里的女神」的结尾", link: "chapter:c14" }, { label: "人物", text: "和真、阿克娅、御剑响夜（到这一章为止的样子）", link: "" }],
-  };
-  if (kind === "thinking") return { ...base, text: "", interrupted: false, process: { ...base.process, phase: "thinking", interrupted: false, wrote: "", found: [], changed: [] } };
-  if (kind === "checking") return { ...base, interrupted: false, process: { ...base.process, phase: "checking", interrupted: false, wrote: "分 4 段写完，约 2,300 字。", found: ["和第 14 章对不上：湖水那时已经净化干净，这里又写成浑的。"], changed: [] } };
-  if (kind === "none") return { ...base, text: "", interrupted: false, process: null, techniques: [] };
-  return base;
-}
-
-// 很多：12 张阶段卡、100 步、40 章、待处理 30 条、卡名 40 字、每样字都很长
-export function manyCard() {
-  const names = ["初到异世界", "组队", "想躺平", "魔王军干部", "还债", "王都之行", "温泉乡", "祭典", "雪山", "归途", "新的委托", "一张名字特别特别特别特别特别特别特别特别特别特别长的阶段卡"];
-  const stages = names.map((name, i) => ({ id: "m" + i, name, intro: "这一段的介绍写得很长很长，用来看省略号。".repeat(i % 3 + 1), leadIn: i % 2 ? "一件写得特别特别特别特别长的中间发生的事" : "", by: "ai" }));
-  const steps = Array.from({ length: 100 }, (_, i) => step("q" + i, "m" + Math.min(11, Math.floor(i / 9)), i % 7 === 3 ? "" : "第 " + (i + 1) + " 步的变故，写得比较长，用来看一格里放不下时怎么换行、会不会出框",
-    "一个写得很长很长很长的选择，主角犹豫了半天才定下来", i % 3 !== 0, "结果也写得很长，一句话说不完还要接着往下说",
-    { lineId: i % 4 === 0 ? "" : LINES[i % 5].id, written: i < 40, options: i % 5 === 0 ? ["另一条路"] : [], result: { ok: i % 3 !== 0, text: "结果也写得很长，一句话说不完还要接着往下说", tone: i % 6 === 0 ? "bad" : null, extra: i % 6 === 0 ? "另外带来一件很长很长的新情况" : "" } }));
-  const chapters = Array.from({ length: 40 }, (_, i) => ({ id: "h" + i, no: i + 1, title: i % 9 === 0 ? "一个特别特别特别特别特别特别特别特别特别特别特别特别长的章名" : "第 " + (i + 1) + " 章的名字", status: i < 25 ? "done" : i === 25 ? "half" : "none", words: 2300,
-    stepIds: ["q" + i * 2, "q" + (i * 2 + 1)], story: "这一章的介绍。".repeat(8), outOfDate: i === 30 }));
-  const inbox = Array.from({ length: 30 }, (_, i) => ({ id: "t" + i, kind: ["decision", "issue", "new", "error"][i % 4], title: "第 " + (i + 1) + " 件待处理的事，标题写得特别特别特别特别特别特别特别特别特别特别特别特别特别长，要能换行", type: "proposal", body: "第 " + (i + 1) + " 步 · 点击定位", link: "step:q" + i }));
-  const m = mainCard();
-  return { ...m, card: { ...m.card, id: "km", name: "一张名字特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别长的故事卡名", bookName: "一本书名特别特别特别特别特别特别特别特别特别特别长的小说", premise: "卡纲写得很长。".repeat(60),
-    settings: Array.from({ length: 24 }, (_, i) => ({ ref: "entry:st" + i, head: "设定", name: "第 " + (i + 1) + " 条相关设定" })) }, stages, steps, chapters, inbox };
-}

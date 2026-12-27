@@ -29,9 +29,8 @@ export function toItem(item, { nameOf, stepNo, lastStage = null }) {
   return { ...item, from, points: pointsOf(item), canWait: canWait(item) };
 }
 
-// 批量的一条里有几样算几件，和故事卡页「待处理」的数法一样
-const sizeOf = (item) => (item.type === "batch" ? item.groups.reduce((n, g) => n + g.items.length, 0) : 1);
-export const countInbox = (items) => items.reduce((n, x) => n + (isTip(x) ? 0 : sizeOf(x)), 0);
+// 等他定几件：一批新内容一次勾完，算一件
+export const countInbox = (items) => items.filter((x) => !isTip(x)).length;
 
 const volumeOf = (item) => (refType(item.link || "") === "volume" ? refId(item.link) : "");
 
