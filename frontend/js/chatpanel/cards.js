@@ -99,7 +99,7 @@ const ConfirmCard = {
     <Foot :card="card" :busy="busy" :no="card.no || COMMON.cancel" :yes="card.yes" :busy-text="card.busy_text" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 
-// 建议卡：新规则、新线、整张卡、改已有的东西。点「忽略」先出一格原因，可以空着
+// 建议卡：新规则、新线、整张卡、改已有的东西。点「忽略」先出一格原因，可以空着；后端给了别的说法（保留原文……）的，点了就算
 const ProposalCard = {
   components: { Foot, Lines },
   props: cardProps,
@@ -110,6 +110,7 @@ const ProposalCard = {
     const rows = computed(() => (props.card.details || []).map((d) => ({ label: CARD.detail[d.key] || d.label, text: d.text })));
     const ignore = () => !props.busy && emit("answer", { key: "no", reason: props.draft.reason.trim() });
     async function askReason() {
+      if (props.card.no) return ignore();
       reasonOpen.value = true;
       await nextTick();
       input.value?.focus();
@@ -124,7 +125,7 @@ const ProposalCard = {
         <button type="button" class="ui-b2" :disabled="busy" @click="ignore">{{ COMMON.ignore }}</button>
       </div>
     </div>
-    <Foot :card="card" :busy="busy" :no="reasonOpen ? '' : COMMON.ignore" :yes="card.yes || COMMON.adopt" @more="$emit('answer', { key: $event })" @no="askReason" @yes="$emit('answer', { key: 'yes' })" />`,
+    <Foot :card="card" :busy="busy" :no="reasonOpen ? '' : card.no || COMMON.ignore" :yes="card.yes || COMMON.adopt" @more="$emit('answer', { key: $event })" @no="askReason" @yes="$emit('answer', { key: 'yes' })" />`,
 };
 
 // 批量建议卡：每样一个勾、先全勾上，一次交上去。勾着的原样采纳，没勾的不要。

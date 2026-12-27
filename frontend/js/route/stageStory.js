@@ -39,17 +39,17 @@ function stateOf(chapter, writing) {
 function toStage(g, names) {
   const turns = g.turns.map((x) => ({ text: x.text, chapterId: x.chapter_id || "", written: !!x.chapter_id }));
   const refs = g.refs.map((ref) => names[ref]).filter(Boolean);
-  const { id, n: no, name, goal, situation, pace, ending = "", outcome = "", before, after, ended } = g;
-  return { id, no, name, goal, situation, pace, ending, outcome, before, after, ended, turns, refs, canTurn: !ended && pace !== SLOW };
+  const { id, n: no, name, goal, situation, pace, ending = "", before, after, ended } = g;
+  return { id, no, name, goal, situation, pace, ending, before, after, ended, turns, refs, canTurn: !ended && pace !== SLOW };
 }
 
 /**
  * route 是后端那一份；writing 是正在写的那一章的 id；finished 是作者说过这张故事卡写完了；draft 是右边正摆着的草稿 { kind, name }；
  * firstNo 是这张卡的头一章在全书是第几章：章自己带着号，一章都还没有时才用得上。
  * → { stages, chapters, next, ended, last }
- *   chapters  { id, no, stageId, state: done｜writing｜broken｜empty, title, content, rise 往目标走了一步, level 走到第几格,
+ *   chapters  { id, no, stageId, state: done｜writing｜broken｜empty, title, point 这一章那件事的一句话, content, rise 往目标走了一步, level 走到第几格,
  *               turning, choice, options, effect, lineId, plants, closes, people, asides }
- *   next      还没定的下一章 { no, chapterId 后端已经占了位的那一章, turning 它就是转折点, label }；不该有就是 null
+ *   next      前面都写完了，还没定的下一章 { no, chapterId 后端已经占了位的那一章, turning 它就是转折点, label }；不该有就是 null
  *   ended     眼下这个阶段写完了；last 是最后一张阶段卡
  */
 export function storyOf(route, { writing = "", finished = false, draft = null, firstNo = 1 } = {}) {
@@ -72,6 +72,7 @@ export function storyOf(route, { writing = "", finished = false, draft = null, f
       stageId: c.stage_id,
       state,
       title: c.title || unstop(first?.event_short || first?.event || ""),
+      point: unstop(first?.event_short || first?.event || ""),
       content: main.map((s) => s.event).join("\n"),
       rise,
       level,
@@ -91,7 +92,9 @@ export function storyOf(route, { writing = "", finished = false, draft = null, f
   const last = stages[stages.length - 1] || null;
   // 没有点的待写章不算定好了：它就是「下一章」，不另画一个
   const spare = chapters.length && chapters[chapters.length - 1].state === "empty" && !chapters[chapters.length - 1].settled ? chapters.pop() : null;
-  const open = last && !last.ended && !finished && !writing;
+  // 前面还有没写完的（断了的、定好了没写的）：接下来是写它，不是定下一章
+  const unwritten = chapters.some((c) => c.state === "broken" || c.state === "empty");
+  const open = last && !last.ended && !finished && !writing && !unwritten;
   const next = open ? { no: spare?.no || no + 1, chapterId: spare?.id || "", turning: draft?.kind === "turn", label: draft?.kind === "chapter" ? draft.name || "" : "" } : null;
   return { stages, chapters, next, last, ended: !!last?.ended, finished };
 }

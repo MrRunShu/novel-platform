@@ -13,7 +13,7 @@ import { HEAD, LOWER } from "./labels.js";
 // 页面正在看什么。外面存着（聊天里的「查看 ›」、换卡都要改它），用 v-model:view 传进来。
 export const emptyView = () => ({
   tab: "chapters", // 下半块看哪一样：chapters 章节｜inbox 审核｜people 人物与伏笔
-  chapterId: "", // 正开着哪一章的正文；空 = 看清单
+  chapterId: null, // 正开着哪一章的正文；空 = 看清单，null = 刚打开、还没选过
   size: "big", // 路线图平时多大：big｜low｜off
   readSize: "low", // 开着正文时多大：自动压矮，他改过的另记
   look: null, // 从别处点名要看图上的哪一样：{ type: "stage"｜"step"｜"chapter", id }。每次给一个新的，图就走过去
@@ -81,6 +81,7 @@ export default {
 
     // 开始写一章：没有正开着的字，就看着它写；前一章刚写完、他还停在那一章上，也跟过去
     const typing = () => hasDrafts("card:", "stage:", "chapter:") || !!root.value?.querySelector("textarea:focus, input:focus");
+    if (props.writing && props.view.chapterId === null) read(props.writing); // 写到一半刷新：回到正在写的那一章
     watch(() => props.writing, (now, was) => now && !typing() && (!props.view.chapterId || props.view.chapterId === was) && read(now));
 
     // 从别处点名要看的
@@ -111,7 +112,7 @@ export default {
       <template v-else>
         <CardHeader :card="card" :cards="cards" :written="written.length" :started="story.stages.length > 0" :todo-count="todoCount" :rename="editCard('name')" :closable="closable"
                     @go="$emit('go', $event)" @new-card="act('new-card')" @remove-card="act('remove-card')" @close="$emit('close')" @todo="go({ tab: 'inbox', chapterId: '', filter: 'all' })" />
-        <CardOutline :key="card.id" :card="card" :save="editCard('premise')" @promote="act('promote-ask')" />
+        <CardOutline :key="card.id" :card="card" :save="editCard('premise')" :save-scenes="editCard('scenes')" @promote="act('promote-ask')" />
         <StageRoute :key="'map' + card.id" ref="map" v-model:size="size" class="cp-map" @pick="onMap = $event" :data-land="view.look?.type" :route="route" :premise="card.premise || ''" :lines="lines" :writing="writing" :reading="view.chapterId" :draft="draft" :finished="card.finished" :first-no="card.firstNo" :busy="busy" :stage-actions="stageActions"
                     @read="read" @next="next" @suggest-turn="suggestTurn" @revise="act('revise', $event)" @discuss="act('discuss', $event)" />
         <section class="ui-card cp-low" data-land :aria-label="LOWER.label">

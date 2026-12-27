@@ -18,6 +18,8 @@ export const IDEAS = {
   turning_point: ({ no }) => ({ label: "转折点", title: `第 ${no} 章：出了什么事，怎么选？` }),
 };
 
+export const KEEP_TEXT = "保留原文"; // 照意见改好的几段，不要改后的
+
 export const SAID = {
   changed: "已改动",
   undone: "已撤销",

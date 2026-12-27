@@ -27,7 +27,7 @@ function demo(name, title, data, view = {}, more = {}) {
   });
   const chapter = (id) => s.route.chapters.find((c) => c.id === id);
   const doing = {
-    "edit-card": (a) => (s.card[a.field] = a.value),
+    "edit-card": (a) => (s.card[a.field] = a.field === "scenes" ? a.value.map((text) => s.card.scenes.find((x) => x.text === text) || { text, used: false }) : a.value),
     "edit-stage": (a) => Object.assign(s.route.stages.find((g) => g.id === a.stageId), a.cells),
     "end-stage": (a) => (s.route.stages.find((g) => g.id === a.stageId).ended = true),
     "edit-chapter": (a) => (chapter(a.chapterId)[a.field] = a.value),
@@ -88,7 +88,7 @@ const App = {
       demo("fresh", "定了第一张，一章没写", written(0, 1)),
       demo("main", "写了 26 章", { ...written(26, 3), inbox: INBOX }),
       demo("narrow", "侧栏展开时（内容区 860 宽）", { ...written(26, 3), inbox: INBOX }, {}, { width: NARROW }),
-      demo("stage-done", "一个阶段写完，该定下一张", written(26, 2, { ended: true, outcomes: ["没办成，却得了别的", "办成了，但有代价"] })),
+      demo("stage-done", "一个阶段写完，该定下一张", written(26, 2, { ended: true })),
       demo("planned", "定好了还没写", midway("planned")),
       demo("inbox", "审核页签", { ...written(26, 3), inbox: INBOX }, { tab: "inbox" }),
       demo("inbox-empty", "审核页签，空的", written(26, 3), { tab: "inbox" }),

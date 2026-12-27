@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { cardActions } from "../book/cardActions.js";
 import { toCardPage, toChapterDetail } from "../book/cardShapes.js";
@@ -52,11 +52,26 @@ export default {
       const sure = await ask({ title: REMOVING.chapterTitle(no), gone: REMOVING.chapter(status !== "planned"), note: REMOVE.final, action: REMOVE.action.chapter, work });
       if (sure) dropDrafts("chapter:" + id);
     }
+    // 重写是把这一章现在的字换掉，先说清；写完再说在哪能撤
+    const rewriting = ref("");
+    async function rewrite(action) {
+      const { no } = chapterOf(action.chapterId);
+      const work = () => act.value(action);
+      const sure = await ask({ title: DESK.rewriteTitle(no), gone: DESK.rewriteGone, kept: DESK.rewriteKept, note: DESK.rewriteNote, action: DESK.rewrite, plain: true, work });
+      if (!sure) throw Object.assign(new Error("取消"), { quiet: true }); // 没重写：改过的那段话还留着
+      rewriting.value = action.chapterId;
+      return true;
+    }
+    watch(() => job.value?.state, (now) => {
+      if (!rewriting.value || now === "running") return;
+      if (now === "done" && chapterOf(rewriting.value)) say(DESK.rewritten(chapterOf(rewriting.value).no));
+      rewriting.value = "";
+    });
     async function perform(action) {
       if (action.type === "remove-chapter") return removeChapter(action);
       if (action.type === "next") return desk.proceed(cardId.value);
       if (action.type === "inbox") return desk.answer(action.id, action.answer);
-      const made = await act.value(action);
+      const made = await (action.type === "rewrite-chapter" && chapterOf(action.chapterId).status === "done" ? rewrite(action) : act.value(action));
       if (WRITES.includes(action.type)) view.value = { ...view.value, tab: "chapters", chapterId: action.chapterId, readSize: "low" }; // 开始写就看着它写
       return made;
     }

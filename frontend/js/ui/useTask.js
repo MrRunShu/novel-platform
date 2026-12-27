@@ -1,6 +1,7 @@
 import { ref } from "vue";
 
-export const reasonOf = (e) => e?.message || String(e);
+// quiet：他自己点了取消，算没做成，但没有原因要写
+export const reasonOf = (e) => (e?.quiet ? "" : e?.message || String(e));
 
 // 一件要等结果的事：run(做法) 期间 busy 为真、再点不会发第二次；失败的原因放进 error，不往外抛。
 // 成了返回 true（做法有返回值就返回它），失败或正忙返回 false。

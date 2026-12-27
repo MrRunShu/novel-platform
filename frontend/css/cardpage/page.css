@@ -33,7 +33,7 @@
 .cp-badge { box-sizing: border-box; min-width: 17px; height: 17px; padding: 0 4px; border-radius: var(--ui-r-pill); background: var(--ui-deep); color: var(--ui-surface); font-size: var(--ui-fs-11); font-weight: 700; line-height: 17px; text-align: center; }
 
 /* ---- 页头，一行 ---- */
-.cp-head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 0 0 6px; min-width: 0; }
+.cp-head { container-type: inline-size; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 0 0 6px; min-width: 0; }
 .cp-head__book { flex: 0 100 auto; min-width: 3em; max-width: 220px; font-family: var(--ui-font-work); color: var(--ui-muted); }
 .cp-head__slash { flex: none; color: var(--ui-muted); }
 .cp-head__pick { flex: 0 1 auto; min-width: 0; max-width: 420px; }
@@ -42,6 +42,11 @@
 .cp-head__name:hover, .cp-head__name[aria-expanded="true"] { background: #E9EFE9; }
 .cp-head__name svg { color: var(--ui-ink-2); }
 .cp-head__rename { flex: 0 1 460px; min-width: 200px; }
+/* 很窄的时候：先让出书名、前后两个箭头，卡名要看得出是哪一张 */
+@container (max-width: 620px) {
+  .cp-head__book, .cp-head__slash, .cp-head > .cp-ib:not(.cp-head__close) { display: none; }
+  .cp-head__pick { min-width: 5em; }
+}
 .cp-head__rename .ui-in { font-size: 20px; }
 .cp-head__cards { flex: 0 1 auto; min-height: 0; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .cp-head__cards > * { flex: none; }
@@ -67,6 +72,12 @@
 .cp-kg__scenes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-height: 84px; overflow-y: auto; font-size: var(--ui-fs-12); line-height: 18px; }
 .cp-kg__want { color: var(--ui-ink-2); }
 .cp-kg__scene { max-width: 220px; box-sizing: border-box; padding: 1px 9px; border: 1px solid #CDBF9F; border-radius: var(--ui-r-pill); font-family: var(--ui-font-work); }
+.cp-kg__scene--own { display: inline-flex; align-items: center; padding-right: 3px; }
+.cp .cp-kg__scene--own button { min-width: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.cp .cp-kg__scene--own button:first-child:hover { color: var(--ui-deep); }
+.cp .cp-kg__scene--own .cp-kg__drop { flex: none; width: 20px; color: var(--ui-muted); }
+.cp-kg__sceneedit { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.cp-kg__sceneedit .ui-in { flex: 1; min-width: 0; }
 .cp-kg__scene--used { border-style: dashed; color: var(--ui-muted); text-decoration: line-through; }
 .cp-kg__acts { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 

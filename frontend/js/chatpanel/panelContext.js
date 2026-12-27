@@ -7,6 +7,7 @@ import { useTask } from "../ui/useTask.js";
 //   replying          AI 正在回复（computed）
 //   arriving.value    这会儿挂上来的行是不是「新来的」（新来的亮一下；打开对话时一次读出来的不亮）
 //   shelf             模板库（选世界模板的卡用）
+//   next              后端说的下一步（computed），没读出来是 null
 //   refGroups         书里能引用的东西（computed，见 ui/RefPicker.js），没读出来是 null；needRefs() 说现在要用了
 const KEY = Symbol("chatpanel");
 

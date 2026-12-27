@@ -1,9 +1,10 @@
 import { computed, inject, ref, watch } from "vue";
 import { toRun } from "../book/cardShapes.js";
+import { queueCards } from "../chatpanel/cardQueue.js";
 import { refGroups } from "../book/refGroups.js";
 import { use } from "../book/resource.js";
 import ChatPanel from "../chatpanel/ChatPanel.js";
-import { reasonOf, refType } from "../ui/index.js";
+import { reasonOf, refId, refType } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
 import { DESK } from "./labels.js";
 import { nextBox } from "./nextBox.js";
@@ -44,13 +45,21 @@ export default {
 
     // ---- 最上面那个框：下一步只在那里 ----
     const openCard = computed(() => (place.value.kind === "card" ? book.card(place.value.id).data : null));
-    const step = computed(() => nextBox({ run: running.value, card: desk.cards.value[0], next: next.value?.data, error: next.value?.error, route: openCard.value?.route }));
+    const front = computed(() => queueCards(desk.cards.value, desk.request.value?.card)[0]); // 右边摆在最前的那张，和 ChatDock 同一种排法
+    const step = computed(() => nextBox({ run: running.value, card: front.value, next: next.value?.data, error: next.value?.error, route: openCard.value?.route }));
     const going = ref(false);
     async function goNext() {
-      if (step.value.state === "here") return desk.pin(desk.cards.value[0].id); // 他收起来的也展开
+      if (step.value.state === "here") return desk.pin(front.value.id); // 他收起来的也展开
+      if (step.value.state === "see") return soft(goTo(workingOn(next.value.data.target)));
       going.value = true;
       await soft(desk.proceed(place.value.kind === "card" ? place.value.id : ""));
       going.value = false;
+    }
+
+    // 正在写的是哪一章就到那一章
+    function workingOn(target) {
+      const doing = book.jobOf(refId(target))?.detail?.chapter_id;
+      return doing ? `chapter:${doing}` : target;
     }
 
     // ---- 阶段卡上能引用的：点了「添加」才去读，这几份不小 ----
@@ -98,14 +107,14 @@ export default {
     }, { immediate: true });
     const onChat = (choice) => settingsEvents.assign({ task: "chat", ...choice });
     return {
-      groups, picking, book, chat, desk, shelf, show, conversation, status, running, step, going, goNext, composer, actions, request, openSession, stopJob, soft, openSettings,
+      groups, picking, book, chat, desk, shelf, show, next, conversation, status, running, step, going, goNext, composer, actions, request, openSession, stopJob, soft, openSettings,
       setModel: (picked) => onChat({ ...picked, effort: "" }),
       setEffort: (effort) => onChat({ ...ownModel(settings.data, "chat"), effort }), // 没单独选模型的，不能因此写死成现在这个
       toInbox: () => goTo(place.value.kind === "card" ? "inbox:" : place.value.kind === "volume" ? `volume:${place.value.id}` : "page:world"),
     };
   },
   template: `
-    <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :step="step" :step-busy="going || !!running?.stopping" :status="status" :request="request"
+    <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :step="step" :next="next?.data" :step-busy="going || !!running?.stopping" :status="status" :request="request"
                :shelf="shelf" :ref-groups="groups" :closable="closable" :actions="actions" @close="$emit('close')" @need-refs="picking = true" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
                @next="goNext" @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
                @model="setModel" @effort="setEffort" @more="openSettings('providers')" @fill-context="openSettings('providers', status.settings.tasks.chat.using.provider)" @compact="soft(chat.compact())" />`,

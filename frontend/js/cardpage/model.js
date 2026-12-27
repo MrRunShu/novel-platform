@@ -34,7 +34,7 @@ export function marksOf(chapter) {
 
 // 「这一章写什么」那一行收着时写的几件：这一章的主要一件，加头两条插曲。turning 是转折点
 export function pointsOf(chapter) {
-  const main = { text: chapter.title, turning: chapter.turning, tags: chapter.rise && !chapter.turning ? [{ kind: GOAL, text: "" }] : [] };
+  const main = { text: chapter.point || chapter.title, turning: chapter.turning, tags: chapter.rise && !chapter.turning ? [{ kind: GOAL, text: "" }] : [] };
   const asides = chapter.asides.slice(0, 2).map((q) => ({ text: q.text, turning: false, tags: tagsOf(q) }));
   return chapter.rise || chapter.turning || !asides.length ? [main, ...asides] : asides;
 }

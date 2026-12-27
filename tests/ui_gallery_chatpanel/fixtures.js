@@ -101,7 +101,8 @@ const notesReport = {
     { kind: "kept", rows: [{ text: "第 16 步，找不到这一步，这张卡只有 15 步" }, { text: "第 6 章正文没动，但它对应的第 5 步改了，可能对不上" }] },
   ],
 };
-const chapterReport = { id: "rc", kind: "report", title: "第 1 章写完了。", body: "和真和阿克娅到了冒险者公会，却连登记费都交不起；阿克娅去讨来了钱。", link: "chapter:c1", sections: [], next: { action: "写第 2 章" }, change_id: "g1" };
+const WRITE_2 = { kind: "write", label: "写第 2 章", target: "card:k1" };
+const chapterReport = { id: "rc", kind: "report", title: "第 1 章写完了。", body: "和真和阿克娅到了冒险者公会，却连登记费都交不起；阿克娅去讨来了钱。", link: "chapter:c1", sections: [], step: WRITE_2, next: { action: WRITE_2.label }, change_id: "g1" };
 
 const now = Date.now();
 const ago = (days, minutes = 0) => new Date(now - days * 86400000 - minutes * 60000).toISOString();
@@ -144,7 +145,7 @@ export const CASES = {
   notesdone: base({ title: "按意见改完", canvas: "按意见改完", rows: [notesReport] }),
   auto: base({ title: "完全不问推完", canvas: "完全不问推完", rows: [started, autoReport] }),
   promote: base({ title: "升级", canvas: "升级", rows: [{ id: "u1", kind: "author", text: "升级" }], cards: [promote] }),
-  error: base({ title: "出错", canvas: "出错", rows: [chapterReport], cards: [broken] }),
+  error: base({ title: "出错", canvas: "出错", next: WRITE_2, rows: [chapterReport], cards: [broken] }),
   stage: base({ title: "定第一张阶段卡", canvas: "", rows: [], cards: [firstStage] }),
   stagenext: base({ title: "定下一张阶段卡", canvas: "", rows: [], cards: [nextStage] }),
   addturn: base({ title: "给阶段加一个转折点", canvas: "", rows: [], cards: [addedTurn] }),

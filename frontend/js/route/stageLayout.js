@@ -354,7 +354,7 @@ function fitEnds(ends, marks, width) {
     const walls = marks.filter((m) => m.x < e.x).map((m) => m.x + m.half).concat(before ? (before.x + e.x) / 2 : []);
     const left = e.x - Math.max(-Infinity, ...walls);
     const right = after ? (after.x - e.x) / 2 : width - e.x;
-    const wide = Math.max(textWidth(e.stage.ending || "", 13), textWidth(e.stage.outcome || "", 11));
+    const wide = textWidth(e.stage.ending || "", 13);
     const roomAt = (side) => Math.min(left / END_SHARE[side][0], after || side === "after" ? right / END_SHARE[side][1] : Infinity) - 4;
     if (e.side === "last" && roomAt("last") < wide && roomAt("after") > roomAt("last")) e.side = "after";
     const room = roomAt(e.side);

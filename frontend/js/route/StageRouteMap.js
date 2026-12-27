@@ -256,7 +256,7 @@ export default {
         </template>
 
         <div v-for="e in map.ends" :key="'e' + e.stage.id" class="sr-end" :class="[{ 'sr-end--todo': !e.done }, e.side && 'sr-end--' + e.side]" :style="at(e)"><i></i>
-          <em :style="fade(e.fade)"><s>{{ STAGE_ROUTE.end(e.stage.no) }}</s><small v-if="e.stage.outcome && !e.bare" :style="{ maxWidth: e.most ? px(e.most) : null }">{{ e.stage.outcome }}</small><span v-if="(e.stage.ending || !e.done) && !e.bare" class="ui-serif" :style="{ maxWidth: e.most && e.most < 130 ? px(e.most) : null }">{{ e.stage.ending || STAGE_ROUTE.noEnding }}</span></em></div>
+          <em :style="fade(e.fade)"><s>{{ STAGE_ROUTE.end(e.stage.no) }}</s><span v-if="(e.stage.ending || !e.done) && !e.bare" class="ui-serif" :style="{ maxWidth: e.most && e.most < 130 ? px(e.most) : null }">{{ e.stage.ending || STAGE_ROUTE.noEnding }}</span></em></div>
         <button v-if="map.plus" type="button" class="sr-plus" data-walk :data-tip="STAGE_ROUTE.nextStage" :aria-label="STAGE_ROUTE.nextStage" :style="at(map.plus)" @click="$emit('next', { kind: 'stage', chapterId: '' })">+</button>
       </div>
       <template v-if="map.over && !map.moving">

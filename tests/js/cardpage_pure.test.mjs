@@ -36,6 +36,7 @@ test("「这一章写什么」那一行：推进了目标、是转折点的写�
   assert.deepEqual(pointsOf(chapter(1, "a", { asides })).map((p) => p.tags[0]), [{ kind: "他人视角", text: "苏清月视角" }, { kind: "日常", text: "" }]);
   assert.deepEqual(pointsOf(chapter(1, "a", { turning: true })), [{ text: "章1", turning: true, tags: [] }]);
   assert.deepEqual(pointsOf(chapter(1, "a")).map((p) => p.text), ["章1"]);
+  assert.deepEqual(pointsOf(chapter(1, "a", { turning: true, point: "他撞上一队兵" })).map((p) => p.text), ["他撞上一队兵"]); // 知道出了什么事，就不重复章名
 });
 
 test("正文拆成段：空一行才算一段，和后端一样；字数不算空白", () => {

@@ -25,8 +25,13 @@ export function cardActions(book, cardId, now) {
     return askTurn({ stageId, wish: `不要这一个：${turns[index].text}` });
   }
 
+  const editCard = {
+    premise: (core) => put(`${url}/console`, { core }),
+    name: (name) => renameCard(book, cardId, name),
+    scenes: (scenes) => put(url, { scenes }), // 全部的场景，写过的原样带着
+  };
   const actions = {
-    "edit-card": ({ field, value }) => (field === "premise" ? put(`${url}/console`, { core: value }) : renameCard(book, cardId, value)),
+    "edit-card": ({ field, value }) => editCard[field](value),
     // 阶段卡
     "edit-stage": ({ stageId, cells }) => put(`/stages/${stageId}`, cells),
     "ask-turn": askTurn,

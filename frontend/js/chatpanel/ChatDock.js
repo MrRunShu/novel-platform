@@ -1,4 +1,4 @@
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
 import { Reason, useDraft } from "../ui/index.js";
 import { newDraft, queueCards } from "./cardQueue.js";
@@ -6,6 +6,9 @@ import { CARDS } from "./cards.js";
 import { carryOver, slotOf } from "./ideaEdits.js";
 import { DOCK } from "./labels.js";
 import Lines from "./Lines.js";
+
+const REST = 12; // 底下还剩这么多没露出来，才说「下面还有」
+const FLASH_MS = 1300;
 
 // 摊开的一张。填到一半的内容、正在提交、没成的原因都按卡记着（ui/drafts.js）：收起、换到下一张再回来都还在。
 // 要打不少字的（AI 起草的几种、新建故事卡）另外记进浏览器，刷新也在
@@ -25,16 +28,23 @@ const Leaf = {
       await nextTick();
       leaf.value?.lastElementChild.scrollIntoView({ block: "nearest" }); // 卡很长时原因在最下面
     }
-    return { draft, leaf, answer, view: CARDS[card.type], label: card.label || DOCK.kind[card.type], COMMON, DOCK };
+    // 卡比地方长：标题和按钮不动，中间滚；底下还有没露出来的就说一声
+    const more = ref(false);
+    const look = () => leaf.value && (more.value = leaf.value.scrollHeight - leaf.value.scrollTop - leaf.value.clientHeight > REST);
+    const sizes = new ResizeObserver(look);
+    onMounted(() => [leaf.value, ...leaf.value.children].forEach((e) => sizes.observe(e)));
+    onUpdated(look);
+    onBeforeUnmount(() => sizes.disconnect());
+    return { draft, leaf, answer, more, look, view: CARDS[card.type], label: card.label || DOCK.kind[card.type], COMMON, DOCK };
   },
   template: `
-    <div ref="leaf" data-scroll class="ch-leaf" :class="{ 'ch-leaf--err': card.type === 'error', 'ch-leaf--ai': card.ai }" :data-card="card.type">
-      <div class="ch-leaf__head">
+    <div ref="leaf" data-scroll class="ch-leaf" :style="{ '--ch-more': JSON.stringify(DOCK.below) }" @scroll.passive="look" :class="{ 'ch-leaf--more': more, 'ch-leaf--err': card.type === 'error', 'ch-leaf--ai': card.ai }" :data-card="card.type">
+      <div class="ch-leaf__top"><div class="ch-leaf__head">
         <span class="ch-tab"><svg v-if="card.type === 'error'" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
           <path d="M6 1.5 11 10.5H1L6 1.5zM6 5v2.6M6 9.1v.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" /></svg>{{ card.type === 'error' ? DOCK.errorTab : card.ai ? DOCK.aiTab : DOCK.tab }}</span>
         <span class="ch-leaf__kind ui-one" :title="card.from || null">{{ [label, card.from].filter(Boolean).join(' · ') }}</span><span v-if="card.progress" class="ch-leaf__kind">{{ DOCK.progress(card.progress.n, card.progress.of) }}</span>
         <span class="ui-sp"></span><button type="button" class="ch-leaf__fold" @click="$emit('fold')">{{ COMMON.fold }}</button></div>
-      <div v-if="card.title" class="ch-leaf__title" :class="{ 'ch-leaf__title--work': card.work }">{{ card.title }}</div>
+      <div v-if="card.title" class="ch-leaf__title" :class="{ 'ch-leaf__title--work': card.work }">{{ card.title }}</div></div>
       <Lines v-if="card.points" :rows="card.points" />
       <div v-else-if="card.body" class="ch-leaf__text"><Reason :text="card.body" /></div>
       <div v-if="card.busy" class="ch-dots" role="status">{{ DOCK.busy(card.busy) }}<i></i><i></i><i></i></div>
@@ -65,11 +75,22 @@ export default {
     const unfold = () => (foldedId.value = "");
     watch(() => props.foldTick, () => fold(true));
     const slipText = computed(() => (skipped.value && (card.value.draft || card.value.type === "story") ? DOCK.skipped(card.value.label) : card.value.title || card.value.body));
-    watch(() => props.pinned, unfold);
-    return { card, rest, foldedId, fold, unfold, slipText, DOCK };
+    // 别处点名要他看的：展开，亮一下
+    const flash = ref(false);
+    let timer = null;
+    watch(() => props.pinned, async () => {
+      unfold();
+      flash.value = false;
+      clearTimeout(timer);
+      await nextTick();
+      flash.value = true;
+      timer = setTimeout(() => (flash.value = false), FLASH_MS);
+    });
+    onBeforeUnmount(() => clearTimeout(timer));
+    return { card, rest, flash, foldedId, fold, unfold, slipText, DOCK };
   },
   template: `
-    <div v-if="card" class="ch-dock" role="region" :aria-label="DOCK.tab">
+    <div v-if="card" class="ch-dock" :class="{ 'ch-dock--flash': flash }" role="region" :aria-label="DOCK.tab">
       <button v-if="card.id === foldedId" type="button" class="ch-slip" :class="{ 'ch-slip--err': card.type === 'error' }" aria-expanded="false" @click="unfold">
         <span class="ch-tab">{{ card.type === 'error' ? DOCK.errorTab : DOCK.tab }}</span>
         <span class="ch-slip__text ui-one">{{ slipText }}</span><span class="ch-slip__go">{{ DOCK.unfold }}</span></button>

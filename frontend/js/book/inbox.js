@@ -1,7 +1,7 @@
 // 待处理：后端算出来的那一份（形状见接线对照 0.3），这里只管归到哪一页、数几件。全是纯函数。
 import { COMMON } from "../labels/base.js";
 import { refId, refType } from "../ui/refs.js";
-import { IDEAS } from "./labels.js";
+import { IDEAS, KEEP_TEXT } from "./labels.js";
 
 // 建议不催他，不算件数
 export const isTip = (item) => item.kind === "tip";
@@ -26,7 +26,8 @@ export function toItem(item, { nameOf, stepNo, lastStage = null }) {
   const card = item.card_id ? nameOf(item.card_id) : "";
   const step = refType(item.link || "") === "step" ? stepNo(refId(item.link)) : 0;
   const from = step ? [card, item.title.includes(COMMON.step(step)) ? "" : COMMON.step(step)].filter(Boolean).join(" · ") : "";
-  return { ...item, from, points: pointsOf(item), canWait: canWait(item) };
+  const no = item.id.startsWith("rework:") ? KEEP_TEXT : item.no; // 照意见改好的几段：和正文旁边那个按钮同一个说法
+  return { ...item, no, from, points: pointsOf(item), canWait: canWait(item) };
 }
 
 // 等他定几件：一批新内容一次勾完，算一件

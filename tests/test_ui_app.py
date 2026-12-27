@@ -598,9 +598,9 @@ def test_what_changed_can_be_taken_back_and_what_is_deleted_is_gone(start):
     page.locator(".side-row").filter(has_text="已写过的卡").locator(".side-row__go").click()
     page.locator(".cp-row[data-chapter]").first.click()
     app.button("编辑正文").click()
-    app.button("删除", page.locator(".cp-read__top")).click()
+    app.button("删除这一章", page.locator(".cp-read__top")).click()
     page.get_by_text("删除后无法恢复。").wait_for()
-    app.button("删除这一章").click()
+    app.button("删除这一章", page.locator("dialog")).click()
     page.locator(".cp-read").wait_for(state="detached")
     page.locator(".cp-row[data-chapter]").wait_for(state="detached")  # 一章不剩
 

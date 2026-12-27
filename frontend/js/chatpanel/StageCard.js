@@ -1,5 +1,5 @@
 import { computed, ref } from "vue";
-import { COMMON, OUTCOMES, SLOW, STAGE_PACES } from "../labels/base.js";
+import { COMMON, SLOW, STAGE_PACES } from "../labels/base.js";
 import { RefPicker, SayBar, Segmented } from "../ui/index.js";
 import { EditText, SaidLine } from "./IdeaParts.js";
 import { cellOf, finishAnswer, isAddedTurn, refsOf, stageAgain, stageAnswer, turnsOf } from "./ideaEdits.js";
@@ -8,7 +8,7 @@ import { usePanel } from "./panelContext.js";
 
 const CELLS = ["name", "situation", "goal"];
 
-// AI 起草的一张阶段卡：每一格点了就能改，或者写一句意见重来。第二张起先看上一段怎么收的尾。
+// AI 起草的一张阶段卡：每一格点了就能改，或者写一句意见重来。第二张起先看上一段主角变成了什么样。
 // 给已经定下的阶段加一个转折点时也是它，只有转折点那一格。
 // card.last 是上一个阶段 { name, before }，不知道就没有。draft 见 ideaEdits.js。
 export default {
@@ -51,7 +51,7 @@ export default {
     }
     const yes = () => emit("answer", stageAnswer(idea.value, props.draft));
     const finish = () => emit("answer", finishAnswer(idea.value, props.draft));
-    return { idea, locked, added, cell, set, slow, turns, setTurn, dropTurn, writeTurn, refGroups, picker, chosen, drop, toggle, openPicker, again, yes, finish, CELLS, COMMON, IDEA, OUTCOMES, STAGE_PACES };
+    return { idea, locked, added, cell, set, slow, turns, setTurn, dropTurn, writeTurn, refGroups, picker, chosen, drop, toggle, openPicker, again, yes, finish, CELLS, COMMON, IDEA, STAGE_PACES };
   },
   template: `
     <div class="ch-leaf__body">
@@ -60,9 +60,6 @@ export default {
         <div class="ch-ft" :class="{ 'ch-ft--one': !card.last?.before }">
           <div v-if="card.last?.before"><small>{{ IDEA.from }}</small>{{ card.last.before }}</div><span v-if="card.last?.before" aria-hidden="true">→</span>
           <div><small>{{ IDEA.to }}</small><EditText :model-value="cell('last_after')" :label="IDEA.to" :busy="busy" @update:model-value="set('last_after', $event)" /></div></div>
-        <div class="ch-fld"><span class="ch-fld__k">{{ IDEA.lastEnding }}</span><EditText :model-value="cell('last_ending')" :label="IDEA.lastEnding" :busy="busy" @update:model-value="set('last_ending', $event)" /></div>
-        <div class="ch-say">{{ IDEA.lastOutcome }}</div>
-        <div class="ch-ways" role="radiogroup" :aria-label="IDEA.lastOutcome"><button v-for="x in OUTCOMES" :key="x" type="button" role="radio" class="ch-way" :aria-checked="cell('last_outcome') === x" :disabled="busy" @click="set('last_outcome', x)">{{ x }}</button></div>
       </template>
       <div v-if="!added" class="ch-say">{{ IDEA.stageHint }}</div>
       <div class="ch-fld">

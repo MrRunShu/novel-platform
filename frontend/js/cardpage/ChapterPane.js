@@ -79,7 +79,7 @@ export default {
         <span v-if="task.error || (draft && draft.error)" class="fm-warn ui-one" role="alert" :title="task.error || draft.error">{{ task.error || draft.error }}</span>
         <button v-if="live" type="button" class="cp-sb" :disabled="!!task.busy" @click="press('stop')">{{ COMMON.stop }}</button>
         <template v-else-if="draft"><span class="cp-sub cp-read__hint">{{ CHAPTER.editing }}</span>
-          <button type="button" class="cp-tb" :disabled="draft.busy || !!task.busy" @click="press('remove-chapter')">{{ COMMON.remove }}</button>
+          <button type="button" class="cp-tb cp-read__del" :disabled="draft.busy || !!task.busy" @click="press('remove-chapter')">{{ CHAPTER.remove }}</button>
           <button type="button" class="cp-sb" :disabled="draft.busy" @click="drop">{{ COMMON.cancel }}</button><button type="button" class="cp-pb" :disabled="draft.busy" @click="store">{{ draft.busy ? COMMON.saving : COMMON.save }}</button></template>
         <template v-else-if="chapter.state === 'done' && paras.length"><span class="cp-sub cp-read__hint">{{ CHAPTER.hint }}</span>
           <button type="button" class="cp-tb cp-tb--line" :disabled="busy" @click="open">{{ CHAPTER.edit }}</button></template>

@@ -22,11 +22,6 @@
 .ch-ft--one { grid-template-columns: minmax(0, 1fr); }
 .ch-ft small { display: block; font-size: var(--ui-fs-12); color: var(--ui-muted); }
 .ch .ch-ft .ch-edt { margin: 0 -4px; width: calc(100% + 8px); font-size: var(--ui-fs-13); }
-.ch-ways { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
-.ch-way { min-height: var(--ui-hit-dense); padding: 4px 8px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-12); background: var(--ui-surface); line-height: 1.4; cursor: pointer; }
-.ch .ch-way { font-size: var(--ui-fs-13); }
-.ch-way:hover:enabled { border-color: var(--ui-ring); background: var(--ui-soft-2); }
-.ch .ch-way[aria-checked="true"] { border-color: var(--ui-mid-green); background: var(--ui-soft); color: var(--ui-deep); font-weight: 700; }
 
 /* 引用内容、想看的场景：一样一枚 */
 .ch-refs { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 3px; padding-top: 3px; }

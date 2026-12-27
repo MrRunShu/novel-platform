@@ -112,7 +112,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     answer: () => cards.value[0] && pin(cards.value[0].id), // 他收起来的也展开
     busy: () => {},
     notes: () => submitNotes(),
-    world: () => book.change("POST", "/opening/resume"),
+    world: () => (cards.value[0] ? pin(cards.value[0].id) : book.change("POST", "/opening/resume")), // 「想写什么样的世界」就摆在下面
     stage: (cardId) => draftIdea(cardId, "stage"),
     chapter: (cardId) => draftIdea(cardId, "chapter"),
     write: (cardId) => post(cardId, "/chapters/write", { items: [{ mode: "new" }] }),

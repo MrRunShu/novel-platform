@@ -1,11 +1,11 @@
-import { OUTCOMES, SLOW, STAGE_PACES } from "../labels/base.js";
+import { SLOW, STAGE_PACES } from "../labels/base.js";
 import { STAGE_PANEL } from "../labels/stageRoute.js";
 import { EditInPlace, Segmented, useTask } from "../ui/index.js";
 
 const CELLS = ["situation", "goal", "ending"];
 
 // 图右边那一小块里的一张阶段卡。actions 给了就能改：字点了变输入框，离开就存；还没写到的转折点能换、能删；
-// 正写着的这一张，最下面是「这个阶段到这里结束」。写完的标着目标最后怎么样了，四种里的一种，能改。
+// 正写着的这一张，最下面是「这个阶段到这里结束」。
 export default {
   components: { EditInPlace, Segmented },
   props: {
@@ -25,7 +25,7 @@ export default {
     const swapTurn = (i) => run(() => props.actions.swapTurn(props.stage.id, i));
     const askTurn = () => run(() => props.actions.askTurn(props.stage.id));
     const end = () => run(() => props.actions.end(props.stage.id));
-    return { saving, error, save, setPace, dropTurn, swapTurn, askTurn, end, CELLS, OUTCOMES, P: STAGE_PANEL, STAGE_PACES };
+    return { saving, error, save, setPace, dropTurn, swapTurn, askTurn, end, CELLS, P: STAGE_PANEL, STAGE_PACES };
   },
   template: `
     <div class="sr-panel__body" data-scroll="text">
@@ -35,9 +35,6 @@ export default {
         <template v-for="key in CELLS" :key="key"><dt>{{ P[key] }}</dt><dd>
           <EditInPlace v-if="actions" class="sr-edit ui-serif" :class="{ 'sr-edit--none': !stage[key] }" :keep="'stage:' + stage.id + '/' + key" :value="stage[key]" :label="P[key]" :placeholder="P.optional" :save="(text) => actions.save(stage.id, { [key]: text })" multiline />
           <span v-else class="ui-serif">{{ stage[key] || P.empty }}</span></dd></template>
-        <template v-if="stage.ended && actions || stage.outcome"><dt>{{ P.outcome }}</dt><dd>
-          <div v-if="actions" class="sr-ways" role="radiogroup" :aria-label="P.outcome"><button v-for="x in OUTCOMES" :key="x" type="button" role="radio" :aria-checked="stage.outcome === x" :disabled="saving" @click="stage.outcome !== x && save({ outcome: x })">{{ x }}</button></div>
-          <template v-else>{{ stage.outcome }}</template></dd></template>
         <dt>{{ P.pace }}</dt><dd><Segmented v-if="actions" class="sr-paces" :model-value="stage.pace" :options="STAGE_PACES.map((x) => ({ ...x, disabled: !!saving }))" :label="P.pace" @update:model-value="setPace" /><template v-else>{{ stage.pace || P.empty }}</template></dd>
         <dt>{{ P.turn }}</dt><dd>
           <div v-for="(t, i) in stage.turns" :key="t.text" class="sr-turnrow"><i class="sr-mk sr-mk--turn"></i><span class="ui-serif">{{ t.text }}</span>

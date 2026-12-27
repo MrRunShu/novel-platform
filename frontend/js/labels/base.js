@@ -82,7 +82,6 @@ export const circled = (n) => CIRCLED[n - 1] || String(n);
 // 阶段卡上的两格，字就是后端存的值
 export const SLOW = "舒缓"; // 舒缓的阶段不设转折点
 export const STAGE_PACES = ["紧凑", "平稳", SLOW].map((x) => ({ value: x, label: x }));
-export const OUTCOMES = ["办成了，还多得了别的", "办成了，但有代价", "没办成，而且更糟", "没办成，却得了别的"]; // 目标最后怎么样了
 
 // 挑引用内容的小窗
 export const REFS = {

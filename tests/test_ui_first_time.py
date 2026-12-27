@@ -329,8 +329,8 @@ def test_an_opinion_on_one_paragraph_changes_only_that_one(start, width):
 
 
 @WIDTHS
-def test_how_a_stage_ended_is_his_to_change_and_stays(start, width):
-    """写完一个阶段，定下一张时先说上一段怎么收的尾：改了就存在上一张上，图上看得到；请 AI 重来，他改过的还在。"""
+def test_how_a_stage_ended_is_kept_for_the_ai_and_not_shown(start, width):
+    """写完一个阶段，定下一张时上一段怎么收的尾、四种结果不摆给他看，照样存着给 AI 用；结尾那一句在阶段小块里能改。"""
     app = start(width)
     page = app.page
     app.new_book("送货的")
@@ -349,18 +349,150 @@ def test_how_a_stage_ended_is_his_to_change_and_stays(start, width):
 
     app.next("定下一张阶段卡")
     stage = app.idea("stage_card")
-    stage.get_by_label("上一段的结尾").fill("箱子沉了，债还在")
-    stage.get_by_role("radio", name="没办成，而且更糟").click()
+    assert "办成" not in stage.inner_text() and stage.get_by_label("上一段的结尾").count() == 0
     stage.get_by_label("修改意见").fill("别太急")
     app.button("提交，AI 据此重新起草", stage).click()
     page.get_by_text("已照你的意见重排：别太急").wait_for()
-    assert stage.get_by_label("上一段的结尾").input_value() == "箱子沉了，债还在"
     app.press("确定")
+    read = "() => { const [, , book, , card] = location.hash.split('/'); return fetch(`/api/novels/${book}/cards/${card}/route`).then((r) => r.json()).then((x) => x.stages[0]); }"
+    first = page.evaluate(read)
+    assert first["ended"] and first["ending"] and "办成" in first["outcome"]
     page.locator(".sr-rule").first.click()
     panel = page.locator(".sr-panel")
-    panel.get_by_text("箱子沉了，债还在").wait_for()
-    assert panel.get_by_role("radio", name="没办成，而且更糟").get_attribute("aria-checked") == "true"
-    app.shot("上一段的结尾")
+    assert "办成" not in panel.inner_text() and page.locator(".sr-end").get_by_text("办成").count() == 0
+    app.shot("写完的阶段")
+
+
+def test_the_first_press_on_the_box_shows_the_question_waiting_below(start):
+    """新书第一次点顶上的框：不弹「还没有开始开书」，把下面「想写什么样的世界」那张卡展开、亮一下。"""
+    app = start()
+    app.new_book("刚开的书")
+    app.leaf.wait_for()
+    app.button("收起", app.leaf).click()
+    app.leaf.wait_for(state="detached")
+    app.next_box.locator("button.ui-next__seg").click()
+    app.page.locator(".ch-dock--flash .ch-leaf").wait_for()
+    assert app.page.locator(".app-said").count() == 0
+
+
+@WIDTHS
+def test_writing_can_be_left_found_again_and_stopped_half_way(start, monkeypatch, width):
+    """正在写的时候：刷新回到那一章，在别的页能点「去看」；停在一半，清单不出下一章，点哪都是接着写这一章；写完重写，先说清、写完能撤。"""
+    app = start(width)
+    page = app.page
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活")
+    app.next("定第一张阶段卡")
+    app.press("确定")
+
+    reached, release = threading.Event(), threading.Event()
+    real = fake_app.FakeChat._stream
+
+    def slow(model, messages, *args, **kwargs):
+        writing = fake_app.role_of(messages[0].content) == "chapter_write"
+        for n, chunk in enumerate(real(model, messages, *args, **kwargs)):
+            if writing and n == 30 and not release.is_set():
+                reached.set()
+                release.wait(30)
+            yield chunk
+
+    monkeypatch.setattr(fake_app.FakeChat, "_stream", slow)
+    app.next("定第 1 章")
+    app.idea("chapter_ideas").locator("[data-idea='1'] .ch-ck").click()
+    app.press("确认并写作")
+    assert reached.wait(20)
+    page.locator(".cp-caret").wait_for()
+    page.reload()
+    page.locator(".cp-read .cp-caret").wait_for()  # 还在这一章，接着看它写
+    app.shot("刷新以后还在写")
+    app.button("线库").first.click()
+    app.next_box.get_by_text("去看").click()
+    page.locator(".cp-read").wait_for()
+    app.button("停", app.next_box).click()
+    release.set()
+    page.locator(".cp-broke, .ch-leaf").first.wait_for()
+    app.button("‹ 章节").click()
+    page.locator(".cp-row[data-chapter]").first.wait_for()
+    assert page.locator("[data-next=chapter]").count() == 0
+    app.shot("停在一半")
+    page.locator(".cp-row[data-chapter]").first.click()
+    app.button("从断的地方接着写").click()
+    app.settle(app.next_box.get_by_text("定第 2 章", exact=True))
+
+    # 重写：先说清盖掉什么；取消就什么都没动，改过的那段话还在
+    read = "() => [...document.querySelectorAll('p.cp-para')].map((p) => p.innerText).join()"
+    page.locator("p.cp-para").first.wait_for()
+    before = page.evaluate(read)
+    page.locator(".cp-brief__line").click()
+    page.locator("textarea.cp-brief__text").fill("他把箱子扔进河里。")
+    app.button("按此重写正文").click()
+    asked = page.locator("dialog")
+    assert "亲手改过的字也会盖掉" in asked.inner_text() and "撤销" in asked.inner_text()
+    app.shot("重写_先问")
+    app.button("取消", asked).click()
+    asked.wait_for(state="detached")
+    assert page.locator("textarea.cp-brief__text").input_value() == "他把箱子扔进河里。" and page.evaluate(read) == before
+    assert page.locator(".cp-brief [role=alert]").count() == 0
+    app.button("按此重写正文").click()
+    app.button("重写", asked).click()
+    page.locator(".app-said").get_by_text("第 1 章重写好了").wait_for()
+    app.shot("重写_写好了")
+
+
+def test_taking_back_a_settled_card_brings_it_back_with_his_words(start):
+    """撤销「定阶段卡」：那张卡连他改过的字摆回来；已经写了章的不给撤，原因就写在那一行下面。想看的场景建好以后还能改。"""
+    app = start()
+    page = app.page
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活", "箱子骂人", "雨里收摊")
+    kg = page.locator(".cp-kg")
+    app.button("展开", kg).click()
+    app.button("箱子骂人", kg).click()
+    kg.locator(".cp-kg__sceneedit input").fill("箱子夸人")
+    kg.locator(".cp-kg__sceneedit input").press("Enter")
+    app.button("箱子夸人", kg).wait_for()
+    app.button("去掉「雨里收摊」", kg).click()
+    app.button("雨里收摊", kg).wait_for(state="detached")
+    app.button("收起", kg).click()
+
+    app.next("定第一张阶段卡")
+    app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
+    app.press("确定")
+    settled = app.chat.locator("[data-kind=done]").filter(has_text="第 1 个阶段")
+    app.button("撤销", settled.last).click()
+    assert app.idea("stage_card").get_by_label("阶段目标").input_value() == "把箱子送到塔顶"
+    app.shot("撤销定阶段卡_摆回来")
+    app.press("确定")
+
+    app.next("定第 1 章")
+    app.idea("chapter_ideas").locator("[data-idea='1'] .ch-ck").click()
+    app.press("确认并写作")
+    app.settle(app.next_box.get_by_text("定第 2 章", exact=True))
+    app.button("撤销", settled.last).click()
+    app.chat.locator(".ch-fail").get_by_text("先撤").wait_for()
+    app.shot("撤早先的阶段卡_不给撤")
+    app.problems.clear()  # 不给撤就是 400
+
+
+def test_deleting_a_chapter_keeps_the_card_that_is_being_settled(start):
+    """定下一章的卡摆着时删掉前面一章：第几章变了，卡还在、还能定。"""
+    app = start()
+    page, made = app.page, app.made
+    app.go(f"/n/{made['novel_id']}/card/{made['written_card']}")
+    clear_loose(app)
+    app.next_box.locator("button.ui-next__seg").click()
+    app.press("确定")
+    app.next_box.get_by_text("定第").click()
+    ideas = app.idea("chapter_ideas")
+    ideas.get_by_label("自行填写本章内容").fill("他把箱子扔进河里")
+    page.locator(".cp-row[data-chapter]").first.click()
+    app.button("编辑正文").click()
+    app.button("删除这一章", page.locator(".cp-read__top")).click()
+    app.button("删除这一章", page.locator("dialog")).click()
+    page.locator("dialog").wait_for(state="detached")
+    assert app.idea("chapter_ideas").get_by_label("自行填写本章内容").input_value() == "他把箱子扔进河里"
+    app.press("确认并写作")
+    page.locator(".cp-read").wait_for()
 
 
 @WIDTHS

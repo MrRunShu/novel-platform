@@ -27,7 +27,11 @@ export const OUTLINE = {
   empty: "还没有卡纲。点「修改」写一句这张卡讲什么。",
   scenes: "想看的场景",
   sceneUsed: (text) => `${text}：已经写过，不会再写第二次`,
-  sceneWaiting: (text) => `${text}：还没写到`,
+  sceneWaiting: (text) => `${text}：还没写到，点击修改`,
+  addScene: "＋ 加一个",
+  dropScene: (text) => `去掉「${text}」`,
+  sceneHint: "想看的一个场景，写过一次会自动划掉",
+  sceneTwice: "已经有这个场景了",
 };
 
 export const LOWER = {
@@ -113,6 +117,7 @@ export const CHAPTER = {
   hint: "选中一段可提修改意见",
   edit: "编辑正文",
   editing: "直接在正文上改字",
+  remove: "删除这一章",
   paragraph: "这一段",
   waiting: "想好以后，正文从这里开始出现。",
   unwritten: "这一章还没写。",

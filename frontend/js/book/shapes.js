@@ -79,6 +79,10 @@ export const toLinesPage = ({ lines, pending, candidates, seeds, cards, progress
 
 const TASKS = { chat: "chat", world: "world", plot: "push", review: "audit", writing: "write", after_chapter: "after" };
 
+// 总览的大字只摆得下两行：卡名太长就截短，后面「第几章写什么」才看得见
+const NAME_MOST = 12;
+const shortNames = (text) => text.replace(/「([^」]+)」/g, (all, name) => (Array.from(name).length > NAME_MOST ? `「${Array.from(name).slice(0, NAME_MOST - 1).join("")}…」` : all));
+
 export function toOverview({ title, next, world, usage, words, lines }, tree, inbox) {
   const cards = cardNodes(tree);
   const mark = (n) => ({ ...n, is_current: n.type === "card" && next.target === `card:${n.id}`, children: n.children.map(mark) });
@@ -89,7 +93,7 @@ export function toOverview({ title, next, world, usage, words, lines }, tree, in
     tree: tree.map(mark),
     written_chapters: cards.reduce((n, c) => n + c.chapters, 0),
     waiting: countInbox(inbox),
-    next: { title: next.text, button: next.label || COMMON.see, sub: "", at: null, target: next.target || "new:card" },
+    next: { title: shortNames(next.text), full: next.text, button: next.label || COMMON.see, sub: "", at: null, target: next.target || "new:card" },
     lines: { count: lines.count, open: lines.open, recent: lines.recent.map((l) => ({ ...l, color: colorOf(l) })) },
     usage: { ...usage, by_task: Object.fromEntries(Object.entries(usage.by_task).map(([task, n]) => [TASKS[task], n])) },
   };

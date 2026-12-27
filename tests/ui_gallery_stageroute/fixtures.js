@@ -18,7 +18,7 @@ function pointsOf(no, [stage, title, event, more]) {
 }
 
 // done 写完几章，stages 定了几张阶段卡；extra 是后面还没写完的几章 [{ status, points: 有没有定好写什么 }]
-export function routeOf({ done, stages, extra = [], ended = false, outcomes = [] }) {
+export function routeOf({ done, stages, extra = [], ended = false }) {
   const written = CHAPTERS.slice(0, done);
   const total = written.concat(CHAPTERS.slice(done, done + extra.length));
   const steps = total.flatMap((c, i) => (i >= done && extra[i - done].points === false ? [] : pointsOf(i + 1, c)));
@@ -32,7 +32,7 @@ export function routeOf({ done, stages, extra = [], ended = false, outcomes = []
     stages: STAGES.slice(0, stages).map((s, i) => {
       const over = i < stages - 1 || ended;
       const at = CHAPTERS.findIndex((c) => c[0] === i + 1 && c[3].turning);
-      return { id: "s" + (i + 1), n: i + 1, refs: i === 2 ? ["seed:debt", "person:莎莎"] : [], ...s, turns: s.turns.map((text) => ({ text, chapter_id: at >= 0 && at < done ? "c" + (at + 1) : null })), ending: s.ending, outcome: (over && outcomes[i]) || "", after: over ? s.after : "", ended: over };
+      return { id: "s" + (i + 1), n: i + 1, refs: i === 2 ? ["seed:debt", "person:莎莎"] : [], ...s, turns: s.turns.map((text) => ({ text, chapter_id: at >= 0 && at < done ? "c" + (at + 1) : null })), ending: s.ending, after: over ? s.after : "", ended: over };
     }),
     steps,
     chapters,
@@ -54,7 +54,6 @@ function manyLines() {
 }
 
 const plain = (o, more = {}) => ({ premise: PREMISE, lines: linesFor(o.done), route: routeOf(o), ...more });
-const OUTCOMES = ["没办成，却得了别的", "办成了，还多得了别的", "办成了，但有代价", "办成了，但有代价", "办成了，还多得了别的"];
 
 // 名字 → { title, 组件的输入, open 一上来撑开哪一截, act 摆好以后替作者点一下什么（选择器） }
 export const CASES = {
@@ -63,7 +62,6 @@ export const CASES = {
   fresh: { title: "定了第一张，一章没写", ...plain({ done: 0, stages: 1 }), draft: { kind: "chapter", name: "" } },
   closed: { title: "平时：两张写完，该定下一张", ...plain({ done: 26, stages: 2, ended: true }) },
   closed3: { title: "平时：第三张刚定", ...plain({ done: 26, stages: 3 }) },
-  outcome: { title: "终点标着结果是哪一种", ...plain({ done: 26, stages: 3, outcomes: OUTCOMES }) },
   open2: { title: "撑开中间一截", ...plain({ done: 26, stages: 3 }), open: "s2:1" },
   open3: { title: "定这一章", ...plain({ done: 26, stages: 3 }), draft: { kind: "chapter", name: "" } },
   turn: { title: "下一章是转折点", ...plain({ done: 4, stages: 1 }), draft: { kind: "turn", name: "" } },

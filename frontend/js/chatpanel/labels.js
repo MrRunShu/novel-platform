@@ -79,6 +79,7 @@ export const DOCK = {
   aiTab: "AI 建议",
   skipped: (label) => `${label} · 没有填`,
   busy: (doing) => `正在${doing}，好了才能定`,
+  below: "下面还有 ↓",
 };
 
 export const CARD = {
@@ -130,8 +131,6 @@ export const IDEA = {
   lastDone: (name) => (name ? `上一段「${name}」写完了，主角的变化：` : "上一段写完了，主角的变化："),
   from: "开始",
   to: "写完",
-  lastEnding: "上一段的结尾",
-  lastOutcome: "上一段的目标怎么样了",
   stageHint: "只需确定当前阶段，后续阶段届时再定。点击文字可修改。",
   endingHint: "可不填，写到后面再定",
   addRef: "＋ 添加",
@@ -164,11 +163,12 @@ export const IDEA = {
   endsStage: "写完这一章，这个阶段就完了",
   writeTurning: "这一章写转折点",
   writeTurningHint: "阶段卡里定的。选了，写之前会先停下来问你怎么选。",
-  ownHint: "自行填写本章内容，或填写修改意见",
+  ownHint: "自行填写本章内容",
+  chapterOpinion: "修改意见，例：多写点日常",
   endHere: "这个阶段到这里结束",
   endHereTip: "不再往下写这个阶段，接着定下一张阶段卡",
   swap: "换一批",
-  swapTip: "没选中的换成新的；上面那格写了意见，就按意见提",
+  swapTip: "没选中的换成新的；写了修改意见，就按意见提",
   write: "确认并写作",
   // 转折点
   what: "出了什么事",

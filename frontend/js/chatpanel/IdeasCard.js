@@ -1,15 +1,15 @@
 import { computed } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { COMMON } from "../labels/base.js";
-import { KindTag, refType } from "../ui/index.js";
+import { KindTag, SayBar, refType } from "../ui/index.js";
 import { EditText, SaidLine, SmallCheck } from "./IdeaParts.js";
 import { chapterAnswer, chapterRedo, hasPick, ideaEnds, ideaText, turnEnds } from "./ideaEdits.js";
 import { IDEA } from "./labels.js";
 
 // 这一章写什么：三条建议，可以多选、改字、自己写。阶段卡上有还没写的转折点，这一章也能写它，几样能一起挑。
-// 「换一批」只换没勾的；下面那格写了字，换的时候就是意见，确认的时候就是自己写的一条。draft 见 ideaEdits.js。
+// 「换一批」只换没勾的；最下面一格是修改意见，写了就照意见重来。draft 见 ideaEdits.js。
 export default {
-  components: { EditText, KindTag, SaidLine, SmallCheck },
+  components: { EditText, KindTag, SaidLine, SayBar, SmallCheck },
   directives: { autoGrow },
   props: { card: { type: Object, required: true }, draft: { type: Object, required: true }, busy: Boolean },
   emits: ["answer"],
@@ -63,10 +63,11 @@ export default {
         <div class="ch-sg__main"><div class="ch-sg__kinds"><span class="ui-kindtag ui-kindtag--turn"><i class="ui-turnmk ui-turnmk--s" aria-hidden="true"></i>{{ IDEA.writeTurning }}</span></div>
           <div class="ch-sg__text">{{ idea.body.turn }}</div><div class="ch-sg__why">{{ IDEA.writeTurningHint }}</div>
           <SmallCheck v-if="draft.turn" :model-value="ending" :busy="busy" @update:model-value="draft.turnEnds = $event">{{ IDEA.endsStage }}</SmallCheck></div></div>
-      <SaidLine :said="idea.said" />
       <textarea v-model="draft.own" v-auto-grow rows="1" class="ch-area" :placeholder="IDEA.ownHint" :aria-label="IDEA.ownHint" :disabled="busy"></textarea>
       <SmallCheck v-if="draft.own.trim()" v-model="draft.ownEnds" :busy="busy">{{ IDEA.endsStage }}</SmallCheck>
       <button type="button" class="ch-endhere" :title="IDEA.endHereTip" :disabled="locked" @click="end">{{ IDEA.endHere }}</button>
+      <SaidLine :said="idea.said" />
+      <SayBar v-model="draft.opinion" :hint="IDEA.chapterOpinion" :label="IDEA.opinion" :submit="IDEA.redo" :busy="locked" @submit="redo" />
     </div>
     <div class="ch-acts"><span class="ui-sp"></span>
       <button type="button" class="ui-b2" :title="IDEA.swapTip" :disabled="locked" @click="redo">{{ IDEA.swap }}</button>

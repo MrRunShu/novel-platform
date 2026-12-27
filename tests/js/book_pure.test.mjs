@@ -72,6 +72,15 @@ test("聊天栏顶上的框：正在干活能停；等他定的就在下面；�
   assert.deepEqual(shown({ next: answer, card: { title: "给「营地」加一个转折点", draft: { kind: "stage", no: 1, stage: { id: "z" } } } }), ["here", "给「营地」加一个转折点"]);
   assert.deepEqual(shown({ next: answer }), ["todo", answer.text]); // 那一件在别的页上
   assert.equal(box({ card: { type: "story" } }).state, "here");
+  // 有东西等着采用、点头：先定它；建议不催，出错的下一步本来就是接着写
+  const waits = (card) => shown({ next: write, route: route(1), card });
+  assert.deepEqual(waits({ type: "proposal", title: "照意见改好了 1 段" }), ["here", "照意见改好了 1 段"]);
+  assert.deepEqual(waits({ type: "question", title: "建议", canWait: true }), ["todo", "写第 5 章"]);
+  assert.deepEqual(waits({ type: "error", title: "写第 5 章" }), ["todo", "写第 5 章"]);
+  assert.deepEqual(shown({ next: { kind: "world", label: "定世界观", text: "先定下世界观和主角" }, card: { type: "template", title: "想写什么样的世界？" } }), ["here", "想写什么样的世界？"]);
+  // 在别的页，AI 正在那张卡上写：能过去看
+  const busy = box({ next: { kind: "busy", label: "", text: "正在写第 1 章", target: "card:c" } });
+  assert.deepEqual([busy.state, busy.small, busy.text, busy.button], ["see", "正在", "写第 1 章", "去看"]);
   assert.deepEqual([box({}).state, box({ error: "没连上" }).tip, box({ next: { kind: "busy", label: "", text: "正在起草" } }).state], ["idle", "没连上", "idle"]);
 });
 

@@ -3,10 +3,11 @@
 
 export const OWN = "own"; // 转折点：选的是自己写的那一种
 
-// 同一件事的几份草稿（重来、换一个都会换编号）用同一个位置记他打的字；别的卡用自己的编号
+// 同一件事的几份草稿（重来、换一个都会换编号）用同一个位置记他打的字；别的卡用自己的编号。
+// 一张故事卡上同时只有一份草稿，认卡和种类就够：第几章会变（删了前面一章），不能拿来认
 export function slotOf({ id, card_id: cardId, draft }) {
   if (!draft) return id;
-  return `idea:${cardId}:${draft.kind}:${isAddedTurn(draft) ? draft.stage.id : draft.no}`;
+  return `idea:${cardId}:${draft.kind}${isAddedTurn(draft) ? `:${draft.stage.id}` : ""}`;
 }
 // 给已经定下的阶段加一个转折点，不是新的阶段卡
 export const isAddedTurn = ({ kind, stage }) => kind === "stage" && !!stage;
@@ -14,16 +15,21 @@ export const isAddedTurn = ({ kind, stage }) => kind === "stage" && !!stage;
 const BLANK = {
   stage: () => ({ cells: {}, names: {}, opinion: "" }),
   // turnEnds：写转折点那一章写完、阶段完没完，他没说过是 null，跟着勾上的那几条
-  chapter: () => ({ on: {}, texts: {}, ends: {}, own: "", ownEnds: false, turn: false, turnEnds: null, goal: null }),
+  chapter: () => ({ on: {}, texts: {}, ends: {}, own: "", ownEnds: false, turn: false, turnEnds: null, goal: null, opinion: "" }),
   turn: () => ({ what: null, pick: 0, texts: {}, effects: {}, own: "", ends: null, opinion: "" }),
 };
-// 草稿自己带着他先前挑的（从转折点退回来的、换过一批留着的）：照着勾上、填上
+// 草稿自己带着他先前挑的（从转折点退回来的、换过一批留着的、撤销以后摆回来的）：照着勾上、填上
+const CHOSEN = {
+  stage: () => ({}),
+  chapter: chosen,
+  turn: ({ pick, own }) => ({ pick: own ? OWN : pick || 0, own: own || "" }),
+};
 function chosen({ picked: mine = [], own = "", own_ends_stage: ownEnds = false, goal = "" }) {
   const cell = (key) => Object.fromEntries(mine.filter((x) => x[key] != null).map((x) => [x.n, x[key]]));
   return { on: Object.fromEntries(mine.map((x) => [x.n, true])), texts: cell("text"), ends: cell("ends_stage"), own, ownEnds, goal: goal || null };
 }
 // of 是对着哪一份草稿改的；asked 是他刚请 AI 重来的那一次，新的一份到了照它接上
-export const newEdits = ({ draft }) => ({ of: draft.id, asked: null, ...BLANK[draft.kind](), ...(draft.kind === "chapter" && chosen(draft.body)) });
+export const newEdits = ({ draft }) => ({ of: draft.id, asked: null, ...BLANK[draft.kind](), ...CHOSEN[draft.kind](draft.body) });
 
 const CARRY = {
   // 他写过的格子 AI 不盖。只换转折点时，换掉的是头一个，他在别的几个上改的还在
@@ -33,16 +39,12 @@ const CARRY = {
     return { cells: { ...rest, ...(mine && { turns: mine }) }, names, opinion: opinion.trim() === asked?.text ? "" : opinion };
   },
   // 留着的几条在新的一份里是第几条、怎么勾的，照新的一份说的
-  chapter: ({ own, ownEnds, turn, turnEnds, goal }, { body }, asked) => {
-    const used = !!own.trim() && own.trim() === asked?.text;
-    return { ...BLANK.chapter(), ...chosen(body), own: used ? "" : own, ownEnds: !used && ownEnds, turn: turn && !!body.turn, turnEnds, goal };
-  },
+  chapter: ({ own, ownEnds, turn, turnEnds, goal, opinion }, { body }, asked) => ({ ...BLANK.chapter(), ...chosen(body), own, ownEnds, turn: turn && !!body.turn, turnEnds, goal, opinion: opinion.trim() === asked?.text ? "" : opinion }),
   turn: ({ own, pick, ends, opinion }, _, asked) => ({ ...BLANK.turn(), own, ends, pick: pick === OWN ? OWN : 0, opinion: opinion.trim() === asked?.text ? "" : opinion }),
 };
 export const carryOver = (edits, { draft }) => ({ of: draft.id, asked: null, ...CARRY[draft.kind](edits, draft, edits.asked) });
 
 const changed = (now, was) => now != null && now.trim() !== (was || "");
-const LAST = ["last_after", "last_ending", "last_outcome"];
 
 // ---- 阶段卡 ----
 
@@ -59,8 +61,11 @@ function changedCells({ body }, { cells }) {
   return out;
 }
 export const stageAnswer = (draft, edits) => ({ key: "yes", body: changedCells(draft, edits) });
-// 结束这张故事卡：只带上一段的那几格
-export const finishAnswer = (draft, edits) => ({ key: "yes", body: { finish: true, ...Object.fromEntries(Object.entries(changedCells(draft, edits)).filter(([key]) => LAST.includes(key))) } });
+// 结束这张故事卡：只带上一段那一格。上一段怎么收的尾、目标怎么样了不给他看，不带就照草稿上原来的
+export function finishAnswer(draft, edits) {
+  const { last_after: after } = changedCells(draft, edits);
+  return { key: "yes", body: { finish: true, ...(after !== undefined && { last_after: after }) } };
+}
 // 重来、换一个转折点：他改过、还没交的也带上，AI 看得到，新的一份照他的
 export const stageAgain = (draft, edits, key) => ({ key, text: key === "redo" ? edits.opinion.trim() : "", body: changedCells(draft, edits) });
 
@@ -84,12 +89,12 @@ export function chapterAnswer(draft, edits) {
   if (changed(edits.goal, draft.stage.goal)) body.goal = edits.goal.trim();
   return { key: "yes", body };
 }
-// 换一批：勾着的留下；下面那格写了字就是意见，不再当成自己写的一条
+// 换一批：勾着的留下，自己写的也还在；写了意见就照意见提
 export const chapterRedo = (draft, edits) => ({
   key: "redo",
-  text: edits.own.trim(),
+  text: edits.opinion.trim(),
   keep: picked(draft, edits).map((n) => ({ n, ...textIfChanged(draft, edits, n) })),
-  body: chapterAnswer(draft, { ...edits, own: "" }).body,
+  body: chapterAnswer(draft, edits).body,
 });
 
 // ---- 转折点 ----

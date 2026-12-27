@@ -5,7 +5,7 @@ import { ALL, asideText, layoutLow, layoutStageRoute, segmentOf, segmentsOf } fr
 import { chaptersOnLine, legendOf, lineStory, storyOf } from "../../frontend/js/route/stageStory.js";
 
 const FRAME = { width: 1094, height: 365 };
-const stage = (n, over = {}) => ({ id: "s" + n, n, name: "阶段" + n, goal: "目标", situation: "", pace: "平稳", ending: "收尾", outcome: "", before: "", after: "", ended: false, refs: [], turns: [], ...over });
+const stage = (n, over = {}) => ({ id: "s" + n, n, name: "阶段" + n, goal: "目标", situation: "", pace: "平稳", ending: "收尾", before: "", after: "", ended: false, refs: [], turns: [], ...over });
 const step = (id, over = {}) => ({ id, event: "", event_short: "", choice: "", options: [], result: "", situation: "", line_id: null, kinds: [], viewpoint: "", aside: false, turning: false, advance: false, uses: [], new: [], plants: [], closes: [], recalls: [], ...over });
 
 // rows：[第几张阶段卡, 主要的点有什么不同, 插曲们, 状态]
@@ -45,7 +45,7 @@ test("转折点把一张阶段卡断成两截，点哪一章就找得到它在�
   assert.equal(segmentOf(segs, "没有"), null);
 });
 
-test("下一章：阶段没写完才有；正在写、整张卡写完都没有；后端已经占了位的空章不另画一个", () => {
+test("下一章：阶段没写完才有；前面还有没写完的、正在写、整张卡写完都没有；后端已经占了位的空章不另画一个", () => {
   const rows = [[1, {}]];
   assert.equal(storyOf(routeOf(rows, [stage(1)])).next.no, 2);
   assert.equal(storyOf(routeOf(rows, [stage(1, { ended: true })])).next, null);
@@ -54,15 +54,15 @@ test("下一章：阶段没写完才有；正在写、整张卡写完都没有�
   const spare = storyOf(routeOf([[1, {}], [1, null, [], "planned"]], [stage(1)]));
   assert.deepEqual([spare.chapters.length, spare.next.no, spare.next.chapterId], [1, 2, "c2"]);
   const settled = storyOf(routeOf([[1, {}], [1, {}, [], "planned"]], [stage(1)]));
-  assert.deepEqual([settled.chapters[1].state, settled.next.no], ["empty", 3]);
+  assert.deepEqual([settled.chapters[1].state, settled.next], ["empty", null]); // 接下来是写它，不是定第 3 章
+  assert.equal(storyOf(routeOf([[1, {}], [1, {}, [], "partial"]], [stage(1)])).next, null);
   assert.equal(storyOf(routeOf(rows, [stage(1)]), { draft: { kind: "turn", name: "" } }).next.turning, true);
 });
 
 test("阶段写完：终点是实的，后面出一个加号；整张卡写完就没有加号", () => {
-  const route = routeOf([[1, {}]], [stage(1, { ended: true, outcome: "办成了，但有代价" })]);
+  const route = routeOf([[1, {}]], [stage(1, { ended: true })]);
   const map = layoutStageRoute(storyOf(route), FRAME);
   assert.equal(map.ends[0].done, true);
-  assert.equal(map.ends[0].stage.outcome, "办成了，但有代价");
   assert.ok(map.plus.x > map.ends[0].x);
   assert.equal(layoutStageRoute(storyOf(route, { finished: true }), FRAME).plus, null);
 });
@@ -166,7 +166,7 @@ test("最后一章就是转折点的阶段：终点和菱形隔开，两边的�
 });
 
 test("几个终点挨得很近：结尾写窄一点，再近就只写「终点」；没到的终点挨着「还没定」就不写", () => {
-  const route = routeOf(Array.from({ length: 12 }, (_, i) => [i + 1, {}]), Array.from({ length: 13 }, (_, i) => stage(i + 1, { ended: i < 12, ending: "他撬开大门走了，手册烧掉一半", outcome: "办成了，但有代价" })));
+  const route = routeOf(Array.from({ length: 12 }, (_, i) => [i + 1, {}]), Array.from({ length: 13 }, (_, i) => stage(i + 1, { ended: i < 12, ending: "他撬开大门走了，手册烧掉一半" })));
   const { ends } = layoutStageRoute(storyOf(route), FRAME);
   ends.slice(0, -1).filter((e) => e.fade).forEach((e) => assert.ok(e.bare || e.most, "没收窄"));
   const near = layoutStageRoute(storyOf(routeOf(Array.from({ length: 7 }, () => [1, {}]), [stage(1, { ending: "" })])), FRAME);

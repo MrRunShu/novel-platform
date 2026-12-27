@@ -131,6 +131,26 @@ def test_outline_is_one_line_opens_over_the_map_and_edits(show):
     area.fill("一段新的卡纲。")
     button(full, "保存").click()
     assert did(g) == {"type": "edit-card", "field": "premise", "value": "一段新的卡纲。"}
+    # 没写过的场景能改、能删、能加；写过的只看
+    assert full.locator(".cp-kg__scene--used button").count() == 0
+    button(full, "藏着的本事当众露出来").click()
+    line = full.locator(".cp-kg__sceneedit input")
+    line.fill("藏着的本事被同伴撞见")
+    line.press("Enter")
+    texts = did(g)["value"]
+    assert texts[2:] == ["藏着的本事被同伴撞见"] and len(texts) == 3  # 写过的原样带着
+    button(full, "＋ 加一个").click()
+    line.fill("藏着的本事被同伴撞见")
+    assert button(full, "保存").is_disabled() and "已经有这个场景了" in full.inner_text()
+    line.fill("写错了")
+    line.press("Enter")
+    g.page.wait_for_timeout(WAIT)
+    assert full.locator("[role=alert]").inner_text() == FAILED and line.input_value() == "写错了"
+    line.fill("雨里收摊")
+    button(full, "保存").click()
+    assert did(g)["value"][-1] == "雨里收摊"
+    button(full, "去掉「雨里收摊」").click()
+    assert len(did(g)["value"]) == 3
     button(full, "收起").click()
     assert kg.locator(".cp-kg__text").inner_text() == "一段新的卡纲。"
     button(kg, "升级为卷").click()
@@ -169,8 +189,9 @@ def test_chapter_list_groups_by_stage_and_ends_with_the_next_thing(show):
     button(case.locator("[data-next=stage]"), "定下一张阶段卡").click()
     assert did(g) == {"type": "next"}
 
-    # 定好了还没写的一章：能写，能不要
+    # 定好了还没写的一章：能写，能不要；前面还有没写的，不出「定下一章」
     g, case = show("planned")
+    assert case.locator("[data-next]").count() == 0
     row = case.locator("[data-chapter=c27].cp-row")
     button(row, "删除").click()
     assert did(g) == {"type": "remove-chapter", "chapterId": "c27"}
@@ -227,6 +248,19 @@ def test_what_this_chapter_is_about_can_be_read_changed_and_rewritten(show):
     assert case.locator(".cp-process__sec b").all_inner_texts() == ["想", "写", "查", "改"]
 
 
+def test_the_little_edit_button_never_covers_the_words(show):
+    for name in ("read", "narrow"):
+        g, case = show(name)
+        if name == "narrow":
+            case.locator(".cp-row[data-chapter]").first.click()
+            continue
+        para = case.locator("p.cp-para").first
+        para.hover()
+        words, op = para.bounding_box(), para.locator(".cp-para__op").bounding_box()
+        assert op["x"] >= words["x"] + words["width"] - 1
+        assert ui_kit.inside(op, case.locator(".cp-read__body").bounding_box(), slack=1)
+
+
 def test_an_opinion_on_a_few_words_is_seen_before_and_after_then_decided(show):
     g, case = show("read")
     para = case.locator(".cp-para").nth(1)
@@ -271,6 +305,7 @@ def test_an_opinion_on_a_few_words_is_seen_before_and_after_then_decided(show):
 def test_editing_the_whole_text_only_sends_what_changed(show):
     g, case = show("read")
     top = case.locator(".cp-read__top")
+    assert button(top, "删除这一章").count() == 0
     button(top, "编辑正文").click()
     areas = case.locator(".cp-para--edit")
     assert areas.count() == 7
@@ -406,10 +441,10 @@ def test_a_stage_is_edited_beside_the_map(show):
     assert did(g)["cells"] == {"pace": "舒缓", "turns": []}
     assert button(panel, "这个阶段到这里结束").count() == 0  # 一章都没写，还不能结束
 
-    # 写完的：标着结果，能改
+    # 写完的：结尾能改；目标最后怎么样了不给他看
     case.locator(".sr-rule").nth(1).click()
-    panel.get_by_role("radio", name="没办成，却得了别的").click()
-    assert did(g)["cells"] == {"outcome": "没办成，却得了别的"}
+    assert panel.get_by_role("button", name="结尾").count() == 1
+    assert "办成" not in panel.inner_text()
     g.shot("故事卡页_阶段小块", case.locator(".g-frame"))
 
 

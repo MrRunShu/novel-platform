@@ -13,7 +13,7 @@ import ui_kit
 pytest.importorskip("playwright.sync_api")
 
 PAGE = "/tests/ui_gallery_stageroute/"
-CASES = 26  # 演示页上一共摆了几种情况
+CASES = 25  # 演示页上一共摆了几种情况
 MOVE = 600  # 撑开的动画走完
 TAP = 300  # 点一下以后要等一会儿，看是不是双击
 
@@ -69,7 +69,7 @@ def test_a_stretch_opens_in_place_and_closes_again(show):
     case.get_by_text("全部撑开").click()
     g.page.wait_for_timeout(MOVE)
     assert case.locator(".sr-dot--done").count() == 25  # 26 章，转折点是大菱形
-    case.get_by_text("收成大图").click()
+    case.get_by_text("全部合上").click()
     g.page.wait_for_timeout(MOVE)
     assert case.locator(".sr-dot--done").count() == 0
 
@@ -130,11 +130,6 @@ def test_the_turning_point_keeps_its_card_folded_until_pointed_at(show):
     case.locator(".sr-bar__title").hover()  # 挪开就收回去
     g.page.wait_for_timeout(250)
     assert not card.is_visible()
-
-
-def test_the_end_of_a_stage_says_how_it_came_out(show):
-    _, case = show("outcome")
-    assert case.locator(".sr-end small").all_inner_texts() == ["没办成，却得了别的", "办成了，还多得了别的"]
 
 
 def test_writing_a_chapter_from_start_to_finish(show):
