@@ -39,6 +39,7 @@ _TITLES = {
     "title": "章名",
     "story": "这一章要写的",
     "end_state": "停在",
+    "turning": "转折点怎么写",
     "thought": "你的打算",
     "asked": "作者对整本书的要求（和这一章有关的照着写）",
     "wishes": "作者对这张故事卡的要求（和这一章有关的照着写，后面才会发生的先不写）",
@@ -67,6 +68,8 @@ class Material:
             self._route = route.look(s, card_id)
             self._withheld = self._route.withheld(chapter_id)
             self._needs = self._route.needs(chapter_id)
+            mine = next(x["step_ids"] for x in self._route.chapters if x["id"] == chapter_id)
+            self._turning = any(self._route.step(x)["turning"] for x in mine)
             self._style = book_style.text(s, novel_id)
             told = author_notes.told(s, author_notes.WANT, author_notes.NO)
             self._asked = "\n".join(f"- {label}：{x}" for label, x in told)
@@ -127,6 +130,7 @@ class Material:
             "title": lambda: chapter["title"],
             "story": lambda: chapter["story"].strip(),
             "end_state": lambda: self.end_state,
+            "turning": lambda: load_prompt("turning_write").strip() if self._turning else "",
             "thought": lambda: self.thought,
             "asked": lambda: self._asked,
             "wishes": lambda: self._wishes,

@@ -34,7 +34,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage import jobs as store
-from novel_platform.storage.models import SettingChange
+from novel_platform.storage.models import Card, Chapter, SettingChange
 from novel_platform.writing import polish, write_chapter
 from novel_platform.writing.check import HARD_LIMIT, _hushed, counted, han_count
 
@@ -91,6 +91,14 @@ class Book:
         return [
             x["author"] for x in authors.paragraph_authors(self.root, self.nid, refs.chapter_ref(self.ids[n]), text)
         ]
+
+    def ends(self, *chapters, card=False):
+        """作者定的：写完这几章（下标），它们的阶段就完了；card 是整张卡写到这里结束。"""
+        with novels.session(self.root, self.nid) as s:
+            for n in chapters:
+                s.get(Chapter, self.ids[n]).ends_stage = True
+            s.get(Card, self.card).finished = card
+        return self
 
     def client(self):
         return TestClient(create_app(self.svc))
@@ -431,17 +439,17 @@ def test_a_model_that_keeps_looking_things_up_is_stopped(tmp_path):
 
 
 def _staged(tmp_path, **sides):
-    """三章两个阶段：前两章一个，第三章一个。"""
+    """三章两个阶段：前两章一个，第三章一个。写完最后一章，那个阶段就完了。"""
     b = Book(tmp_path, planned=3, **sides)
     made = b.steps("一", "二", "三", chapters=[[0], [1], [2]])
     with novels.session(tmp_path, b.nid) as s:
         route.split(s, made[2])
-    return b
+    return b.ends(1, 2)
 
 
 def test_a_finished_stage_and_a_finished_card_are_each_read_once_in_full(tmp_path):
     """B26"""
-    b = _staged(tmp_path)
+    b = _staged(tmp_path).ends(card=True)
     texts = [f"# x\n\n第{n}章的正文。" for n in "一二三"]
     done = b.write(texts[0], UPDATE, texts[1], UPDATE, texts[2], UPDATE, rest=True)
     assert done.state == "done" and done.detail["wrote"] == 3
@@ -452,9 +460,9 @@ def test_a_finished_stage_and_a_finished_card_are_each_read_once_in_full(tmp_pat
     assert order == ["chapter_check", "chapter_check", "stage_check", "chapter_check", "card_check"]
 
 
-def test_a_card_with_steps_still_without_a_chapter_is_not_finished(tmp_path):
+def test_a_card_is_not_finished_until_he_says_so(tmp_path):
     b = Book(tmp_path)
-    b.steps("一", "二", chapters=[[0], []])
+    b.steps("一", chapters=[[0]])
     b.write()
     assert b.model.asked("card_check") == []
 
@@ -526,7 +534,7 @@ def test_a_long_card_is_read_by_summaries_and_chapters_can_be_opened(tmp_path, m
     from novel_platform.writing import review
 
     monkeypatch.setattr(review, "_WHOLE_MAX", 10)
-    b = Book(tmp_path)
+    b = Book(tmp_path).ends(card=True)
     b.write()
     [asked] = b.model.asked("card_check")
     assert "（概述）\n概述" in asked and "左手接住了刀" not in asked
@@ -538,7 +546,7 @@ def test_the_wrap_up_of_a_card_reports_open_seeds_and_people_worth_more(tmp_path
         {"谁": "路人", "升到": "工具人", "为什么": "没往上升的不要"},
         {"谁": "没这个人", "升到": "主角", "为什么": "x"},
     ]
-    b = Book(tmp_path, card_check=found(该升档=rise))
+    b = Book(tmp_path, card_check=found(该升档=rise)).ends(card=True)
     boatman = builders.character(tmp_path, b.nid, "船家", tier="工具人")
     builders.character(tmp_path, b.nid, "路人", tier="次要人物")
     [step] = b.steps("过河", chapters=[[0]])
@@ -558,7 +566,7 @@ def test_the_wrap_up_of_a_card_reports_open_seeds_and_people_worth_more(tmp_path
 
 def test_without_asking_people_move_up_at_once(tmp_path):
     rise = [{"谁": "船家", "升到": "次要人物", "为什么": "替他引开了追兵"}]
-    b = Book(tmp_path, card_check=found(该升档=rise))
+    b = Book(tmp_path, card_check=found(该升档=rise)).ends(card=True)
     builders.character(tmp_path, b.nid, "船家", tier="工具人")
     done = b.write("# x\n\n船家看着他。", UPDATE, auto=True)
     assert done.detail["notes"] == ["船家升为次要人物：替他引开了追兵。"]
@@ -610,7 +618,7 @@ def test_cut_at_any_step_it_goes_on_from_there_and_undoes_completely(tmp_path, r
     fixes = [fixed((2, "他用右手接住了刀。")), fixed((2, "刀到了他右手里。"))]
     if role == "chapter_revise":  # 改到一半断了，接着来先重新查一遍
         checks.insert(nth - 1, checks[nth - 1])
-    b = Book(tmp_path, model=model, chapter_check=checks, chapter_revise=fixes)
+    b = Book(tmp_path, model=model, chapter_check=checks, chapter_revise=fixes).ends(card=True)
     model.stop = (lambda: builders.stop_card(b.svc, b.nid, b.card)) if stopped else None
     cut = b.write(CHAPTER, UPDATE)
     b.svc = Service(tmp_path, FakeModels(lambda: model))  # 软件重开
@@ -640,6 +648,7 @@ def test_a_stage_read_cut_halfway_goes_on_with_the_remaining_round(tmp_path):
     model = Cut(responses=[], role="stage_check", nth=2)
     b = Book(tmp_path, planned=2, model=model, stage_check=found(repeat), chapter_revise=fixed((1, "他又愣了一下下。")))
     b.steps("一", "二", chapters=[[0], [1]])
+    b.ends(1, card=True)
     b.write("# x\n\n甲。", UPDATE)
     failed = b.write("# x\n\n他又愣了一下。", UPDATE)
     assert (failed.state, failed.detail["round"]) == ("failed", 1)
@@ -651,7 +660,7 @@ def test_a_stage_read_cut_halfway_goes_on_with_the_remaining_round(tmp_path):
 
 
 def test_a_card_read_that_never_began_still_has_both_rounds_after_a_stop(tmp_path, monkeypatch):
-    b = Book(tmp_path, chapter_check=[found(flaw()), NO_PROBLEMS])
+    b = Book(tmp_path, chapter_check=[found(flaw()), NO_PROBLEMS]).ends(card=True)
     real = write_chapter.review.due
 
     def stop_now(*args):

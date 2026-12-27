@@ -6,8 +6,10 @@ AI 展开梗概得来的草稿不在这两个里，另用 read_drafts。
 
 受影响不存成标记。一步写下的时候记住它靠着的东西当时是什么样，以后和现在的比，对不上就是受影响。标记只有三种方式消失：
 真的恢复了（改回去、撤销、接回来又有了）；这一步真的重推了（choose，或 cut 以后 add_step）；作者或审核说没关系（settle）。
+前一步不算插曲：插曲只是挂在章上，后面的步不接着它。
 """
 
+from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from itertools import pairwise
@@ -48,7 +50,7 @@ from novel_platform.storage.route_order import column_of, columns, keep_stage_or
 
 __all__ = [
     "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "assign_line", "choose", "confirm_stage", "cut", "delete_stage",
-    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "link_lead_in", "look", "merge", "numbered", "outcome_of", "read",
+    "drop_noted", "edit_stage", "edit_step", "end_stage", "group", "hold_ref", "let_go", "link_lead_in", "look", "merge", "note_aside", "noted_quotes", "numbered", "outcome_of", "read",
     "read_drafts",
     "register", "rename_hold", "set_chapters", "set_range", "settle", "split", "stage_card", "steady", "step_card",
     "step_numbers",
@@ -130,7 +132,7 @@ def add_step(
     column.put(step, before)
     steps, at = column.steps, column.steps.index(step)
     previous = steps[at - 1] if at else None
-    step.follows = [outcome_of(previous)]
+    step.follows = [outcome_of(_leading(steps, step))]
     s.add(step)
     stage.describe_dirty = True
     s.flush()
@@ -143,6 +145,11 @@ def add_step(
 
 def outcome_of(step: Step | None) -> str:
     return route_graph.outcome(step and {c.key: getattr(step, c.key) for c in Step.__table__.columns})
+
+
+def _leading(steps: list[Step], step: Step) -> Step | None:
+    """这一步接着的那一步，插曲不算（同 Route._leading）。"""
+    return next((x for x in reversed(steps[: steps.index(step)]) if not x.aside), None)
 
 
 def _join_chapter(s: Session, step: Step, previous: Step, following: Step) -> None:
@@ -173,9 +180,9 @@ def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: b
         step.choice_by = by if step.choice else ""
     if wording_only:
         steps = column_of(s, step).steps
-        following = steps[steps.index(step) + 1 :][:1]
-        if following and before in following[0].follows:
-            following[0].follows = [*following[0].follows, outcome_of(step)]
+        for following in steps[steps.index(step) + 1 :]:
+            if _leading(steps, following) is step and before in following.follows:
+                following.follows = [*following.follows, outcome_of(step)]
     elif any(
         mdsections.bare(old) != mdsections.bare(getattr(step, cell)) for cell, old in changed.items() if cell in STORY
     ):
@@ -232,9 +239,7 @@ def choose(s: Session, step_id: str, text: str, by: str, *, why: str = "") -> No
     seeds.let_go_steps(s, [step_id])
     _outdate(s, [step_id])
     _describe_again(s, step)
-    steps = column_of(s, step).steps
-    at = steps.index(step)
-    step.follows = _with(step.follows, outcome_of(steps[at - 1] if at else None))
+    step.follows = _with(step.follows, outcome_of(_leading(column_of(s, step).steps, step)))
     setting_edit.drop_unused(s, [step_id])
     s.flush()
 
@@ -436,6 +441,70 @@ def cut(s: Session, first_id: str, last_id: str) -> dict:
     return {"stage_id": home.id, "before_id": before_id, "dropped": dropped}
 
 
+# ---- 写：写完一章，程序记下的插曲 ----
+
+
+def note_aside(s: Session, chapter_id: str, cells: dict, quote: str) -> None:
+    """正文里自己冒出来的一件小事，排在这一章最后；quote 是正文原句。这一章已经有一样的就不重复记。
+    故事没有因此改，所以章不标跟不上，阶段的介绍也不用重写。
+    没有点的章说不出该排在哪，不记；旧书里一步跨几章、排在哪都会让章和步的先后倒过来的，也不记。"""
+    mine = _steps_of(s, chapter_id)
+    cells = check(StepCells, {**cells, "aside": True, "noted": True})
+    if not mine or any(x.quote == quote or mdsections.bare(x.event) == mdsections.bare(cells["event"]) for x in mine):
+        return
+    column = column_of(s, mine[0])
+    order = {x["id"]: n for n, x in enumerate(look(s, mine[0].card_id).chapters)}
+    told = defaultdict(set)
+    for step_id, told_in in s.execute(select(StepChapter.step_id, StepChapter.chapter_id)):
+        if told_in in order:
+            told[step_id].add(order[told_in])
+    here = order[chapter_id]
+    # 排在它前面的步都不能写到后面的章，排在它后面的都不能写在前面的章
+    until = next((n for n, x in enumerate(column.steps) if any(c > here for c in told[x.id])), len(column.steps))
+    if any(c < here for x in column.steps[until:] for c in told[x.id]):
+        return
+    last = max((x for x in column.steps[:until] if x in mine), key=column.steps.index, default=None)
+    if last is not None:
+        rows = column.rows[column.rows.index(last) + 1 :]
+    else:
+        rows = column.rows[column.rows.index(column.steps[until]) :]
+    step = Step(id=ids.new_id(s), card_id=mine[0].card_id, created=stamp(), registered=True, quote=quote)
+    step.touched, step.options = [], []
+    _put(step, cells, AI)
+    column.put(step, rows[0] if rows else None)
+    step.follows = [outcome_of(_leading(column.steps, step))]
+    s.add(step)
+    s.flush()
+    s.add(StepChapter(step_id=step.id, chapter_id=chapter_id))
+    s.flush()
+
+
+def drop_noted(s: Session, chapter_id: str) -> None:
+    """这一章要重写、重新记：上一次从正文里记下的插曲、伏笔拿掉，作者动过的、归了线的留着。
+    不走 cut：剧情没有改，章不能因此标成跟不上。"""
+    gone = _untouched(s, chapter_id)
+    seeds.let_go_steps(s, [x.id for x in gone])
+    for step in gone:
+        s.delete(step)
+    seeds.drop_noted(s, chapter_id)
+    s.flush()
+
+
+def noted_quotes(s: Session, chapter_id: str) -> list[str]:
+    """drop_noted 会拿掉的那些，引的是正文哪几句。"""
+    return [x.quote for x in [*_untouched(s, chapter_id), *seeds.untouched(s, chapter_id)]]
+
+
+def _untouched(s: Session, chapter_id: str) -> list[Step]:
+    lined = set(s.scalars(select(StepLine.step_id)))
+    return [x for x in _steps_of(s, chapter_id) if x.noted and x.line_id is None and x.id not in lined]
+
+
+def _steps_of(s: Session, chapter_id: str) -> list[Step]:
+    s.flush()
+    return list(s.scalars(select(Step).join(StepChapter).where(StepChapter.chapter_id == chapter_id)))
+
+
 # ---- 写：阶段 ----
 
 
@@ -466,6 +535,12 @@ def edit_stage(s: Session, stage_id: str, cells: dict, by: str, *, confirmed: bo
             stage.unconfirmed = list(dict.fromkeys([*stage.unconfirmed, *changed]))
     s.flush()
     return list(changed)
+
+
+def end_stage(s: Session, stage_id: str, by: str) -> None:
+    """这个阶段写完了。"""
+    _put(_stage_row(s, stage_id), {"ended": True}, by)
+    s.flush()
 
 
 def link_lead_in(s: Session, stage_id: str, step_id: str, *, ask: str = "") -> None:

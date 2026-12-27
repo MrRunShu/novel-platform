@@ -15,6 +15,7 @@ from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.planning.step_text import change_text, step_text
 from novel_platform.storage import chapter_plans, chapterstore, checks, kinds, setting_text, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Chapter, Seed
 from novel_platform.storage.route import Route
 
 _BLOCK = "分章"
@@ -191,10 +192,9 @@ def outline_material(
     return joined(
         section("这几章各写什么", "\n".join(asked)),
         section("这几步里发生的事", "\n".join(_step_whole(found, x, after) for x in step_ids)),
-        section(
-            "这几步在讲",
-            "\n".join(filter(None, [stage["intro"], stage["lead_in"] and f"起头的事：{stage['lead_in']}"])),
-        ),
+        section("这几步在讲", _stage_text(stage)),
+        section("这个阶段一定用得上的", _refs_text(s, settings, [x for x in stage["refs"] if x not in used])),
+        section("这几步里的伏笔", _seeds_text(found, step_ids)),
         section("前一章", before_text),
         section("后面接着的事", step_text(found.steps[last]) if last < len(found.steps) else ""),
         section("后面的步要靠着的东西", "\n".join(_later_line(*x) for x in found.needed_later(step_ids))),
@@ -202,6 +202,27 @@ def outline_material(
         section("这个世界", "\n".join(f"- {x['name']}：{setting_text.brief(x)}" for x in world)),
         section("作者的意见", opinion),
     )
+
+
+def _stage_text(stage: dict) -> str:
+    cells = (("lead_in", "起头的事"), ("situation", "处境"), ("goal", "阶段目标"), ("pace", "节奏"))
+    return "\n".join(filter(None, [stage["intro"], *(f"{label}：{stage[k]}" for k, label in cells if stage[k])]))
+
+
+def _refs_text(s: Session, settings: setting_view.Settings, refs: list[str]) -> str:
+    """作者在阶段卡上点了名的：设定和人物给全文，伏笔给一句话，写过的章给摘要。已经删掉的不出现。"""
+    out = [settings.text(refs)]
+    for kind, _, obj_id in (x.partition(":") for x in refs):
+        if kind == "seed" and (seed := s.get(Seed, obj_id)):
+            out.append(f"伏笔：{seed.what}")
+        elif kind == "chapter" and (chapter := s.get(Chapter, obj_id)):
+            out.append(f"写过的「{chapter.title}」：{chapter.summary or chapter.story}")
+    return joined(*out)
+
+
+def _seeds_text(found: Route, step_ids: list[str]) -> str:
+    kinds_of = (("plants", "埋下"), ("closes", "收掉"))
+    return "\n".join(f"- {verb}：{x['what']}" for i in step_ids for key, verb in kinds_of for x in found.step(i)[key])
 
 
 def _range(found: Route, chapter: dict) -> str:

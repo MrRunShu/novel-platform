@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import lines, novels, proposals, route
+from novel_platform.storage import lines, novels, proposals, route, stage_end
 from novel_platform.storage import setting_fields as fields
 
 
@@ -62,6 +62,7 @@ def test_a_pending_line_can_be_edited_before_it_is_taken(tmp_path, svc, book):
     client, base = TestClient(create_app(svc)), f"/api/novels/{nid}"
     [line] = builders.waiting_in(tmp_path, nid, second)
     assert client.put(f"{base}/lines/{line['id']}", json={"intro": "改后的作用"}).json()["change_id"]
+    builders.do(tmp_path, nid, stage_end.end_card, card)  # 写完了才问他正文里的变化
     [waiting] = client.get(f"{base}/inbox", params={"card": card}).json()
     assert [(x["name"], x["text"]) for g in waiting["groups"] for x in g["items"]] == [
         ("罗兰 · 怀表", "资源：持有"),

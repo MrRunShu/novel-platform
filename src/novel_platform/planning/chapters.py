@@ -1,7 +1,7 @@
 """分章：把剧情路线图上的步分到各章，给每一章写一段话。在后台一件活里做，做一点存一点（storage/chapter_plans），断了能接着。
 
 没有旧章要换，或作者说了完全不问，做完就生效；不然先等作者采纳，采纳以前章表不动。生效算一次改动，能整次撤。
-开写前 sync_outline 把那段话和停在哪对好：作者改过那段话的重对停在哪；写过正文、步又改了的，重写前先照新的步重写那段话。
+开写前 sync_outline 把那段话和停在哪对好：还没有那段话的照章上的步写出来，步后来改过的照新的步重写，作者改过那段话的重对停在哪。
 """
 
 import logging
@@ -115,27 +115,43 @@ def adopt(service: "Service", novel_id: str, card_id: str, job: Job | None = Non
     return change.id
 
 
-# ---- 写过正文的章，步又改了，作者要重写 ----
+# ---- 照章上的步写那段话：还没有的，和步后来改过的 ----
 
-_HIS_WORDS = "第 {} 章的章纲是你改过的，讲的还是改动以前的剧情。请先改章纲，或选「照现在的章纲重写」"
-
-
-def _rewriting(job: Job, service: "Service") -> bool:
-    return service.jobs.read(job.novel_id, job.id)["detail"].get("mode") == "rewrite"
+_NOT_DECIDED = "请先定这一章写什么"
+_HIS_WORDS = "第 {} 章的章纲是你改过的，讲的还是改动以前的剧情。请先改章纲"
+_OR_KEEP = "，或选「照现在的章纲重写」"
 
 
-def _outdated(service: "Service", novel_id: str, card_id: str, chapter_id: str) -> bool:
-    """写过正文、步又改过，那段话还是旧剧情，要先重写。是作者以前改的就不替他改，报错让他定；步改了以后他又改过，就照他的。"""
+def needs_story(service: "Service", novel_id: str, card_id: str, chapter_id: str, *, going_on: bool = False) -> bool:
+    """动笔前要不要先照章上的步写那段话。还没写的章，既没有那段话又没有步可照的，报错让作者先定。
+    步改过、那段话是作者以前改的，不替他改，报错让他定；写过正文的，步改了以后他又改过那段话，就照他的。
+    going_on 是接着写到一半的：已经照那段话写了一半，步改了也不换。"""
     with novels.session(service.root, novel_id) as s:
-        chapter = next((x for x in route.look(s, card_id).chapters if x["id"] == chapter_id), None)
+        found = route.look(s, card_id)
+        chapter = next((x for x in found.chapters if x["id"] == chapter_id), None)
         if chapter is None:
             raise NotFound("找不到这一章")
         just_edited = not chapterstore.outline_of(s, chapter_id)["synced"]
-    if not chapter["out_of_date"] or not chapter["step_ids"] or just_edited:
+    unwritten = chapter["status"] == chapterstore.PLANNED
+    if chapter["story"] and (going_on or not chapter["out_of_date"]):
+        return False
+    if not _decided(found, chapter):
+        if unwritten:
+            raise InvalidInput(_NOT_DECIDED)
+        return False
+    if not chapter["story"]:
+        return True
+    if just_edited and not unwritten:  # 没写过的章，他一改那段话就不算跟不上了；现在又跟不上，是步后来改的
         return False
     if "story" in chapter["touched"]:
-        raise InvalidInput(_HIS_WORDS.format(chapter["no"]))
+        no = chapter["no"] or found.chapters.index(chapter) + 1
+        raise InvalidInput(_HIS_WORDS.format(no) + ("" if unwritten else _OR_KEEP))
     return True
+
+
+def _decided(found: route.Route, chapter: dict) -> list[str]:
+    """这一章定好要写的步。上一稿里自己冒出来、写完才记下的不算：再写一遍时不必又写到。"""
+    return [x for x in chapter["step_ids"] if not found.step(x)["noted"]]
 
 
 def check_rewrites(service: "Service", novel_id: str, card_id: str, items: list[dict]) -> None:
@@ -147,7 +163,7 @@ def check_rewrites(service: "Service", novel_id: str, card_id: str, items: list[
         if item["keep_outline"]:
             fields = {"out_of_date": False}
             chapterstore.update_chapter(service.root, novel_id, card_id, item["chapter_id"], fields)
-        _outdated(service, novel_id, card_id, item["chapter_id"])
+        needs_story(service, novel_id, card_id, item["chapter_id"])
 
 
 def _rewrite_story(job: Job, service: "Service", card_id: str, chapter_id: str, call: trace.Job) -> None:
@@ -155,10 +171,12 @@ def _rewrite_story(job: Job, service: "Service", card_id: str, chapter_id: str, 
     with novels.session(service.root, novel_id) as s:
         found = route.look(s, card_id)
         at = next(n for n, x in enumerate(found.chapters) if x["id"] == chapter_id)
-        mine = {"step_ids": found.chapters[at]["step_ids"], "about": "照现在的剧情写这一章"}
+        mine = {"step_ids": _decided(found, found.chapters[at]), "about": "照现在的剧情写这一章"}
+        extra = {*found.chapters[at]["step_ids"]} - {*mine["step_ids"]}
+        kept = [x for x in found.steps if x["id"] not in extra]
         after = found.chapters[at - 1]["id"] if at else None
         others = [x for x in found.chapters if x["id"] != chapter_id]  # 它自己不算「别的章已经讲过」
-        found = replace(found, chapters=others)
+        found = replace(found, chapters=others, steps=[{**x, "n": n} for n, x in enumerate(kept, 1)])
         before = chapterstore.outline_of(s, after) if after else None
         text = chapter_ai.outline_material(s, found, after, [mine], before, "")
     shared = {step_id for x in others for step_id in x["step_ids"]}
@@ -171,18 +189,21 @@ def _rewrite_story(job: Job, service: "Service", card_id: str, chapter_id: str, 
 # ---- 作者改过以后 ----
 
 
-def sync_outline(job: Job, service: "Service", card_id: str, chapter_id: str, call: trace.Job) -> None:
-    """作者改过那段话的章，开写前重对停在哪。原来安排在这一章、现在不讲了的事记成一个问题，写章不等它。
+def sync_outline(
+    job: Job, service: "Service", card_id: str, chapter_id: str, call: trace.Job, *, going_on: bool = False
+) -> None:
+    """开写前把那段话准备好（什么时候要写、要重写见 needs_story）。作者改过那段话的，重对停在哪：
+    原来安排在这一章、现在不讲了的事记成一个问题，写章不等它。
     没对成不挡写章：这一章就不带「停在」，写完也不拿旧的判错。"""
     novel_id = job.novel_id
-    if _rewriting(job, service) and _outdated(service, novel_id, card_id, chapter_id):
+    if needs_story(service, novel_id, card_id, chapter_id, going_on=going_on):
         _rewrite_story(job, service, card_id, chapter_id, call)
     old = chapterstore.read_card_chapter(service.root, novel_id, card_id, chapter_id)
     if old["story_synced"] or not old["story"]:
         return
     with novels.session(service.root, novel_id) as s:
         found = route.look(s, card_id)
-    chapter = {**old, "step_ids": next(x["step_ids"] for x in found.chapters if x["id"] == chapter_id)}
+    chapter = {**old, "step_ids": _decided(found, next(x for x in found.chapters if x["id"] == chapter_id))}
     try:
         end_state, dropped = chapter_ai.sync(service.model_for(novel_id, Task.PLOT, call), found, chapter)
     except Stopped:

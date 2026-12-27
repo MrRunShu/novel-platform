@@ -27,7 +27,7 @@ from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, call_failed, load_prompt
 from novel_platform.llm.models import Task
 from novel_platform.service import Service
-from novel_platform.storage import chapterstore, novels, requests, state, transcript
+from novel_platform.storage import chapterstore, novels, requests, stage_end, state, transcript
 
 
 def folder(root, nid):
@@ -112,6 +112,7 @@ def test_work_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
 
 def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, CHAPTER, UPDATE, planned=1)
+    builders.do(tmp_path, nid, stage_end.end_card, fake_id("abc"))  # 他说这张卡写到这里结束
     _run(svc, nid)
     [file, whole] = sorted(files(tmp_path, nid), key=what_of)
     assert file.startswith("页面任务/") and (what_of(file), what_of(whole)) == ("写_第1章", "连读整张卡")

@@ -196,6 +196,7 @@ class Seed(_OnChapter, Base):
     closed_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     closed_text: Mapped[str] = mapped_column(Text, default="", server_default="")  # 怎么收的，一句话
     noted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 同 Step.noted
+    quote: Mapped[str] = mapped_column(Text, default="", server_default="")  # 同 Step.quote
     created: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -276,6 +277,8 @@ class Step(Base):
     advance: Mapped[bool] = mapped_column(Boolean, default=False)  # 往阶段目标走了一步
     # 写完以后程序从正文里记下的，重写那一章时清掉重记；作者改过就变假，算他定的
     noted: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 程序记它时抄下的正文原句：重写那一章时留下来的，再记到同一句就不重复
+    quote: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[str] = mapped_column(Text, default="")
 
 

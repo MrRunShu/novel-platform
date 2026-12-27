@@ -548,19 +548,14 @@ def test_an_old_outline_of_the_authors_is_not_touched_and_he_decides(tmp_path):
     assert (b.rows()[0]["story"], b.rows()[0]["out_of_date"]) == ("作者自己写的一段。", False)
 
 
-def test_an_unwritten_chapter_that_fell_behind_is_not_written_until_its_outline_is_fixed(tmp_path):
+def test_an_unwritten_chapter_that_fell_behind_gets_a_new_outline_before_it_is_written(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
     b.do(route.edit_step, b.steps[1], {"result": "他被抓住了"}, route.USER)
-    first, second = (x["id"] for x in b.rows())
-    b.refill(CHAPTER, UPDATE)
-    done = builders.write(b.svc, b.nid, b.card, items=[], rest=True)  # 全写完：写到跟不上的那一章停下
-    assert done.state == "failed" and [x["status"] for x in b.rows()] == ["done", "planned"]
-    assert "剧情改过，第 2 章的章纲跟不上了" in done.error and "重新分章" in done.error
-    with pytest.raises(InvalidInput, match="跟不上了"):
-        builders.start_write(b.svc, b.nid, b.card)
-    chapterstore.edit_outline(b.root, b.nid, b.card, second, story="这一章他被抓住了。")
-    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, UPDATE)
-    assert builders.write(b.svc, b.nid, b.card).state == "done"
+    b.refill(CHAPTER, UPDATE, outline_reply("这一章他被抓住了。"), CHAPTER, UPDATE)
+    done = builders.write(b.svc, b.nid, b.card, items=[], rest=True)
+    assert (done.state, done.error) == ("done", "")
+    assert "他被抓住了" in b.model.calls[2][1] and "这一章他被抓住了。" in b.model.calls[3][1]
+    assert [(x["status"], x["out_of_date"]) for x in b.rows()] == [("done", False)] * 2
 
 
 def test_a_renamed_chapter_that_fell_behind_is_pointed_out_when_splitting_again(tmp_path):

@@ -128,16 +128,21 @@ def finish_card(s: Session, card_id: str) -> None:
     card_row(s, card_id).finished = True
 
 
+def people_named_in(s: Session, text: str) -> list[tuple[str, str]]:
+    """名字在 text 里出现过的人物 [(id, 名字)]。"""
+    rows = s.execute(
+        select(Character.id, Character.name).where(Character.state != REJECTED).order_by(Character.created)
+    )
+    return [(pid, name) for pid, name in rows if len(name) >= _MIN_NAME_CHARS and name in text]
+
+
 def add_people_named_in(root: Path, novel_id: str, card_id: str, text: str) -> list[str]:
     """把名字在 text 里出现过的人物并进这张卡的 people，返回这次新加的人物名字。只加不减；
     不碰"作者改过"的标记，因为这是写章后的自动更新，不是作者亲手填的。同名的两个人物都算出场。"""
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
         have = set(card.people)
-        rows = s.execute(
-            select(Character.id, Character.name).where(Character.state != REJECTED).order_by(Character.created)
-        ).all()
-        found = [(pid, name) for pid, name in rows if len(name) >= _MIN_NAME_CHARS and name in text and pid not in have]
+        found = [(pid, name) for pid, name in people_named_in(s, text) if pid not in have]
         if found:
             card.people = [*card.people, *(pid for pid, _ in found)]  # 重新赋值，JSON 列才会写回
         return [name for _, name in found]

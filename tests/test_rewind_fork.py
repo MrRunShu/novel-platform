@@ -196,7 +196,7 @@ def _rework(b):
 
 def _write_chapter(b):
     cid = b.card(planned=1)
-    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE)
     return f"/cards/{cid}/chapters/write", {"items": [{"mode": "new"}]}
 
 
@@ -256,7 +256,7 @@ def _failed_writing(b):
     detail = {"todo": todo, "rest": False, "auto": False, "done": [], "notes": []}
     b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", fail, detail)
     builders.finish_jobs(b.svc, b.nid)
-    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE)
 
 
 _CARD = "/api/novels/{novel_id}/cards/{card_id}"
@@ -468,7 +468,7 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     )
     b.post(b.url(f"/inbox/card:{accepted}/act"), {"key": "yes"})
     b.post(b.url(f"/inbox/card:{rejected}/act"), {"key": "no"})
-    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE)
     b.post(b.card_url(written, "/chapters/write"), {"items": [{"mode": "new"}]})
 
     results = [m.text for m in stored_memory(b.svc, b.nid, b.sid) if m.type == "tool"]
@@ -618,7 +618,7 @@ def test_rewind_is_refused_while_a_chapter_is_being_written(tmp_path):
     cid = b.card(planned=1)
     b.say("开始", "好")
     turn = b.turns()[0]
-    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE)
     model.armed = True
     b.call("POST", b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})  # 马上返回，章在后台写
     try:
@@ -667,7 +667,7 @@ def test_what_the_view_shows_is_what_was_sent(tmp_path):
     cid = b.card(planned=1)
     chapter = b.chapters(cid)[0]["id"]
     at = len(b.model.seen)
-    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE)
     b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     wrote = b.call("GET", b.url(f"/requests?chapter={chapter}")).json()
     assert [x["role"] for x in wrote] == ["chapter_think", "chapter_write", "chapter_check", "chapter_update"]
@@ -682,7 +682,7 @@ def test_the_test_supplement_is_shown_only_as_its_mark(tmp_path, monkeypatch):
     test_input.put("chapter_write", "只给开发看的补充")
     try:
         cid = b.card(planned=1)
-        b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
+        b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE)
         b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     finally:
         test_input.remove("chapter_write")

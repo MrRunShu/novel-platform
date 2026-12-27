@@ -20,7 +20,7 @@ from novel_platform.outline.drafting import Answer, opinions, read_answer
 from novel_platform.storage import changes, drafts, novels, refs, route
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.mdsections import bare
-from novel_platform.storage.route_cells import OTHERS_VIEW, POINT_KINDS
+from novel_platform.storage.route_cells import OTHERS_VIEW, POINT_KINDS, PointKind
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -31,7 +31,7 @@ _ONLY = re.compile(r"只(?:要|想要|想看|写|提|来)[^，。；！？,;!?\n
 
 class _Idea(Reply):
     text: NonEmptyStr = Field(alias="写什么")
-    kinds: list[Literal[POINT_KINDS]] = Field(alias="类型", min_length=1)
+    kinds: list[PointKind] = Field(alias="类型", min_length=1)
     viewpoint: str = Field("", alias="谁的视角")
     why: str = Field("", alias="理由")
     uses: list[str] = Field([], alias="用上")

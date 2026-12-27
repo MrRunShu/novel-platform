@@ -33,10 +33,11 @@ from novel_platform.storage import (
     setting_changes,
     setting_view,
     shelf,
+    stage_end,
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Character, Line, PersonItem, Seed, SettingChange
+from novel_platform.storage.models import Chapter, Character, Line, PersonItem, Seed, SettingChange
 from novel_platform.writing import write_chapter
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
@@ -218,6 +219,11 @@ def test_valid_update_parses_into_names_and_empty_is_fine():
         "arrived": [],
         "on_lines": [],
         "new_lines": [],
+        "asides": [],
+        "planted": [],
+        "closed": [],
+        "wants": [],
+        "scenes": [],
     }
 
 
@@ -387,6 +393,9 @@ def test_he_is_asked_once_when_the_stage_ends_and_not_about_what_went_back(svc, 
     assert "左臂：断了" in _sections(svc, nid, second)["settings"]
     _write(svc, nid, second, _change(什么="油", 增减=-2))
     assert _asked(svc, nid) == []
+    with novels.session(svc.root, nid) as s:
+        s.get(Chapter, third).ends_stage = True
+        stage_end.end_with(s, third)
     _write(svc, nid, third, _change(栏="状态", 什么="左臂", 变成="长回来了", 没了=True))
     [item] = _asked(svc, nid)
     [oil] = [x for g in item["groups"] for x in g["items"]]
@@ -893,8 +902,8 @@ def test_seeds_registered_on_the_steps_are_checked_against_the_chapter(svc, nid,
     assert "埋下伏笔：墙上的猎枪" in model.calls[0][1]
     row = _seed_rows(svc, nid)["墙上的猎枪"]
     assert (row.planted, row.chapter_id) == (True, chapter)
-    _, model = _propose(svc, nid, later, UPDATE)  # 前一章已经埋下，后一章不再问
-    assert "猎枪" not in model.calls[0][1]
+    _, model = _propose(svc, nid, later, UPDATE)  # 前一章已经埋下，后一章不再问，只列在没收的里
+    assert "埋下伏笔" not in model.calls[0][1] and "- F1：墙上的猎枪" in model.calls[0][1]
 
 
 # ---- 打算写在这一章的事：步上登记的变化 ----
