@@ -1,9 +1,9 @@
 // 书下那一列里的卡和卷：新建、改名、删。总览和侧栏都用它。
 import { refId, refType } from "../ui/refs.js";
 
-export async function create(book, { kind, premise, name, volumeId = null }) {
+export async function create(book, { kind, premise, name, volumeId = null, scenes = [] }) {
   if (kind === "volume") return book.change("POST", "/volumes", { name, premise });
-  return book.change("POST", "/cards", { body: `# ${name}\n\n## 核心\n${premise}`, volume_id: volumeId }, { quiet: true });
+  return book.change("POST", "/cards", { body: `# ${name}\n\n## 核心\n${premise}`, volume_id: volumeId, scenes }, { quiet: true });
 }
 
 // 卡名是卡纲的第一行

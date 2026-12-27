@@ -1,5 +1,4 @@
 // 聊天栏的界面文字。换说法只改这里；用词照《界面用词表_第7轮》。
-import { optionsOf } from "../labels/base.js";
 import { whenText } from "../ui/when.js";
 import { BLEND } from "../worldtemplates/labels.js";
 
@@ -75,8 +74,11 @@ export const DOCK = {
   unfold: "展开 ›",
   more: (n) => `还有 ${n} 件待处理 ›`,
   // 后端没给 label 时，按卡的种类写
-  kind: { push: "确认", confirm: "确认", question: "问题", proposal: "建议", batch: "新内容", template: "问题", blend: `融合方案 · ${BLEND.unsaved}`, error: "" },
+  kind: { confirm: "确认", question: "问题", proposal: "建议", batch: "新内容", template: "问题", blend: `融合方案 · ${BLEND.unsaved}`, error: "" },
   progress: (n, of) => `${n} / ${of}`,
+  aiTab: "AI 建议",
+  skipped: (label) => `${label} · 没有填`,
+  busy: (doing) => `正在${doing}，好了才能定`,
 };
 
 export const CARD = {
@@ -122,27 +124,80 @@ export const TEMPLATE = {
 // 融合方案那张卡
 export const MIX = { adoptHint: "写进去的先是待确认，可以撤销", see: "在蓝本里看每一类怎么来 ›" };
 
-export const PUSH = {
-  origin: "起点",
-  originHint: "主角一开始面临的问题",
-  until: "推演范围",
-  untils: optionsOf({ end: "整张卡", event: "一个阶段", steps: "指定步数" }),
-  stopAt: "阶段内容",
-  onlyPart: "只推这一段，推完就停下，不接着分章、写正文",
-  stopAtHint: "这个阶段发生哪些事，写到哪里为止。例：营地被攻破，他趁乱逃出去，路上靠打猎过活，遇到新的同伴之前为止",
-  ending: "终点",
-  endingHint: "写到什么，这张卡就讲完了",
-  steps: "步数",
-  stepUnit: "步",
-  pace: "节奏",
-  paces: optionsOf({ light: "轻松", tense: "紧张" }),
-  mode: "中途",
-  modes: optionsOf({ ask: "关键处停下来问我", auto: "完全不问" }),
-  missing: (what) => `缺少「${what}」`,
-  filling: "AI 正在想起点和终点",
-  byAi: (names) => `「${names.join("」「")}」是 AI 照卡纲填的，不合适直接改。终点说的是整张卡讲到哪算完`,
-  submit: "开始推",
-  busy: "正在开始…",
+// AI 起草、等他定的三种卡
+export const IDEA = {
+  cells: { name: "名字", situation: "处境", goal: "阶段目标", pace: "节奏", ending: "结尾", refs: "引用内容", turns: "转折点" },
+  lastDone: (name) => (name ? `上一段「${name}」写完了，主角的变化：` : "上一段写完了，主角的变化："),
+  from: "开始",
+  to: "写完",
+  lastEnding: "上一段的结尾",
+  lastOutcome: "上一段的目标怎么样了",
+  stageHint: "只需确定当前阶段，后续阶段届时再定。点击文字可修改。",
+  endingHint: "可不填，写到后面再定",
+  addRef: "＋ 添加",
+  dropRef: (name) => `去掉「${name}」`,
+  refsHint: "写作这一阶段时必定用到；未列入的由 AI 按需查阅。",
+  noRefs: "可指定这一阶段必须用到的人物或旧事。",
+  another: "换一个",
+  turnHint: "写一个转折点",
+  turnNote: "AI 建议，可删去，不影响写作。",
+  noTurn: "本阶段不设转折点。",
+  askTurn: "由 AI 建议",
+  writeTurn: "自己写",
+  addTurn: "加上",
+  dropTurn: "不要",
+  opinion: "修改意见",
+  stageOpinion: "修改意见，例：大场面过多",
+  turnOpinion: "修改意见，例：都太稳妥了",
+  redo: "提交，AI 据此重新起草",
+  said: (text) => `已照你的意见重排：${text}`,
+  settle: "确定",
+  finish: "结束这张故事卡",
+  finishTip: "不再往下写新的阶段，这张故事卡到这里结束",
+  // 这一章写什么
+  ideasHint: "可以多选；点击文字可修改。确认后开始写作。",
+  ideaLabel: (n) => `第 ${n} 条`,
+  goalKind: "阶段目标",
+  othersView: "他人视角",
+  viewOf: (name) => `${name}视角`,
+  uses: (type, name) => `${{ seed: "用上伏笔", person: "用上旧人", entry: "用上设定" }[type] || "用上写过的事"}：${name}`,
+  endsStage: "写完这一章，这个阶段就完了",
+  writeTurning: "这一章写转折点",
+  writeTurningHint: "阶段卡里定的。选了，写之前会先停下来问你怎么选。",
+  ownHint: "自行填写本章内容，或填写修改意见",
+  endHere: "这个阶段到这里结束",
+  endHereTip: "不再往下写这个阶段，接着定下一张阶段卡",
+  swap: "换一批",
+  swapTip: "没选中的换成新的；上面那格写了意见，就按意见提",
+  write: "确认并写作",
+  // 转折点
+  what: "出了什么事",
+  turnPickHint: "所选即为后文走向。点击文字可修改。",
+  wayLabel: (n) => `第 ${n} 种选法`,
+  effectLabel: (n) => `第 ${n} 种会怎样`,
+  ownWay: "填写其他选择",
+  pickFirst: "请先选择",
+  writeThis: "按此写作",
+  noTurning: "先不写转折点",
+  noTurningTip: "收走这张卡，回到「这一章写什么」。收走以后不能找回",
+};
+
+// 新建故事卡
+export const STORY = {
+  hint: "只有梗概必填。左边会跟着显示你正在填的。",
+  premise: "梗概",
+  premiseHint: "（必填）这张卡讲一个什么故事",
+  premiseExample: "一句话也行，一大段也行",
+  name: "卡名",
+  nameHint: (called) => `（可不填，不填叫「${called}」）`,
+  scenes: "想看的场景",
+  scenesHint: "（可不填）每个只会写一次，写过自动划掉",
+  sceneHint: "写一个，回车加上",
+  addScene: "加上",
+  dropScene: (text) => `去掉「${text}」`,
+  twice: "这个场景已经写过了，不用再加。",
+  need: "填了梗概才能建",
+  submit: "建好这张卡",
 };
 
 export const COMPOSER = {
@@ -153,7 +208,6 @@ export const COMPOSER = {
   dropQuote: "去掉引用",
   wait: "AI 回复结束后可发送",
   over: (n) => `超出 ${n} 字，请删减后发送`,
-  handoff: "交给 AI",
   handoffNotes: "改完接着做",
   blockedByCard: "请先处理上方的待确认项",
   blockedByReply: "AI 正在回复",

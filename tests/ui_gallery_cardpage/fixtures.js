@@ -40,6 +40,7 @@ export function mainCard() {
       : i === 14 ? "把阿克娅关进铁笼净化湖水，御剑以为他虐待女神，要决斗。" : "这一章讲" + title + "。",
   }));
   return {
+    next: { kind: "write", label: "写第 15 章", text: "写「欠债三亿的冒险者」的第 15 章" },
     card: { id: "k1", name: "欠债三亿的冒险者", bookName: "为美好的世界献上祝福！", phase: "writing", prevId: "", nextId: "k2", canPromote: true, origin: "身无分文，连冒险者登记费都交不起。",
       premise: "和真死后把嘲笑他的女神阿克娅一起拖进异世界，想像打游戏一样冒险，结果队友全是问题人物；一路靠运气和小聪明凑合，最后打赢了魔王军干部，却欠下三亿四千万。",
       settings: [{ ref: "person:e1", head: "人物", name: "和真" }, { ref: "person:e2", head: "人物", name: "阿克娅" }, { ref: "entry:e3", head: "地点", name: "阿克塞尔" }, { ref: "entry:e4", head: "规则", name: "冒险者卡" }] },
@@ -65,7 +66,7 @@ export function mainInbox() {
 // 空白卡
 export function blankCard() {
   const m = mainCard();
-  return { ...m, card: { ...m.card, id: "k2", name: "", label: "故事二", premise: "", settings: [], phase: "empty", prevId: "k1", nextId: "", canPromote: false, origin: "" }, stages: [], steps: [], chapters: [], inbox: [] };
+  return { ...m, next: { kind: "stage", label: "定阶段卡", text: "定「故事二」的阶段卡，这一段要办成什么" }, card: { ...m.card, id: "k2", name: "", label: "故事二", premise: "", settings: [], phase: "empty", prevId: "k1", nextId: "", canPromote: false, origin: "" }, stages: [], steps: [], chapters: [], inbox: [] };
 }
 
 // 推完了、还没分章、整张等确认
@@ -74,7 +75,7 @@ export function reviewCard() {
   m.steps.forEach((s) => Object.assign(s, { written: null, unconfirmed: true }));
   m.stages[2].rewritten = ["name", "intro"];
   m.stages[3].needsCheck = true;
-  return { ...m, card: { ...m.card, phase: "review", canPromote: true }, chapters: [] };
+  return { ...m, next: { kind: "chapter", label: "定第 1 章", text: "定「欠债三亿的冒险者」的第 1 章写什么" }, card: { ...m.card, phase: "review", canPromote: true }, chapters: [] };
 }
 
 export const DRAFT_PREMISE = "欠了一身债，冬天镇上又没有简单任务，和真只好去抓雪精灵，结果惊动了冬将军，被一刀砍了，又让阿克娅拉了回来。马厩冷得睡不着，他们接下一栋闹鬼房子的除灵委托，最后白住了进去。安顿下来以后，和真想偷偷发一笔财，一个人摸进新迷宫，阿克娅却跟了来。";

@@ -1,4 +1,4 @@
-// 一张故事卡：后端给的几份（卡、路线图、推演、分章方案、正在干的活）→ 故事卡页要的样子（形状见 cardpage/CardPage.js）。全是纯函数。
+// 一张故事卡：后端给的几份（卡、路线图、正在干的活）→ 故事卡页要的样子（形状见 cardpage/CardPage.js）。全是纯函数。
 import { refType } from "../ui/refs.js";
 
 const isDone = (c) => c.status === "done";
@@ -20,7 +20,7 @@ const KINDS = { rework: "notes" };
 export function toRun(job, chapters = []) {
   if (!job || !RUNS.includes(job.state)) return null;
   const { detail, kind, id, state, step } = job;
-  const run = { id, kind: KINDS[kind] || kind, state, step, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.position || detail.notes?.length || 1, of: detail.of };
+  const run = { id, kind: KINDS[kind] || kind, state, step, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.position || detail.notes?.length || 1, of: detail.of, act: detail.act };
   if (kind !== "write") return run;
   const many = detail.todo.length > 1 || detail.rest;
   const [now] = detail.todo;
@@ -75,11 +75,12 @@ const toStage = (g, steps, affected) => ({
 
 export const toChapter = (c, i) => ({ id: c.id, no: c.no || i + 1, title: c.title, story: c.story, status: STATUS[c.status], stepIds: c.step_ids, outOfDate: c.out_of_date });
 
-function phaseOf({ run, steps, chapters, waiting }) {
+// 写没写完由作者说：章都写完了，下一章只是还没定
+function phaseOf({ run, steps, chapters, finished }) {
   if (run?.kind === "push") return "pushing";
+  if (finished) return "done";
   if (!steps.length && !chapters.length) return "empty";
-  if (!chapters.length) return waiting ? "review" : "unplanned";
-  if (chapters.every(isDone)) return "done";
+  if (!chapters.length) return "unplanned";
   return chapters.some((c) => c.status !== "none") ? "writing" : "planned";
 }
 
@@ -87,14 +88,14 @@ function phaseOf({ run, steps, chapters, waiting }) {
 const listPhase = (n) => ({ done: "done", half: "writing" })[n.state] || (n.planned_chapters ? "planned" : "");
 
 /**
- * card、route、push 是后端的三份，job 是占着这张卡或最近一次的活，nodes 是全书的卡按先后（shapes.js 的 cardNodes）。
+ * card、route 是后端的两份，job 是占着这张卡或最近一次的活，nodes 是全书的卡按先后（shapes.js 的 cardNodes）。
  * → { card, cards, stages, steps, chapters, run }，都是 CardPage 的同名输入。
  */
-export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
+export function toCardPage({ card, route }, { job, nodes, bookName }) {
   const chapters = route.chapters.map(toChapter);
   const run = toRun(job, chapters);
-  if (run) run.asks = push.run?.mode !== "auto";
   const steps = route.steps.map((s) => toStep(s, { affected: route.affected, chapters, run }));
+  const phase = phaseOf({ run, steps, chapters, finished: card.finished });
   const at = nodes.findIndex((n) => n.id === card.id);
   const used = new Map([...route.added, ...route.steps.flatMap((s) => [...s.uses, ...s.new])].filter((x) => ["entry", "person"].includes(refType(x.ref))).map((x) => [x.ref, x]));
   return {
@@ -103,7 +104,7 @@ export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
     chapters,
     stages: route.stages.map((g) => toStage(g, route.steps, route.affected)),
     draft: toDraft(route, job),
-    cards: nodes.map((n) => ({ id: n.id, name: n.name || n.label, phase: n.id === card.id ? phaseOf({ run, steps, chapters }) : listPhase(n) })),
+    cards: nodes.map((n) => ({ id: n.id, name: n.name || n.label, phase: n.id === card.id ? phase : listPhase(n) })),
     card: {
       id: card.id,
       name: card.title,
@@ -114,9 +115,8 @@ export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
       prevId: nodes[at - 1]?.id || "",
       nextId: nodes[at + 1]?.id || "",
       canPromote: !card.volume_id && !card.pending && !run && steps.length > 0,
-      phase: phaseOf({ run, steps, chapters, waiting: route.issues.some((x) => !x.weak) }),
-      origin: push.aims.opening,
-      halfway: !!push.run?.unfinished,
+      phase,
+      origin: route.stages[0]?.before || "",
     },
   };
 }

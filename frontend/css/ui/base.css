@@ -328,3 +328,35 @@ button.ui-linechip--pill:hover { border-color: var(--ui-ring); background: var(-
 .ui-broken__name { font-family: var(--ui-font-work); font-size: var(--ui-fs-15); font-weight: 600; color: var(--ui-unnamed); }
 .ui-broken__why { font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-warn-ink); overflow-wrap: anywhere; }
 .ui-broken__hint { font-size: var(--ui-fs-12); line-height: 1.5; color: var(--ui-muted); }
+
+/* 一件事是哪一种：颜色加记号 */
+.ui-kindtag { --kind: var(--ui-kind-goal); display: inline-flex; align-items: center; gap: 5px; font-size: var(--ui-fs-12); font-weight: 700; color: var(--kind); white-space: nowrap; }
+.ui-kindtag > i:not(.ui-turnmk) { flex: none; width: 9px; height: 9px; box-sizing: border-box; background: var(--kind); }
+.ui-kindtag--goal > i:not(.ui-turnmk) { width: 8px; height: 10px; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.ui-kindtag--grow { --kind: var(--ui-kind-grow); }
+.ui-kindtag--grow > i { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.ui-kindtag--bond { --kind: var(--ui-kind-bond); }
+.ui-kindtag--bond > i { border-radius: 50%; }
+.ui-kindtag--mess { --kind: var(--ui-kind-mess); }
+.ui-kindtag--mess > i { border-radius: 1px; }
+.ui-kindtag--away { --kind: var(--ui-kind-away); }
+.ui-kindtag.ui-kindtag--away > i:not(.ui-turnmk) { width: 11px; height: 4px; border-radius: 2px; }
+.ui-kindtag--see { --kind: var(--ui-kind-see); }
+.ui-kindtag.ui-kindtag--see > i:not(.ui-turnmk) { border: 2px solid var(--kind); border-radius: 50%; background: transparent; }
+.ui-kindtag--daily { --kind: var(--ui-kind-daily); }
+.ui-kindtag.ui-kindtag--daily > i:not(.ui-turnmk) { border: 2px solid var(--kind); border-radius: 2px; background: transparent; }
+.ui-kindtag--turn { --kind: var(--ui-kind-turn); }
+.ui-turnmk { flex: none; display: inline-block; width: 11px; height: 11px; box-sizing: border-box; border: 2px solid var(--ui-kind-turn); border-radius: 2px; transform: rotate(45deg); }
+.ui-turnmk--s { width: 9px; height: 9px; margin: 0 1px; }
+
+/* 从书里挑引用的小窗 */
+.ui-refs { position: absolute; z-index: var(--ui-z-chat-pop); box-sizing: border-box; padding: 6px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-14); background: var(--ui-surface); box-shadow: var(--ui-sh-menu); animation: ui-in var(--ui-t-pop) ease-out; }
+.ui-refs > .ui-in { width: 100%; box-sizing: border-box; margin-bottom: 4px; }
+.ui-refs__list { max-height: 248px; overflow-y: auto; overscroll-behavior: contain; }
+.ui-refs__head { position: sticky; top: 0; padding: 6px 10px 3px; background: var(--ui-surface); font-size: var(--ui-fs-12); color: var(--ui-muted); }
+.ui-refs__item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; }
+.ui-refs__item > .ui-one { flex: 1; }
+.ui-refs__item small { flex: none; font-size: var(--ui-fs-12); font-weight: 400; color: var(--ui-muted); }
+.ui-refs__item:hover { background: var(--ui-soft-2); }
+.ui-root .ui-refs__item[aria-selected="true"] { background: var(--ui-soft); color: var(--ui-deep); font-weight: 700; }
+.ui-refs__none { padding: 14px 10px; font-size: var(--ui-fs-13); color: var(--ui-ink-2); }

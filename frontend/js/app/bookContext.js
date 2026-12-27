@@ -10,8 +10,8 @@ export const useBook = () => inject(KEY);
 
 /**
  * 去看某样东西只有这一处：goTo(引用, 多带的)。引用的种类见 ui/refs.js。
- * openForm(kind) 打开侧栏旁的新建框；nowCard() 是正开着的故事卡。
- * 多带 fresh 是从头看它：那张卡里正开着的一章、一个阶段先收起来（聊天里的「查看 ›」）。
+ * openForm(kind) 新建（故事卡在聊天栏里填，别的在侧栏旁的框里）；nowCard() 是正开着的故事卡。
+ * 多带 tab 是看一章的正文还是章纲（不说就看写没写过）；多带 fresh 是从头看它：那张卡里正开着的一章、一个阶段先收起来（聊天里的「查看 ›」）。
  * 各页「正在看什么」也放在这里，换到别的页再回来还在：
  *   cardView(卡 id) 是一个 ref｜lineView { view, flashId, query }
  *   wish 要世界观页翻开哪一样（{ ref }），seek 要正文页找哪一句（{ id, quote }）：到了就办，办完清空
@@ -60,9 +60,9 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     volume: (id) => at(`/volume/${id}`),
     stage: (id, _, ref) => onCard(ref, { stageId: id, route: "off" }),
     step: (id, _, ref) => onCard(ref, { stepId: id, route: "open", seek: ++seeks }), // 图也许已经被他拖到别处：每次都挪回来、闪几下
-    async chapter(id) {
+    async chapter(id, more) {
       const { card_id: cardId, status } = await book.get(`/chapters/${id}`);
-      return toCard(cardId, { chapterId: id, tab: status === "planned" ? "outline" : "text" });
+      return toCard(cardId, { chapterId: id, tab: more?.tab || (status === "planned" ? "outline" : "text") });
     },
     read(id, more) {
       book.readAt.value = { key: id, no: 0 };

@@ -26,6 +26,7 @@ export const PROMOTE = {
 export const PLACES = { world: "世界观", lines: "线库", card: "故事卡", volume: "卷纲" };
 
 export const DESK = {
+  newStory: { label: "故事卡", title: "新建故事卡" },
   asNotes: "请按这几条意见修改。",
   alsoQuoted: (label) => `引用：${label}`,
   byNotes: (n) => `先改这 ${n} 条，再往下做`,

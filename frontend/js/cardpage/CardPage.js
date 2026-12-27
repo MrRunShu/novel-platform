@@ -36,18 +36,19 @@ export const emptyView = () => ({
 //   数据全从 props 进来；
 //   会改到书的都调 perform(动作) => Promise：等新数据从 props 传进来才算完；失败就 reject，原因写在按下的地方，打的字还在；
 //   去看某样东西发 go 事件，带引用（step:s8、line:l1、entry:e1……）；
-//   不会失败的意图发 act 事件，带 { type, … }：new-card promote-ask open-outline quote annotate push discuss reload-chapter；
+//   不会失败的意图发 act 事件，带 { type, … }：new-card promote-ask open-outline quote annotate discuss reload-chapter；
 //   「正在看什么」是 v-model:view。还有没有没存的字：ui/drafts.js 的 hasDrafts()。
 export default {
   components: { CardHeader, CardOutline, ChapterList, ChapterPane, InboxPanel, InsertForm, NextBar, RepushForm, RouteMap, StageCompose, StageDetail, StageDraft, StageStrip, StateBlock, StepForm },
   props: {
-    card: { type: Object, default: null }, // { id, name, bookName, premise, settings, prevId, nextId, canPromote, phase, origin }
+    card: { type: Object, default: null }, // { id, name, bookName, premise, settings, prevId, nextId, canPromote, phase, origin（起点写什么） }
     cards: { type: Array, default: () => [] }, // 页头列表里的故事卡：[{ id, name, phase }]
     stages: { type: Array, default: () => [] }, // 阶段卡，按顺序：[{ id, name, intro, leadIn, premise, estChapters, rewritten, needsCheck, by }]
     steps: { type: Array, default: () => [] }, // 步，按先后；形状同 RouteMap 的 steps，另有 outOfDate
     chapters: { type: Array, default: () => [] }, // [{ id, no, title, story, status, words, stepIds, outOfDate }]
     lines: { type: Array, default: () => [] }, // 同 RouteMap 的 lines
-    run: { type: Object, default: null }, // AI 正在干的活：{ id, kind, state: running | waiting, n, of, phase, asks }，kind、phase 见 labels/base.js 的 jobText
+    run: { type: Object, default: null }, // AI 正在干的活：{ id, kind, state: running | waiting, n, of, phase }，kind、phase 见 labels/base.js 的 jobText
+    next: { type: Object, default: null }, // 后端说的下一步 { kind, label, text }，还没读出来是 null
     inbox: { type: Array, default: () => [] }, // 待处理，见 InboxPanel
     draft: { type: Object, default: null }, // 加一张阶段卡走到哪了，见 StageCompose、StageDraft
     chapterDetail: { type: Object, default: null }, // 正在看的那一章单独取的内容，见 ChapterPane
@@ -96,7 +97,7 @@ export default {
       if (props.chapters.length) return HEAD.written(props.chapters.filter((c) => c.status === "done").length, props.chapters.length);
       return props.steps.length ? HEAD.unplanned(props.steps.length) : COMMON.nothing;
     });
-    const plan = computed(() => nextStep({ card: props.card, stages: props.stages, steps: props.steps, chapters: props.chapters, run: props.run, todoCount: todo.value, viewing: chapter.value }));
+    const plan = computed(() => nextStep({ next: props.next, chapters: props.chapters, steps: props.steps, run: props.run, viewing: chapter.value }));
     const now = computed(() => {
       const next = nextChapter(props.chapters);
       const at = next && props.steps.find((s) => (next.stepIds || []).includes(s.id));
@@ -175,10 +176,8 @@ export default {
 
     function onNext(a) {
       if (a.key === "open-prev") return openChapter(a.chapterId, "text");
-      if (a.key === "push") return act("push");
-      if (a.key === "stop") return props.perform({ type: "stop" });
-      if (a.key === "add-step") return addStep();
-      return props.perform({ type: { plan: "plan-chapters", write: "write-chapter", resume: "resume-chapter", rewrite: "rewrite-chapter" }[a.key], ...(a.chapterId && { chapterId: a.chapterId }) });
+      if (["stop", "next"].includes(a.key)) return props.perform({ type: a.key });
+      return props.perform({ type: { write: "write-chapter", resume: "resume-chapter", rewrite: "rewrite-chapter" }[a.key], chapterId: a.chapterId });
     }
     // 作者自己写一步，排在最后
     function addStep() {

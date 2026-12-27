@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeRows, waitingCard } from "../../frontend/js/book/chatRows.js";
 import { stepBody, toCardPage, toChapterDetail, toRun } from "../../frontend/js/book/cardShapes.js";
+import { refGroups } from "../../frontend/js/book/refGroups.js";
 import { countInbox, homeOf, inboxAt, toItem } from "../../frontend/js/book/inbox.js";
 import { jobText, nodeName } from "../../frontend/js/labels/base.js";
 import { toOverview, toTree, withWork } from "../../frontend/js/book/shapes.js";
@@ -13,7 +14,6 @@ const chapter = (id, no, status, stepIds = [], more = {}) => ({ id, no, title: "
 const parts = (more = {}) => ({
   card: { id: "c", title: "卡", core: "梗概" },
   route: { stages: [], steps: [], chapters: [], affected: {}, issues: [], added: [], drafts: { stages: [], steps: [], ...more.drafts }, ...more.route },
-  push: { aims: { opening: "", endpoint: "", pace: "" }, run: null, ...more.push },
 });
 const around = { nodes: [{ id: "a" }, { id: "c" }, { id: "b" }], bookName: "书", job: null };
 
@@ -33,6 +33,10 @@ test("一步写没写：没分章是 null；它的几章都写完才算写了", 
   assert.deepEqual(page.steps.map((s) => s.written), [true, false]);
   assert.equal(page.card.phase, "writing");
   assert.deepEqual([page.card.prevId, page.card.nextId], ["a", "b"]);
+  // 定好的章都写完了，也只是下一章还没定；写完没写完由作者说
+  const done = parts({ route: { steps, chapters: [chapters[0]] } });
+  assert.equal(toCardPage(done, around).card.phase, "writing");
+  assert.equal(toCardPage({ ...done, card: { ...done.card, finished: true } }, around).card.phase, "done");
 });
 
 test("正在写的那一章显示逐字来的；写完、看别的章，用库里的", () => {
@@ -146,4 +150,30 @@ test("开书写清第几件、一共几件；推完收尾时不写成第几步",
 
 test("没起名的故事按先后叫：故事一、故事十、故事二十三", () => {
   assert.deepEqual([1, 10, 12, 20, 23, 100].map(COMMON.nthCard), ["故事一", "故事十", "故事十二", "故事二十", "故事二十三", "故事 100"]);
+});
+
+test("AI 起草的三种卡：标题、标签写成页面的叫法；第二张起的阶段卡带着上一段", () => {
+  const names = { nameOf: () => "送箱子", stepNo: () => 0, lastStage: { name: "营地", before: "一无所有" } };
+  const shown = (type, draft, title = "后端写的") => toItem({ id: "idea:1", kind: "decision", type, card_id: "c", link: "card:c", title, draft }, names);
+  assert.equal(shown("stage_card", { kind: "stage", no: 1, stage: null }).title, "定第一张阶段卡");
+  const second = shown("stage_card", { kind: "stage", no: 2, stage: null });
+  assert.deepEqual([second.title, second.last.name, second.canWait, !!second.ai], ["定下一张阶段卡", "营地", false, false]);
+  assert.equal(shown("stage_card", { kind: "stage", no: 1, stage: { id: "z" } }).title, "后端写的"); // 给已定的阶段加转折点
+  const ideas = shown("chapter_ideas", { kind: "chapter", no: 5 });
+  assert.deepEqual([ideas.title, ideas.ai], ["第 5 章写什么？", true]);
+  assert.equal(shown("turning_point", { kind: "turn", no: 5 }).title, "第 5 章：出了什么事，怎么选？");
+});
+
+test("引用内容：没收的伏笔、人物（不含主角）、势力、写过的事；别的卡列写完的章；没读齐是空", () => {
+  const lines = { seeds: [{ id: "f1", text: "名册上了锁", planted: { no: 2 }, closed: null }, { id: "f2", text: "收过的", planted: { no: 1 }, closed: { no: 3 } }] };
+  const world = {
+    kinds: [{ id: "k", builtin: "factions" }],
+    people: [{ id: "p1", name: "阿吉", tier: "lead" }, { id: "p2", name: "老周", tier: "minor" }, { id: "p3", name: "还没点头的", tier: "tool", pending: true }],
+    entries: [{ id: "e1", kind_id: "k", name: "夜班组" }, { id: "e2", kind_id: "x", name: "公司大厅" }],
+  };
+  const toc = [{ type: "volume", cards: [{ chapters: [{ id: "c0", no: 1, title: "到岗" }] }] }, { type: "card", chapters: [{ id: "c1", no: 2, title: "入席" }] }];
+  const route = { chapters: [chapter("c1", 2, "done", ["s1"]), chapter("c2", 3, "planned", ["s2"])], steps: [step("s1", 1, { event: "电梯停了" }), step("s2", 2, { event: "还没写" })] };
+  const groups = refGroups({ lines, world, toc, route });
+  assert.deepEqual(groups.map((g) => g.items.map((x) => [x.ref, x.note])), [[["seed:f1", "第 2 章"]], [["person:p2", "次要人物"]], [["entry:e1", ""]], [["chapter:c0", "第 1 章"], ["step:s1", "第 2 章"]]]);
+  assert.equal(refGroups({ lines, world, toc: null, route }), null);
 });

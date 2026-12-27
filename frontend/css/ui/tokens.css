@@ -37,6 +37,19 @@
   --ui-ai-tag: #F0E3A0;
   --ui-ai-wash: #FBF6DC;       /* 待确认的一行 */
   --ui-ai-road: #E2C858;       /* 路线图上 AI 推的、还没确认的路 */
+  --ui-ai-leaf: #FCF8E6;       /* AI 的建议那张卡的底 */
+  --ui-ref: #F3EEE3;           /* 引用的一枚 */
+  --ui-ref-2: #F0E6D2;         /* 用上了哪个旧人、哪个伏笔 */
+  /* 一件事是哪一种 */
+  --ui-kind-goal: #2F5D43;
+  --ui-kind-grow: #5F6F14;
+  --ui-kind-bond: #B24A6B;
+  --ui-kind-mess: #A8500F;
+  --ui-kind-away: #1E7C74;
+  --ui-kind-see: #6F6228;
+  --ui-kind-daily: #8A5A32;
+  --ui-kind-turn: #96492A;
+  --ui-kind-seed: #6B5A3E;
   --ui-honey: #E7C443;         /* 「交给 AI」；AI 在干活的金点 */
   --ui-honey-top: #F6DE6E;
   --ui-honey-ink: #3A2A08;

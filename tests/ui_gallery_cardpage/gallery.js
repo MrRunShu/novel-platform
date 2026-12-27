@@ -147,19 +147,18 @@ const App = {
         ["l5", "l4", "l1"].forEach((id, i) => (m.steps[i].lineId = id));
         return m;
       })()),
-      demo("pushing", "AI 正在推演：底条", { ...reviewCard(), run: { kind: "push", state: "running" } }, { route: "open" }),
+      demo("pushing", "AI 正在推演：底条", { ...reviewCard(), run: { kind: "push", state: "running", n: 5, phase: "event" } }, { route: "open" }),
       demo("loading", "整页：正在读取", { ...mainCard(), card: null }, {}, { short: true }),
       demo("error", "整页：读取失败", mainCard(), {}, { error: "读取失败：连不上本机服务。", short: true }),
     ].filter((s) => !only || s.name === only);
     const small = !only || only === "small";
     const m = mainCard();
     const plans = [
-      ["空白卡", nextStep({ ...blankCard(), todoCount: 0, viewing: null })],
-      ["等作者选", nextStep({ ...reviewCard(), run: { kind: "push", state: "waiting" }, todoCount: 3, viewing: null })],
-      ["推完、有没处理的", nextStep({ ...reviewCard(), todoCount: 9, viewing: null })],
-      ["没分章", nextStep({ ...reviewCard(), card: { phase: "unplanned" }, todoCount: 0, viewing: null })],
-      ["该写下一章", nextStep({ ...m, todoCount: 7, viewing: null })],
-      ["章名很长", nextStep({ ...m, chapters: m.chapters.map((c) => (c.no === 15 ? { ...c, title: "一个特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别长的章名" } : c)), todoCount: 0, viewing: null })],
+      ["定阶段卡", nextStep({ ...blankCard(), viewing: null })],
+      ["等作者选", nextStep({ ...reviewCard(), run: { kind: "push", state: "waiting" }, viewing: null })],
+      ["定下一章", nextStep({ ...reviewCard(), viewing: null })],
+      ["该写下一章", nextStep({ ...m, viewing: null })],
+      ["章名很长", nextStep({ ...m, chapters: m.chapters.map((c) => (c.no === 15 ? { ...c, title: "一个特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别特别长的章名" } : c)), viewing: null })],
     ];
     const processes = [
       ["正在想", chapterDetail("thinking").process],
@@ -176,11 +175,11 @@ const App = {
     <h1>故事卡页演示页</h1>
     <div v-for="s in scenes" :key="s.name" class="g-case" :data-case="s.name"><h3>{{ s.title }}（{{ s.name }}）</h3>
       <div class="g-row"><button v-if="s.name === 'expanding' || s.name === 'compose'" type="button" class="ui-b2 ui-b2--s" data-act="finish-expand" @click="s.finishExpand()">演示：AI 展开完了</button>
-        <button v-if="s.name === 'review'" type="button" class="ui-b2 ui-b2--s" data-act="start-push" @click="s.run = { kind: 'push', state: 'running' }">演示：AI 开始推演</button>
+        <button v-if="s.name === 'review'" type="button" class="ui-b2 ui-b2--s" data-act="start-push" @click="s.run = { kind: 'push', state: 'running', n: 5, phase: 'event' }">演示：AI 开始推演</button>
         <button v-if="s.name === 'compose'" type="button" class="ui-b2 ui-b2--s" data-act="other-card" @click="s.swap(blankCard())">演示：换到空白卡</button>
         <button v-if="s.name === 'compose'" type="button" class="ui-b2 ui-b2--s" data-act="first-card" @click="s.swap(mainCard())">演示：换回来</button></div>
       <div class="g-frame" :class="{ 'g-frame--short': s.short }" :style="{ width: s.width + 'px' }">
-        <CardPage v-model:view="s.view" :card="s.card" :cards="s.cards" :stages="s.stages" :steps="s.steps" :chapters="s.chapters" :lines="s.lines" :run="s.run" :inbox="s.inbox" :draft="s.draft"
+        <CardPage v-model:view="s.view" :card="s.card" :cards="s.cards" :stages="s.stages" :steps="s.steps" :chapters="s.chapters" :lines="s.lines" :run="s.run" :next="s.next" :inbox="s.inbox" :draft="s.draft"
                   :chapter-detail="s.chapterDetail" :setting-options="s.settingOptions" :loading="s.loading" :error="s.error" closable :perform="s.perform"
                   @act="s.act" @go="note(s.name, 'go', $event)" @close="note(s.name, 'close')" @retry="note(s.name, 'retry')" />
       </div>

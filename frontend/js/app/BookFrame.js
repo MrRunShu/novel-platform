@@ -66,12 +66,18 @@ export default {
     const form = ref(null); // { kind, volumeId }
     const flashId = ref("");
     const { draft, open, save, drop } = useDraft(() => (form.value ? `new:${form.value.kind}/form` : "new:/form"), emptyDraft);
-    // byAi：梗概先由 AI 填上，他改过再建
-    async function openForm(kind, { volumeId = null, byAi = false } = {}) {
+    // 故事卡就在聊天栏里填；没有聊天栏的页（总览、正文）和建卷，还用侧栏旁边的框
+    async function openForm(kind, { volumeId = null } = {}) {
+      if (kind === "card" && route.meta.chat) return desk.newStory({ volumeId, where: volumeId ? `${whereOf(volumeId)}。` : "", called: calledNext(volumeId), names: story.value.map((n) => n.name) });
       form.value = { kind, volumeId };
       await nextTick();
       open();
-      if (byAi && !draft.value.now.premise.trim()) thinkOf();
+    }
+    const whereOf = (volumeId) => (volumeId ? CREATE.whereVolume(nodes.value.find((n) => n.id === volumeId)?.label || CREATE.volume.title) : CREATE.whereEnd);
+    // 建好以后不起名叫什么：排在这一卷、这本书的最后，是全书第几张卡
+    function calledNext(volumeId) {
+      const upTo = volumeId ? story.value.slice(0, story.value.findIndex((n) => n.id === volumeId) + 1) : story.value;
+      return COMMON.nthCard(cardNodes(upTo).length + 1);
     }
     // AI 想一个梗概填进来，再点一次换一个。他自己打了字就不盖
     const idea = reactive({ ...useTask(), given: [] });
@@ -98,7 +104,7 @@ export default {
       flash(made.id);
       goTo(`${kind}:${made.id}`);
     }
-    const where = computed(() => (form.value?.volumeId ? CREATE.whereVolume(nodes.value.find((n) => n.id === form.value.volumeId)?.label || CREATE.volume.title) : CREATE.whereEnd));
+    const where = computed(() => whereOf(form.value?.volumeId));
 
     // ---- 删故事卡、卷：真的删掉，不能撤 ----
     async function removeNode({ ref: target, name }) {
@@ -137,21 +143,23 @@ export default {
     }
     const cardIds = () => nodes.value.find((n) => n.id === nowId.value)?.children.map((n) => n.id) || [];
     const wake = () => pane.value === "main" && (pane.value = "both");
-    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, notes: usePref(`notes:${id}`, []), wake, say: (e) => say(reasonOf(e)) });
+    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes: usePref(`notes:${id}`, []), wake, say: (e) => say(reasonOf(e)) });
     use(() => (route.meta.chat === "world" || inbox.value.data?.some((x) => x.type === "template") ? templates : null));
     const shelf = useShelf(() => templates.data || { groups: [], templates: [] });
     shelf.open();
 
     const { cardView, lineView, wish, seek } = ways;
+    // 正在新建的故事卡，打到一半的梗概
+    const typing = computed(() => desk.typing.value || (form.value && draft.value ? { volumeId: form.value.volumeId, text: draft.value.now.premise } : null));
     provideBook({
       book, chat, desk, place, ready, goTo, show, cardView, lineView, wish, seek, title, flash, flashId, shelf, templates, openForm, removeNode, nameOf,
       cards: computed(() => cardNodes(story.value)),
       closable: computed(() => pane.value === "both"),
       closePage: () => (pane.value = "chat"),
-      typing: computed(() => (form.value?.kind === "card" && draft.value ? { volumeId: form.value.volumeId, text: draft.value.now.premise } : null)), // 正在新建的故事卡，打到一半的梗概
+      typing: computed(() => (form.value?.kind === "volume" ? null : typing.value)),
     });
     return {
-      id, route, router, book, tree, story, books, title, rows: computed(() => bookRows(books.data)), collapsed, form, draft, closeForm, openForm, submit, where, flashId, removeNode, goTo, isDirty, nowId, pane, place,
+      typing, id, route, router, book, tree, story, books, title, rows: computed(() => bookRows(books.data)), collapsed, form, draft, closeForm, openForm, submit, where, flashId, removeNode, goTo, isDirty, nowId, pane, place,
       idea, byHand, thinkOf, left: computed(() => (collapsed.value ? FORM_LEFT.folded : FORM_LEFT.open)), renameNode: (target, name) => rename(book, target, name),
       night: usePref("read-night", false), connect, defaultModel, newBook: inject("newBook"), openSettings: inject("openSettings"), APP, CREATE, FORM_TOP,
     };
@@ -162,7 +170,7 @@ export default {
         <button type="button" class="ui-b2" @click="router.push('/')">{{ APP.toShelf }}</button></div>
       <template v-else>
         <Sidebar v-model:collapsed="collapsed" :class="{ 'ui-night': night && route.meta.page === 'read' }" :book="{ id, name: title }" :books="rows" :tree="story" :page="route.meta.page || ''"
-                 :current-id="nowId" :default-model="defaultModel()" :draft="form && draft ? { volumeId: form.volumeId, text: draft.now.premise } : null" :flash-id="flashId" :rename="renameNode"
+                 :current-id="nowId" :default-model="defaultModel()" :draft="typing" :flash-id="flashId" :rename="renameNode"
                  @go="goTo" @shelf="router.push('/')" @remove="removeNode" @add="openForm($event.kind, $event)" @book="router.push('/n/' + $event)" @new-book="newBook" @settings="openSettings" />
         <TwoPane v-if="route.meta.chat" v-model:open="pane" :main-label="place.name">
           <template #main><RouterView /></template><template #chat><ChatSide :closable="pane === 'both'" @close="pane = 'main'" /></template></TwoPane>

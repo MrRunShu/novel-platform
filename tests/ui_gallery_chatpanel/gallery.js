@@ -3,7 +3,7 @@ import { createApp, reactive, ref } from "vue";
 import ChatPanel from "../../frontend/js/chatpanel/ChatPanel.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
 import { SETTINGS_CASES } from "../ui_gallery/fixtures.js";
-import { CASES, longThread } from "./fixtures.js";
+import { CASES, REF_GROUPS, longThread } from "./fixtures.js";
 
 const REPLY = "看到了。来应征的惠惠是上级职业，但**只会一招**，放完就倒。\n\n1. 她一天只能放一发；\n2. 放完得有人背回去。";
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -12,6 +12,7 @@ let seq = 0;
 // 假的「外面」：照接线的约定改数据。文字里带「失败」就当成没成功
 function demo(name, source, note) {
   const s = reactive({ name, request: null, status: { settings: SETTINGS_CASES.full, usedTokens: 650000, compacting: false }, ...structuredClone(source) });
+  s.cards.filter((c) => c.type === "story").forEach((c) => (c.think = async () => (await wait(60), `AI 想的梗概 ${++seq}`)));
   const refuse = (text) => {
     if (String(text).includes("失败")) throw new Error("没有保存成功：本机服务没有响应。");
   };
@@ -49,7 +50,8 @@ function demo(name, source, note) {
     async card(card, answer) {
       note("card", { id: card.id, ...answer });
       await wait(300);
-      refuse(answer.text || answer.reason || "");
+      refuse(answer.text || answer.reason || answer.body?.own || "");
+      if (["redo", "turn"].includes(answer.key)) return; // AI 去想了，卡还摆着
       s.cards = s.cards.filter((c) => c.id !== card.id);
       s.rows.push({ id: "x" + ++seq, kind: "done", mark: ["no", "skip"].includes(answer.key) ? "no" : "yes", text: card.title || "继续", answer: card.options?.find((o) => o.key === answer.key)?.text || answer.text || "" });
     },
@@ -93,7 +95,7 @@ const App = {
     const cases = Object.entries(CASES).filter(([name]) => !only || name === only).map(([name, c]) => demo(name, c, note));
     window.__cases = Object.fromEntries(cases.map((c) => [c.name, c]));
     window.__longThread = longThread;
-    return { cases, log, note };
+    return { REF_GROUPS, cases, log, note };
   },
   template: `
     <main class="ui-root ui-on-card g-page">
@@ -101,8 +103,8 @@ const App = {
       <div class="g-row">
         <div v-for="c in cases" :key="c.name" class="g-case" :data-case="c.name"><h3>{{ c.title }}</h3>
           <div class="g-chat g-box" :class="{ 'g-chat--wide': c.wide, 'ui-two__chat--wide': c.wide }">
-            <ChatPanel :sessions="c.sessions" :conversation="c.conversation()" :reply="c.reply" :job="c.job" :cards="c.cards" :composer="c.composer" :status="c.status" :request="c.request" closable :actions="c.actions"
-                       @close="note('close')" @go="note('go', $event)" @inbox="note('inbox')" @reload="note('reload')" @open-session="c.openSession" @new-session="note('new-session')"
+            <ChatPanel :sessions="c.sessions" :conversation="c.conversation()" :reply="c.reply" :job="c.job" :cards="c.cards" :composer="c.composer" :status="c.status" :ref-groups="c.refGroups" :request="c.request" closable :actions="c.actions"
+                       @close="note('close')" @need-refs="note('need-refs'); c.refGroups = REF_GROUPS" @go="note('go', $event)" @inbox="note('inbox')" @reload="note('reload')" @open-session="c.openSession" @new-session="note('new-session')"
                        @stop-reply="note('stop-reply'); c.reply = null" @stop-job="note('stop-job'); c.job = null" @handoff="note('handoff')" @only-notes="note('only-notes')"
                        @drop-note="note('drop-note', $event); c.composer.notes = c.composer.notes.filter((n) => n.id !== $event)"
                        @drop-quote="note('drop-quote', $event); c.composer.quotes = c.composer.quotes.filter((q) => q.id !== $event)"

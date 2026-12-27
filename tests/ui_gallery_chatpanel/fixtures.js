@@ -36,10 +36,38 @@ export const batch = {
 const broken = { id: "err", type: "error", body: "第 2 章生成中断：AI 额度已用完，已生成的 1200 字已保留。" };
 const audit = { id: "audit", type: "question", title: "第 14 步靠「干部怕水」打赢，前面没有交代过他怕水。", free_text: true, skippable: true, link: step(14), options: [{ key: "solve", text: "解决", effect: "在第 11 步他上门的时候，让人看出他绕开水走" }, { key: "line", text: "留作故事线", effect: "他为什么怕水，以后再讲" }, { key: "ignore", text: "忽略" }] };
 export const promote = { id: "up", type: "confirm", title: `把「${CARD_NAME}」升级为卷？`, body: "这张卡变成这一卷里的第一张。", changes: "多一份 AI 写的卷纲", keeps: "写好的章、剧情路线图、线、人物", input: { label: "卷名", placeholder: "可选" }, yes: "升级", busy_text: "正在升级…" };
-export const pushCard = {
-  id: "push", type: "push", title: `推演「${CARD_NAME}」`, changes: "剧情路线图", keeps: "世界观、已经写好的章",
-  push: { origin: "和真和阿克娅到了异世界，身上一分钱都没有", ending: "赏金三亿，赔款三亿四千万", needs_pace: true, mode: "ask", steps: 5 },
+// ---- AI 起草、等他定的三种卡，形状照接线对照。标题、标签是 book/inbox.js 换好的样子 ----
+const idea = (type, label, title, draft, more = {}) => ({ id: "idea:" + draft.id, card_id: "k1", type, label, title, draft: { said: [], names: {}, can_finish: false, stage: null, ...draft }, ...more });
+const stageBody = { name: "流民营地", situation: "一无所有的流民，营地的护罩只剩四天。", goal: "有口饭吃，弄清系统怎么给点", pace: "平稳", ending: "", refs: [], turns: [{ text: "在外面采果，撞上别的领主的兵", chapter_id: null }], before: "", last_after: "", last_ending: "", last_outcome: "", given: [] };
+export const firstStage = idea("stage_card", "阶段卡 · AI 起草", "定第一张阶段卡", { id: "s1", kind: "stage", no: 1, body: stageBody });
+export const nextStage = idea("stage_card", "阶段卡 · AI 起草", "定下一张阶段卡", {
+  id: "s2", kind: "stage", no: 2, can_finish: true, names: { "seed:f1": "欠薇薇安一份人情", "person:p1": "苏清月" }, said: ["节奏松一点"],
+  body: { ...stageBody, name: "领地考核", refs: ["seed:f1", "person:p1"], last_after: "有人管饭，绿品，有了自己的招", last_ending: "营地还是没了，他带着人逃进精灵村", last_outcome: "没办成，却得了别的" },
+}, { last: { name: "流民营地", before: "没有住处，白品，一把剑都没有" } });
+const addedTurn = idea("stage_card", "阶段卡 · AI 起草", "给「流民营地」加一个转折点", { id: "s3", kind: "stage", no: 1, stage: { id: "z1", n: 1, name: "流民营地", goal: "有口饭吃" }, body: { turns: [{ text: "护罩提前一天碎了", chapter_id: null }], why: "前面写过护罩越来越暗", given: [] } });
+const ideasBody = {
+  turn: "在外面采果，撞上别的领主的兵", given: [],
+  ideas: [
+    { text: "去清村外两窝怪，攒点、练新招", kinds: ["成长"], viewpoint: "", why: "考核前他得更强。", uses: [], advance: true, ends_stage: false },
+    { text: "莎莎拉他去集市，回来听说有人悬赏他", kinds: ["关系", "麻烦"], viewpoint: "", why: "苏清月第 9 章以后没露面，还在找他。", uses: ["person:p1"], advance: false, ends_stage: false },
+    { text: "黑旗领的人翻出那张悬赏令", kinds: ["他人视角"], viewpoint: "苏清月", why: "四位神第 22 章埋下的，到现在没再提。", uses: ["seed:f2"], advance: false, ends_stage: true },
+  ],
 };
+export const chapterIdeas = idea("chapter_ideas", "定这一章", "第 27 章写什么？", { id: "c1", kind: "chapter", no: 27, stage: { id: "z1", n: 1, name: "流民营地", goal: "有口饭吃，弄清系统怎么给点" }, names: { "person:p1": "苏清月", "seed:f2": "四位神" }, body: ideasBody }, { ai: true });
+export const turning = idea("turning_point", "转折点", "第 5 章：出了什么事，怎么选？", {
+  id: "t1", kind: "turn", no: 5, stage: { id: "z1", n: 1, name: "流民营地", goal: "" },
+  body: {
+    what: "在外面采果，撞上「黑旗领」的一队兵。他们还没看见他。", turn: "撞上兵", points: [], names: [{ name: "黑旗领", what: "东边另一位领主的领地，头一次出现" }],
+    options: [{ text: "跑回营地", effect: "兵会顺着脚印追来要保护费；营地的护罩只剩四天。" }, { text: "留下，听他们说结盟", effect: "知道黑旗领想要什么；苏清月会疑心他。" }, { text: "躲着，跟去看他们从哪来", effect: "摸清对面的底；今晚回不了营地，没有饭吃。" }],
+  },
+});
+export const newStory = { id: "new:card", type: "story", label: "故事卡", title: "新建故事卡", called: "故事二", names: [CARD_NAME, ""] };
+export const REF_GROUPS = [
+  { name: "伏笔", items: Array.from({ length: 14 }, (_, i) => ({ ref: "seed:g" + i, name: i ? `第 ${i} 个还没收的伏笔` : "四位神", note: `第 ${i + 1} 章` })) },
+  { name: "人物", items: [{ ref: "person:p1", name: "苏清月", note: "主要人物" }, { ref: "person:p2", name: "莎莎", note: "次要人物" }] },
+  { name: "势力", items: [{ ref: "entry:e1", name: "黑旗领", note: "" }] },
+  { name: "写过的事", items: [{ ref: "step:s1", name: "他把石斧埋在营地门口，谁也没告诉，连莎莎也没有", note: "第 3 章" }] },
+];
 export const wholeCard = {
   id: "whole", type: "proposal", label: "故事卡", title: "因报忧的信件做出决断", work: true, body: "惠惠收到红魔之里的来信，说村子要没了。和真一行人陪她回去，发现信是芸芸写的小说。", yes: "采纳",
   details: [{ label: "第 1 步", text: "信里说村子要被魔王军攻下" }, { label: "第 2 步", text: "和真不想去，被三个人架上马车" }, { label: "第 3 步", text: "到了才知道村子好好的" }],
@@ -98,8 +126,8 @@ export function longThread(n) {
 }
 
 const place = `故事卡 · ${CARD_NAME}`;
-const base = (extra) => ({ rows: [], cards: [], job: null, reply: null, sessions: SESSIONS, sessionId: "a", state: "ready", error: "", composer: { place, quotes: [], notes: [], handoff: { hint: "" } }, ...extra });
-const handoff = (hint, more = {}) => ({ composer: { place, quotes: [], notes: [], handoff: { hint }, ...more } });
+const base = (extra) => ({ rows: [], cards: [], job: null, reply: null, sessions: SESSIONS, sessionId: "a", state: "ready", error: "", composer: { place, quotes: [], notes: [], handoff: { label: "定第 5 章", hint: "" } }, ...extra });
+const handoff = (hint, more = {}) => ({ composer: { place, quotes: [], notes: [], handoff: { label: "定第 5 章", hint }, ...more } });
 
 // 每一格：名字 → {title, wide, short, …数据}。canvas 是画布上同一个场景的按钮名
 export const CASES = {
@@ -114,7 +142,13 @@ export const CASES = {
   auto: base({ title: "完全不问推完", canvas: "完全不问推完", rows: [started, autoReport], ...handoff("连续生成第 1～20 章") }),
   promote: base({ title: "升级", canvas: "升级", rows: [{ id: "u1", kind: "author", text: "升级" }], cards: [promote] }),
   error: base({ title: "出错", canvas: "出错", rows: [chapterReport], cards: [broken] }),
-  push: base({ title: "开推的小卡", canvas: "", rows: [], cards: [pushCard] }),
+  stage: base({ title: "定第一张阶段卡", canvas: "", rows: [], cards: [firstStage] }),
+  stagenext: base({ title: "定下一张阶段卡", canvas: "", rows: [], cards: [nextStage] }),
+  addturn: base({ title: "给阶段加一个转折点", canvas: "", rows: [], cards: [addedTurn] }),
+  ideas: base({ title: "定这一章", canvas: "", rows: [], cards: [chapterIdeas] }),
+  turning: base({ title: "转折点怎么选", canvas: "", rows: [], cards: [turning] }),
+  rethinking: base({ title: "照意见重来，AI 正在想", canvas: "", rows: [], cards: [{ ...chapterIdeas, busy: "想这一章写什么" }], job: { kind: "outline", act: "chapter" } }),
+  story: base({ title: "新建故事卡", canvas: "", rows: [], cards: [newStory] }),
   whole: base({ title: "整卡建议", canvas: "", rows: [heard], cards: [wholeCard] }),
   edited: base({ title: "改前改后", canvas: "", rows: [heard], cards: [edited] }),
   open: base({ title: "开放问", canvas: "", rows: [{ id: "o1", kind: "ai", text: "湿新娘只指下游，记下了。这一卷开头出了什么事？想不到就说你来。" }], cards: [openQuestion] }),
@@ -136,7 +170,7 @@ export const CASES = {
     ...handoff("", { quotes: [{ id: "q1", label: "第 5 步" }, { id: "q2", label: "引用：女骑士站在酒馆门口，盔甲上全是泥，说她无论如何都要加入这支队伍" }], notes: NOTES, handoff: { hint: "先按 3 条意见修改，再继续推演" } }),
   }),
   replying: base({ title: "AI 正在回复", canvas: "", rows: [said, { id: "s1", kind: "ai", text: "", thought: { text: "先看第 4 步。", running: true }, streaming: true }], reply: {} }),
-  empty: base({ title: "新对话", canvas: "", sessionId: "", ...handoff("", { place: "线库 · 故事线", handoff: { disabled: true, hint: "此页暂无可交给 AI 的任务" } }) }),
+  empty: base({ title: "新对话", canvas: "", sessionId: "", ...handoff("", { place: "线库 · 故事线", handoff: null }) }),
   loading: base({ title: "正在读取", canvas: "", state: "loading", sessions: null }),
   loaderror: base({ title: "读不出来", canvas: "", state: "error", error: "对话读取失败：无法连接本机服务。" }),
   long: base({

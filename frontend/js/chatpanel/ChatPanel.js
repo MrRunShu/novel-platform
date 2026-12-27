@@ -28,12 +28,13 @@ export default {
     status: { type: Object, default: null }, // 输入框下面一栏：{settings, usedTokens, compacting}；设置还没读出来是 null
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
     shelf: { type: Object, default: null }, // 模板库，和世界观页用同一个（worldtemplates/useShelf.js）；有 type=template 的卡时必须给
+    refGroups: { type: Array, default: null }, // 阶段卡「引用内容」能挑的，见 ui/RefPicker.js；抛过 need-refs 以后再给就行
     closable: Boolean,
     actions: { type: Object, required: true },
   },
   emits: [
     "close", "go", "inbox", "reload", "open-session", "new-session", "stop-reply", "stop-job",
-    "handoff", "only-notes", "drop-note", "drop-quote", "model", "effort", "more", "fill-context", "compact",
+    "handoff", "only-notes", "drop-note", "drop-quote", "model", "effort", "more", "fill-context", "compact", "need-refs",
   ],
   setup(props, { emit }) {
     const composerBox = ref(null);
@@ -62,7 +63,7 @@ export default {
       rewinding.value = null;
     }
 
-    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf });
+    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), needRefs: () => emit("need-refs") });
 
     const blocked = computed(() => {
       if (props.job) return COMPOSER.blockedByJob;
@@ -72,7 +73,7 @@ export default {
     return { composerBox, foldTick, target, pinned, rewinding, reasking, rewound, blocked, PANEL, REASK, REWIND };
   },
   template: `
-    <section class="ui-card ch" :aria-label="PANEL.label">
+    <section class="ui-card ch" data-pop-host :aria-label="PANEL.label">
       <header class="ch-head">
         <SessionSwitcher :sessions="sessions" :current-id="conversation.id" :actions="actions" @open="$emit('open-session', $event)" @add="$emit('new-session')" />
         <button v-if="closable" type="button" class="ui-icon" :title="PANEL.close" :aria-label="PANEL.close" @click="$emit('close')"><Glyph name="close" /></button>

@@ -80,6 +80,7 @@ export const INBOX = {
 };
 
 export const STAGE = {
+  push: "开始推演",
   name: "阶段名称",
   range: (steps, chapters) => [steps, chapters].filter(Boolean).join(" · "),
   steps: (from, to) => (from === to ? `第 ${from} 步` : `第 ${from}–${to} 步`),
@@ -234,36 +235,17 @@ export const CHAPTER_OUTLINE = {
 };
 
 export const NEXT = {
-  push: "开始推演",
-  pushOn: "继续推演",
-  addStep: "自己写第一步",
-  plan: "规划章节",
   viewPrev: "查看上一章",
   write: (n) => `写第 ${n} 章`,
   writeThis: "写这一章",
   resume: "继续生成",
   rewrite: "重写这一章",
-  empty: "从第一步写起",
-  emptyHint: "可以自己写，或由 AI 推演",
-  hasPremise: (no) => `第 ${no} 张已有梗概`,
-  hasPremiseHint: "可以继续添加，或由 AI 推演",
-  pushing: "AI 正在推演",
-  pushingHint: "需要选择时会暂停",
   waiting: "AI 等待选择",
   waitingHint: "在右边选",
-  todo: (n) => `有 ${n} 件待处理`,
-  todoHint: "可在「待处理」中确认",
-  halfway: "推到一半，停下了",
-  halfwayHint: (steps) => `推好了 ${steps} 步，还没到终点`,
-  needPlan: (steps) => `把 ${steps} 步分成章`,
-  needPlanHint: "AI 先分，可再修改",
   nextChapter: (n, title) => (title ? `写第 ${n} 章「${title}」` : `写第 ${n} 章`),
   chapterNone: (n) => `第 ${n} 章未写`,
   chapterHalf: (n) => `第 ${n} 章未写完`,
-  chapterDone: (n) => `第 ${n} 章已写`,
   source: ({ from, to }) => `来源：第 ${from === to ? from : `${from}–${to}`} 步`,
-  allDone: "这张卡的章都写完了",
-  allDoneHint: "可以再加几步，或新建一张故事卡",
 };
 
 // 作者自己写一步

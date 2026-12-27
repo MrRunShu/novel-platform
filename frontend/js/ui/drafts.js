@@ -33,7 +33,7 @@ globalThis.addEventListener?.("beforeunload", (e) => [...kept.values()].some((dr
  * always：这张表单一出现就是打开的（不给就要自己 open，draft 为空表示没在改）。saved：打的字随时记进浏览器，清空就不记。
  * draft：{ now 现在的内容, busy 正在存, error 没存上的原因 }，或 null。
  * save(做法)：做法收到 now、返回 Promise。成了就清掉；失败留着字，原因写进这一份自己的 error，
- * 所以存到一半换了别的东西，结果也不会落到别人头上。
+ * 所以存到一半换了别的东西，结果也不会落到别人头上。keep：成了也留着，由外面用 dropDrafts 清（交出去以后还要在上面接着改的）。
  */
 export function useDraft(key, start, { always = false, saved = false } = {}) {
   const at = () => full(key());
@@ -46,16 +46,17 @@ export function useDraft(key, start, { always = false, saved = false } = {}) {
   }
   function clear(which) {
     kept.delete(which);
+    if (saved) shelf.removeItem(SAVED + which); // 不然下面重新打开时又把交上去的字读回来
     if (always && !gone && which === at()) open();
   }
-  async function save(work) {
+  async function save(work, { keep = false } = {}) {
     const mine = at();
     const it = kept.get(mine);
     if (!it || it.busy) return false;
     Object.assign(it, { busy: true, error: "" });
     try {
       const made = (await work(it.now)) ?? true;
-      if (kept.get(mine) === it) clear(mine);
+      if (!keep && kept.get(mine) === it) clear(mine);
       return made;
     } catch (e) {
       it.error = reasonOf(e);

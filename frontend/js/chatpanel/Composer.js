@@ -8,17 +8,17 @@ const TEXT_MAX = 4000; // 一条消息的字数上限：再长既发不出去，
 const COUNT_FROM = 3600; // 快到上限才显示计数
 const STOP_AFTER_MS = 600; // 停止钮刚在发送钮的位置上出现时不认点击：双击发送的第二下会落在它上面
 
-// 输入框：标签、引用、要交给 AI 的清单、文字、「交给 AI」、发送或停止。
+// 输入框：标签、引用、要交给 AI 的清单、文字、下一步、发送或停止。
 // 打到一半的话按对话记着，换到别的对话、刷新、关掉软件再回来都还在。AI 回复时照样能打字，只是不能发。发出去立刻清空；没发成（send 抛错）字放回来，原因写在下面。
 export default {
   components: { NotesTray, Reason },
   directives: { autoGrow },
   props: {
     conversationId: { type: String, required: true }, // 空 = 新对话
-    context: { type: Object, required: true }, // {place, quotes:[{id,label}], notes, handoff:{hint, disabled}|null}
+    context: { type: Object, required: true }, // {place, quotes:[{id,label}], notes, handoff:{label, hint, disabled}|null}；handoff 是输入框左下角那个按钮：有意见时改完接着做，没有时是下一步
     replying: Boolean,
     stopping: Boolean,
-    blocked: { type: String, default: "" }, // 「交给 AI」现在不能点的原因
+    blocked: { type: String, default: "" }, // 下一步现在不能点的原因
     jobRunning: Boolean,
     send: { type: Function, required: true }, // (文字) => Promise，收下了才 resolve
   },
@@ -93,7 +93,7 @@ export default {
       <textarea ref="input" v-model="text" v-auto-grow class="ch-ta" rows="1" :placeholder="COMPOSER.placeholder" :aria-label="COMPOSER.label" @keydown.enter="onEnter"></textarea>
       <div v-if="error" class="ch-fail" role="alert"><Reason :text="error" /></div>
       <div class="ch-send-row">
-        <button v-if="context.handoff" type="button" class="ui-ai" :disabled="!!blocked || context.handoff.disabled" :title="blocked || context.handoff.hint" @click="$emit('handoff')">{{ notes.length ? COMPOSER.handoffNotes : COMPOSER.handoff }}</button>
+        <button v-if="context.handoff" type="button" class="ch-next" :class="notes.length ? 'ui-ai' : 'ui-b2'" :disabled="!!blocked || context.handoff.disabled" :title="blocked || context.handoff.hint" @click="$emit('handoff')">{{ notes.length ? COMPOSER.handoffNotes : context.handoff.label }}</button>
         <span class="ch-hint-text" :class="{ 'ch-hint-text--over': over > 0 }" :title="hint">{{ hint }}</span>
         <button v-if="replying" type="button" class="ch-send" :disabled="stopping" :title="COMPOSER.stop" :aria-label="COMPOSER.stop" @click="stop">
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="2" width="10" height="10" rx="2" fill="currentColor" /></svg></button>

@@ -513,9 +513,11 @@ def test_blank_card_starts_with_the_premise_box(show):
     assert case.locator(".cp-tile--blank .cp-tile__line").inner_text() == "和真想躺平。"
     assert "未分章" in case.locator(".cp-chapters").inner_text()
     assert "现在没有。" in case.locator(".cp-inbox__empty").inner_text()
-    assert case.locator(".cp-next__text").inner_text().startswith("第 1 张已有梗概")
-    case.locator("[data-next='push']").click()
-    assert last(g) == {"how": "act", "type": "push"}
+    # 下一步照后端说的写，点了就办
+    assert case.locator(".cp-next__text").inner_text() == "定「故事二」的阶段卡，这一段要办成什么"
+    case.locator("[data-next='next']").click()
+    g.page.wait_for_timeout(WAIT)
+    assert last(g) == {"how": "perform", "type": "next"}
 
 
 def test_chapter_list_folds_and_opens_the_right_side_of_a_chapter(show):
@@ -809,11 +811,11 @@ def test_route_map_opens_by_itself_when_ai_starts_pushing(show):
     assert case.locator(".cp-tile__tag").all_inner_texts() == ["AI 重写 · 待确认", "待检查"]
     assert case.locator(".cp-tile__meta").first.inner_text() == "①\n3 步"
     assert case.locator(".rt-mini").count() == 1
-    assert case.locator(".cp-next__text").inner_text().startswith("有 7 件待处理")
-    assert case.locator(".cp-next button").all_inner_texts() == ["继续推演", "规划章节"]
+    assert case.locator(".cp-next__text").inner_text().startswith("定「欠债三亿的冒险者」的第 1 章")
+    assert case.locator(".cp-next button").all_inner_texts() == ["定第 1 章"]
     case.locator("[data-act='start-push']").click()
     assert case.locator(".rt-card").count() == 1
-    assert case.locator(".cp-next__text").inner_text().startswith("AI 正在推演")
+    assert case.locator(".cp-next__text").inner_text().startswith("第 5 步 · 正在构思变故")
     assert case.locator(".cp-next .cp-gold").count() == 1
 
 

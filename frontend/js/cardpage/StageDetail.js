@@ -4,7 +4,7 @@ import { EditInPlace, Glyph, useTask } from "../ui/index.js";
 import StageAside from "./StageAside.js";
 import StageRange from "./StageRange.js";
 import StageSteps from "./StageSteps.js";
-import { NEXT, STAGE } from "./labels.js";
+import { STAGE } from "./labels.js";
 
 // 展开一张阶段卡：占下半区。标题行（编号、名字、第几步到第几步、重新推演本阶段、调整范围、关），
 // 左栏按章排的步（或「调整范围」），右栏阶段介绍和前后阶段。
@@ -35,7 +35,7 @@ export default {
     const rename = (text) => props.perform({ type: "edit-stage", stageId: props.stageId, field: "name", value: text });
     const applyRange = ({ first, last }) => props.perform({ type: "stage-range", stageId: props.stageId, first, last });
     const startRepush = async () => (await run(() => props.perform({ type: "repush-stage", stageId: props.stageId, keepLink: !next.value || keepLink.value }))) && (repushing.value = false);
-    return { mode, repushing, keepLink, busy, error, index, view, prev, next, stepsText, rangeText, tag, keepText, rename, applyRange, startRepush, COMMON, STAGE, NEXT };
+    return { mode, repushing, keepLink, busy, error, index, view, prev, next, stepsText, rangeText, tag, keepText, rename, applyRange, startRepush, COMMON, STAGE };
   },
   template: `
     <section v-if="view" class="ui-card cp-detail" data-land :aria-label="view.label + ' ' + view.stage.name">
@@ -57,7 +57,7 @@ export default {
         <span v-if="next && !keepLink" class="cp-repush__warn">{{ STAGE.noKeepWarn }}</span>
         <span v-if="error" class="fm-warn" role="alert">{{ error }}</span><span class="ui-sp"></span>
         <button type="button" class="ui-b2 ui-b2--s" :disabled="busy" @click="repushing = false">{{ COMMON.cancel }}</button>
-        <button type="button" class="ui-ai ui-ai--s" :disabled="busy" @click="startRepush">{{ busy ? COMMON.busy : NEXT.push }}</button>
+        <button type="button" class="ui-ai ui-ai--s" :disabled="busy" @click="startRepush">{{ busy ? COMMON.busy : STAGE.push }}</button>
       </div>
       <div class="cp-detail__body">
         <StageRange v-if="mode === 'range'" :views="views" :index="index" :apply="applyRange" @cancel="mode = 'steps'" />

@@ -2,7 +2,7 @@ import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
 import { cardActions } from "../book/cardActions.js";
 import { toCardPage, toChapterDetail } from "../book/cardShapes.js";
-import { inboxAt, pushCard } from "../book/inbox.js";
+import { inboxAt } from "../book/inbox.js";
 import { use } from "../book/resource.js";
 import { toLine } from "../book/shapes.js";
 import CardPage from "../cardpage/CardPage.js";
@@ -22,6 +22,7 @@ export default {
     const { book, desk, goTo, cardView, cards: nodes, title, closable, closePage } = useBook();
     const cardId = computed(() => route.params.card);
     const source = use(() => cardId.value && book.card(cardId.value));
+    const next = use(() => cardId.value && book.next(cardId.value));
     const lines = use(() => book.lines);
     const picking = ref(false); // 展开过卡纲才要：全部设定不小，平时不取
     const world = use(() => (picking.value ? book.world : null));
@@ -58,6 +59,7 @@ export default {
     }
     async function perform(action) {
       if (action.type === "remove-chapter") return removeChapter(action);
+      if (action.type === "next") return desk.proceed(cardId.value);
       if (action.type === "inbox") return desk.answer(action.id, action.answer);
       const made = await act.value(action);
       if (WRITES.includes(action.type)) view.value = { ...view.value, chapterId: action.chapterId, tab: "text" }; // 开始写就看着它写
@@ -78,7 +80,6 @@ export default {
     const notes = computed(() => desk.notes.value.filter((n) => n.at?.chapter_id === chapterId.value).map((n) => ({ index: n.at.index, text: n.text })));
     const doing = {
       "new-card": () => goTo("new:card"),
-      push: () => desk.offer(pushCard(cardId.value, page.value.card.name || page.value.card.label, raw.value.push)),
       "promote-ask": askPromote,
       "open-outline": () => (picking.value = true),
       discuss: ({ id }) => desk.pin(id),
@@ -88,10 +89,10 @@ export default {
     };
     const onAct = ({ type, ...more }) => doing[type](more);
     const error = computed(() => (raw.value ? "" : source.value?.error || ""));
-    return { source, view, page, inbox, chapters, detail, notes, settings, lines: computed(() => (lines.value.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
+    return { next, source, view, page, inbox, chapters, detail, notes, settings, lines: computed(() => (lines.value.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
   },
   template: `
-    <CardPage v-if="page" v-model:view="view" v-bind="page" :chapters="chapters" :lines="lines" :inbox="inbox" :chapter-detail="detail" :notes="notes" :setting-options="settings" :perform="perform" :closable="closable"
+    <CardPage v-if="page" v-model:view="view" v-bind="page" :next="next?.data" :chapters="chapters" :lines="lines" :inbox="inbox" :chapter-detail="detail" :notes="notes" :setting-options="settings" :perform="perform" :closable="closable"
               @go="goTo" @act="onAct" @close="closePage" />
     <CardPage v-else :error="error" loading :perform="perform" @retry="source.load" />`,
 };

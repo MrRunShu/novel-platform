@@ -13,7 +13,6 @@ import stress_book
 import ui_kit
 import uvicorn
 from conftest import FakeChat
-from fake_story import thought
 from test_old_books import _old_book as old_book
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -81,22 +80,32 @@ class App:
         self.page.wait_for_url("**/world")
         return self.page.url.split("/")[-2]
 
-    def new_card(self, name: str, premise: str) -> None:
+    def new_card(self, name: str, premise: str, *scenes: str) -> None:
+        """侧栏点「新故事卡」，在聊天栏那张卡上填好、建好。"""
         self.page.locator(".side-plus").first.click()
         self.button("新故事卡", self.page.get_by_label("故事", exact=True)).click()
-        self.page.locator(".fm-pop textarea").fill(premise)
-        self.page.locator(".fm-pop input").fill(name)
-        self.button("创建").click()
-        self.page.wait_for_url("**/card/*")
+        self.fill_story(name, premise, *scenes)
 
-    def push(self, opening: str = "", ending: str = "") -> None:
-        """在右边那张开推卡上填好、开始。"""
-        self.leaf.locator("textarea").first.wait_for()
-        if opening:
-            self.leaf.locator("textarea").nth(0).fill(opening)
-            self.leaf.locator("textarea").nth(1).fill(ending)
-            self.leaf.get_by_text("轻松").click()
-        self.press("开始推")
+    def fill_story(self, name: str, premise: str, *scenes: str) -> None:
+        story = self.idea("story")
+        story.get_by_label("梗概").fill(premise)
+        story.get_by_label("卡名").fill(name)
+        for scene in scenes:
+            story.get_by_label("想看的场景").fill(scene)
+            story.get_by_label("想看的场景").press("Enter")
+        self.button("建好这张卡", story).click()
+        self.page.wait_for_url("**/card/*")
+        story.wait_for(state="detached")
+
+    def idea(self, kind: str):
+        """右边摊开的那张卡，是这一种：story、stage_card、chapter_ideas、turning_point。"""
+        card = self.page.locator(f".ch-leaf[data-card={kind}]")
+        card.wait_for()
+        return card
+
+    def next(self, name: str):
+        """点底下那条「下一步」。"""
+        self.button(name, self.page.locator(".cp-next")).click()
 
     def say(self, text: str) -> None:
         self.page.locator(".ch-ta").fill(text)
@@ -188,7 +197,7 @@ class Gate:
 
 @pytest.mark.parametrize("width", sorted(ui_kit.SIZES))
 def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
-    """作者全程只点页面、在右边说话：开书、主角、第一张卡、推演、分阶段、分章、写两章、收下变化、改一段、升级为卷、第二张卡、线库、撤销、退回。"""
+    """作者全程只点页面、在右边说话：开书、主角、第一张卡、定阶段卡、写两章（第二章是转折点）、收下变化、结束这张卡、改一段、升级为卷、第二张卡、线库、撤销、退回。"""
     app = start(width)
     page, desk = app.page, app.leaf
     app.new_book("山里挖出一座城")
@@ -213,64 +222,42 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     assert "主角这样写，可以吗？" in asked
     app.shot("流程_开完书")
 
-    # 第一张卡，推演停两次：他点停止，AI 停下来问
-    app.new_card("会说话的箱子", "阿吉接了送货的活，货是一只会说话的箱子")
-    teller.ends_at, teller.hold_on = 6, ("deduce_think", 2)
-    teller.odd[("deduce_think", 3)] = thought("桥断了", 走向不同=True)
-    bar = page.locator(".cp-next")
-    app.button("开始推演", bar).click()
-    app.push("欠着三天房钱", "把箱子送到塔顶")
-    assert teller.reached.wait(10)
-    app.shot("流程_正在推")
-    app.button("停止", bar).click()
-    teller.release.set()
-    app.button("继续推演", bar).click()
-    app.push()
-    desk.get_by_text("他怎么办？").wait_for()
-    app.shot("流程_等选")
-    app.say("他小时候是不是怕水")  # 聊别的，不算替他选
-    page.locator(".ch-slip").filter(has_text="他怎么办？").wait_for()
-    app.settle(app.report("推完了"))
+    # 第一张卡：带一个想看的场景；定第一张阶段卡，改一格
+    app.new_card("会说话的箱子", "阿吉接了送货的活，货是一只会说话的箱子", "箱子在集市上骂人")
+    app.next("定阶段卡")
+    app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
+    app.shot("流程_定阶段卡")
+    app.press("确定")
 
-    # 改走向：换一条没选的，先看会连累谁，再接回去
-    app.button("往前看").click()
-    app.button("往前看").click()
-    page.wait_for_timeout(600)
-    page.get_by_role("button", name="第 1 步", exact=False).first.click()
-    page.locator(".rt-panel .rt-opt").nth(1).click()
-    app.button("接回晚一点").click()
-    page.get_by_text("接回以后，后面这几步会受影响：").wait_for()
-    page.locator(".rt-panel textarea").nth(1).fill("想更热闹一点")
-    page.locator(".rt-panel .ui-ai").click()
-    page.locator(".cp-form").wait_for(state="detached")
-    app.settle(app.report("改走向").or_(app.report("推完了").nth(1)))
-
-    # 推完自己归了阶段；拆成两张
-    app.button("收起剧情路线图").click()
-    tiles = page.locator(".cp-tile:not(.cp-tile--ghost)")
-    tiles.locator(".cp-tile__name").filter(has_not_text="未命名").wait_for()
-    assert tiles.count() == 1
-    tiles.first.click()
-    page.locator(".cp-step").nth(2).hover()
-    page.locator(".cp-step__split").nth(1).click()
-    tiles.nth(1).wait_for()
-    page.get_by_text("AI 重写 · 待确认").first.wait_for()  # 名字和介绍由 AI 重写，等他认
-    app.shot("流程_拆开阶段")
-    tiles.nth(1).click()
-    app.button("确认", page.locator(".cp-aside")).click()
-    page.locator(".cp-tile__tag").wait_for(state="detached")
-
-    # 分章，写第 1 章，看它是怎么写出来的；第 2 章从交代里点
-    app.button("规划章节", bar).click()
-    app.settle(app.report("分好章了"))
-    app.button("写第 1 章", bar).click()
-    asked = app.settle(app.report("写好了第 1 章"))
-    assert any("新内容，采纳吗" in x for x in asked)  # 写完带出来的变化、新出场的人
+    # 第 1 章挑一条，看它是怎么写出来的
+    app.next("定第 1 章")
+    ideas = app.idea("chapter_ideas")
+    assert ideas.get_by_label("阶段目标").input_value() == "把箱子送到塔顶"
+    ideas.locator("[data-idea='1'] .ch-ck").click()
+    app.press("确认并写作")
+    app.settle(app.report("写好了第 1 章"))
     page.locator(".cp-process__line").click()
     page.locator(".cp-process__sec[data-sec=changed]").wait_for()
     app.shot("流程_写章过程")
-    app.button("写第 2 章", app.report("写好了第 1 章")).click()
-    app.settle(app.report("写好了第 2 章"))
+
+    # 第 2 章从交代里点：写转折点，先停下来问他怎么选；写完这一章阶段就完了
+    app.button("定第 2 章", app.report("写好了第 1 章")).click()
+    app.idea("chapter_ideas").locator("[data-idea=turn] .ch-ck").click()
+    app.idea("chapter_ideas").locator("[data-idea='3'] .ch-ck").click()
+    app.press("确认并写作")
+    turning = app.idea("turning_point")
+    app.shot("流程_等选")
+    turning.locator("[data-way='2'] .ch-tpo__mk").click()
+    app.press("按此写作")
+    asked = app.settle(app.report("写好了第 2 章"))
+    assert any("新内容，采纳吗" in x for x in asked)  # 阶段写完，新出场的人才拿来问
+
+    # 阶段写完了：下一张先说上一段怎么收的；不往下写了，结束这张故事卡
+    app.next("定阶段卡")
+    assert "写完了，主角的变化" in app.idea("stage_card").inner_text()
+    app.shot("流程_定下一张阶段卡")
+    app.press("结束这张故事卡")
+    app.settle(app.button("新故事卡", page.locator(".cp-next")))
 
     # 交一条意见，只改那一段，看过改前改后再采用
     para = page.locator(".cp-para").nth(1)
@@ -296,9 +283,7 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     page.locator(".vp-text").first.wait_for()
     app.shot("流程_卷纲")
     app.button("＋ 新建故事卡").click()
-    page.locator(".fm-pop textarea").fill("塔里的人不认这只箱子")
-    page.locator(".fm-pop input").fill("塔里不收货")
-    app.button("创建").click()
+    app.fill_story("塔里不收货", "塔里的人不认这只箱子")
     page.locator(".cp-head__name").get_by_text("塔里不收货").wait_for()
 
     # 线库：建一条线，到路线图上把一步归给它，再回来看
@@ -309,7 +294,8 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     app.button("创建").click()
     page.locator(".lp-name").get_by_text("箱子里是谁").wait_for()
     page.locator(".side-row").filter(has_text="会说话的箱子").locator(".side-row__go").click()
-    page.get_by_role("button", name="第 1 步", exact=False).first.click()
+    page.get_by_role("switch", name="剧情路线图").click()
+    page.locator(".rt-mini button").first.click()  # 摊开，选中第 1 步
     page.locator(".rt-panel").get_by_text("箱子里是谁").click()
     page.locator(".rt-panel [aria-pressed=true]").get_by_text("箱子里是谁").wait_for()
     app.button("线库").first.click()

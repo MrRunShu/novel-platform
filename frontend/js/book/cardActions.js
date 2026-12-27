@@ -6,15 +6,15 @@ const STAGE_CELLS = { leadIn: "lead_in", estChapters: "est_chapters" }; // 其�
 
 /**
  * 故事卡页要改书的动作（形状见接线对照 0.5）→ 发给后端。
- * now() 给后端的 { card, route, push } 和 job；返回 perform(动作) => Promise，没做成就抛错。
+ * now() 给后端的 { card, route } 和 job；返回 perform(动作) => Promise，没做成就抛错。
  */
 export function cardActions(book, cardId, now) {
   const url = `/cards/${cardId}`;
   const put = (path, body) => book.change("PUT", path, body);
   const post = (path, body = {}) => book.change("POST", path, body);
   const drop = (path, more) => book.change("DELETE", path, undefined, more);
-  const mode = () => now().push.run?.mode || "ask"; // 上次开推时选的：中途问不问他
-  const reroute = (body) => post(`${url}/push/reroute`, { mode: mode(), ...body });
+  const mode = "ask"; // 重推时拿不准的停下来问他
+  const reroute = (body) => post(`${url}/push/reroute`, { mode, ...body });
   const write = (how) => ({ chapterId }) => post(`${url}/chapters/write`, { items: [{ mode: how, chapter_id: chapterId }] });
   const steps = () => now().route.steps;
   const draftHome = () => now().route.drafts.stages[0].draft_of;
@@ -71,7 +71,7 @@ export function cardActions(book, cardId, now) {
     "delete-stage": ({ stageId }) => drop(`/stages/${stageId}`),
     "edit-draft-stage": editStage,
     "edit-draft-step": editStep,
-    "draft-accept": () => post(`/stages/${draftHome()}/draft/accept`, { mode: mode() }),
+    "draft-accept": () => post(`/stages/${draftHome()}/draft/accept`, { mode }),
     "draft-drop": () => drop(`/stages/${draftHome()}/draft`),
     "edit-stage": editStage,
     "stage-range": ({ stageId, first, last }) => post(`/stages/${stageId}/range`, { first, last }),
@@ -79,7 +79,7 @@ export function cardActions(book, cardId, now) {
     "merge-stage": ({ stageId }) => post(`/stages/${stageId}/merge`),
     "split-stage": ({ stepId }) => post(`${url}/stages/split`, { step_id: stepId }),
     "group-stage": ({ stepIds }) => post(`${url}/stages/group`, { step_ids: stepIds }),
-    "repush-stage": ({ stageId, keepLink }) => post(`/stages/${stageId}/repush`, { mode: mode(), keep_lead: keepLink }),
+    "repush-stage": ({ stageId, keepLink }) => post(`/stages/${stageId}/repush`, { mode, keep_lead: keepLink }),
     "confirm-rewrite": ({ stageId }) => post(`/stages/${stageId}/confirm`),
     "stage-checked": ({ stageId }) => post(`/stages/${stageId}/settle`),
     // 章

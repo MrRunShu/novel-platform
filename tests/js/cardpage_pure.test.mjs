@@ -99,7 +99,7 @@ test("待处理的按钮：和聊天里那张卡同一套回答；要细看、�
   assert.deepEqual(keys({ type: "error" }), ["yes"]);
   assert.deepEqual(keys({ type: "error", no: "手动处理" }), ["yes", "no"]);
   assert.deepEqual(keys({ type: "proposal", more: [{ key: "line", text: "留作故事线" }] }), ["yes", "line", "no"]);
-  for (const type of ["question", "confirm", "push"]) assert.deepEqual(keys({ type }), ["open"]);
+  for (const type of ["question", "confirm", "chapter_ideas"]) assert.deepEqual(keys({ type }), ["open"]);
 });
 
 test("调整走向：能接回紧挨着的下一步；算出重推几步、其中几步已写成章", () => {
@@ -113,36 +113,23 @@ test("正文拆成段：空一行才算一段，和后端一样", () => {
   assert.deepEqual(paragraphs(""), []);
 });
 
-// 底条「下一步」：F1 第 5 节的每一行
-const ask = (over) => nextStep({ card, stages, steps, chapters, run: null, todoCount: 0, viewing: null, ...over });
+// 底条「下一步」：该做什么由后端说，这里只管写成哪句话、几个按钮
+const WRITE = { kind: "write", label: "写第 3 章", text: "写「卡」的第 3 章" };
+const ask = (over) => nextStep({ next: WRITE, steps, chapters, run: null, viewing: null, ...over });
 const keys = (plan) => plan.actions.map((a) => a.key);
 
-test("下一步：空白卡", () => {
-  const plan = ask({ stages: [], steps: [], chapters: [] });
-  assert.deepEqual([plan.text, plan.hint, keys(plan), plan.busy], [NEXT.empty, NEXT.emptyHint, ["add-step", "push"], false]);
+test("下一步：定阶段卡、定下一章、新故事卡，字和按钮都照后端给的；还没读出来不给按钮", () => {
+  for (const next of [{ kind: "stage", label: "定阶段卡", text: "定「卡」的阶段卡" }, { kind: "chapter", label: "定第 4 章", text: "定「卡」的第 4 章写什么" }, { kind: "next_card", label: "新故事卡", text: "「卡」写完了" }]) {
+    const plan = ask({ next });
+    assert.deepEqual([plan.text, plan.actions], [next.text, [{ key: "next", label: next.label, primary: true }]]);
+  }
+  assert.deepEqual(ask({ next: { kind: "busy", label: "", text: "正在起草阶段卡" } }).actions, []);
+  assert.deepEqual(ask({ next: null }).actions, []);
 });
 
-test("下一步：只存了梗概", () => {
-  const plan = ask({ stages: [{ id: "a", premise: "一句话" }], steps: [], chapters: [] });
-  assert.deepEqual([plan.text, keys(plan)], [NEXT.hasPremise(1), ["push"]]);
-});
-
-test("下一步：正在推演、等作者选时没有按钮；等选时不写「正在推演」", () => {
-  const pushing = ask({ run: { kind: "push", state: "running" } });
-  assert.deepEqual([pushing.text, pushing.busy, keys(pushing)], [NEXT.pushing, true, ["stop"]]);
-  assert.deepEqual([pushing.hint, ask({ run: { kind: "push", state: "running", asks: true } }).hint], ["", NEXT.pushingHint]); // 选了完全不问，不说会暂停
+test("下一步：停着等作者选", () => {
   const waiting = ask({ run: { kind: "push", state: "waiting" } });
   assert.deepEqual([waiting.text, waiting.busy, keys(waiting)], [NEXT.waiting, false, ["stop"]]);
-});
-
-test("下一步：推完、有没处理的 → 说有几件，也能直接规划章节", () => {
-  const plan = ask({ card: { phase: "review" }, chapters: [], todoCount: 9 });
-  assert.deepEqual([plan.text, keys(plan), plan.actions[1].label], [NEXT.todo(9), ["push", "plan"], "规划章节"]);
-});
-
-test("下一步：没分章 → 规划章", () => {
-  const plan = ask({ chapters: [] });
-  assert.deepEqual([plan.text, keys(plan)], [NEXT.needPlan(6), ["push", "plan"]]);
 });
 
 test("下一步：该写下一章 → 点一次就写；带「查看上一章」，来源是全部几步", () => {
@@ -170,14 +157,10 @@ test("下一步：看着写完的章 → 还是指向下一章；正在看上一
   assert.deepEqual(keys(ask({ viewing: chapters[1] })), ["write"]);
 });
 
-test("下一步：正在写", () => {
+test("下一步：正在写、正在起草", () => {
   const plan = ask({ run: { kind: "write", state: "running", n: 15, phase: "checking" }, viewing: chapters[2] });
   assert.deepEqual([plan.text, plan.busy, keys(plan)], ["第 15 章 · 正在检查", true, ["stop"]]);
-});
-
-test("下一步：全写完了", () => {
-  const plan = ask({ chapters: chapters.map((c) => ({ ...c, status: "done" })) });
-  assert.deepEqual([plan.text, plan.actions], [NEXT.allDone, []]);
+  assert.equal(ask({ run: { kind: "outline", state: "running", act: "chapter" } }).text, "正在想这一章写什么");
 });
 
 test("正在干的活：每一种都有话说，不认识的种类也不出错", () => {

@@ -81,6 +81,24 @@ const CIRCLED = [..."①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲�
 // 第几张的编号：到 ⑳，再往后写 21、22
 export const circled = (n) => CIRCLED[n - 1] || String(n);
 
+// 阶段卡上的两格，字就是后端存的值
+export const SLOW = "舒缓"; // 舒缓的阶段不设转折点
+export const STAGE_PACES = ["紧凑", "平稳", SLOW].map((x) => ({ value: x, label: x }));
+export const OUTCOMES = ["办成了，还多得了别的", "办成了，但有代价", "没办成，而且更糟", "没办成，却得了别的"]; // 目标最后怎么样了
+
+// 挑引用内容的小窗
+export const REFS = {
+  title: "引用内容",
+  search: "搜伏笔、人物、势力、写过的事",
+  seeds: "伏笔",
+  people: "人物",
+  factions: "势力",
+  told: "写过的事",
+  tiers: { main: "主要人物", minor: "次要人物", tool: "工具人" },
+  none: (q) => `书里没有「${q}」。`,
+  empty: "书里还没有能引用的。",
+};
+
 // AI 正在干的活写成一行：前半句是哪件活、到哪了，后半句是这会儿在做什么。加一种活在 JOBS 里加一行
 export const PHASES = {
   event: "正在构思变故",
@@ -113,11 +131,13 @@ const OPENING = {
   定书名: [6, "定书名"],
 };
 const CLOSING = ["checking", "naming", "recap"]; // 推完了在收尾，不是第几步的事
+const OUTLINE = { stage: "正在起草阶段卡", another_turn: "正在想一个转折点", chapter: "正在想这一章写什么", turn: "正在想转折点怎么选" };
 const JOBS = {
   push: (j) => (CLOSING.includes(j.phase) ? "推演收尾" : COMMON.step(j.n)),
   repush: (j) => `重新推演第 ${j.n} 步`,
   expand: () => "正在展开阶段卡",
   plan: () => "正在规划章节",
+  outline: (j) => OUTLINE[j.act] || "正在构思",
   write: (j) => COMMON.chapter(j.n),
   write_many: (j) => `第 ${j.n} 章（共 ${j.of} 章）`,
   rewrite: (j) => `重写第 ${j.n} 章`,

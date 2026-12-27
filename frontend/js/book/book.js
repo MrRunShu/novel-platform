@@ -169,8 +169,8 @@ export function openBook(id, { changed, moved, said = () => {} }) {
     volume: keyed((volumeId) => get(`/volumes/${volumeId}`)),
     card: keyed(async (cardId) => {
       const url = `/cards/${cardId}`;
-      const [card, route, push] = await Promise.all([url, `${url}/route`, `${url}/push`].map(get));
-      return { card, route, push };
+      const [card, route] = await Promise.all([url, `${url}/route`].map(get));
+      return { card, route };
     }),
     chapter: keyed(async (chapterId) => {
       const url = `/chapters/${chapterId}`;
