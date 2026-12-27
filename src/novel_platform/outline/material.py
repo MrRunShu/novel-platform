@@ -11,10 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.llm.context import joined, section
+from novel_platform.llm.context import joined, section, unlisted
 from novel_platform.llm.loose import tell
 from novel_platform.planning import volume_text
-from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, planted_in, refs_text, unlisted, world
+from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, planted_in, refs_text, world
 from novel_platform.storage import (
     cardstore,
     chapter_notes,
@@ -36,7 +36,6 @@ from novel_platform.storage.timeline import Timeline
 SEED, CHAPTER, STEP = "seed", "chapter", "step"
 _AWAY = 5  # 最近这么多章里没有他，算好久没出场
 _AWAY_TOLD = 8
-_SEEDS_TOLD = 30  # 程序记的没收的伏笔，最多列最近的这么多个
 _CHAPTERS_TOLD = 20  # 这张卡最近的这么多章讲写了什么，更早的只列章名
 
 
@@ -93,7 +92,7 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
     stage = stages[-1] if stages else None
 
     every_seed, away = seeds.open_until(s, moment), _away(s, order, order.until(moment), settings)
-    open_seeds = _seeds_told(every_seed, stage)
+    open_seeds = seeds.shortened(every_seed, seeds.referred(stage["refs"]) if stage else set())
     factions = [x for x in settings.entries if x["kind_id"] == kinds.FACTION]
     numbered = {
         "F": [ids.make_ref(SEED, x["id"]) for x in open_seeds],
@@ -149,14 +148,6 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
     )
     codes = {code: ref for ref, code in code_of.items()}
     return Material(text, stage, codes, {*numbered["F"], *(x["ref"] for x in away)}, settings)
-
-
-def _seeds_told(every: list[dict], stage: dict | None) -> list[dict]:
-    """作者手记的、阶段卡上引用的都列；程序从正文里记的一章就有几个，只列最近的。"""
-    named = set(stage["refs"]) if stage else set()
-    first = [x["id"] for x in every if not x["noted"] or ids.make_ref(SEED, x["id"]) in named]
-    told = {*first, *[x["id"] for x in every if x["id"] not in first][-_SEEDS_TOLD:]}
-    return [x for x in every if x["id"] in told]
 
 
 def _unseen(s: Session, card: Card) -> list[str]:

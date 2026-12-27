@@ -62,7 +62,9 @@ def update_chapter(desk: Desk, chapter_id: str, dropped: list[str]) -> dict:
     line_ids, line_names = {x["name"]: x["id"] for x in open_lines}, {x["id"]: x["name"] for x in open_lines}
     with novels.session(desk.root, desk.novel_id) as s:
         planned = _planned(s, facts)
-        seeds_left = {f"{_SEED_CODE}{n}": x for n, x in enumerate(_seeds_left(s, chapter_id, planned), 1)}
+        every_seed = _seeds_left(s, chapter_id, planned)
+        shown = seeds.shortened(every_seed, _seeds_at_hand(facts))
+        seeds_left = {f"{_SEED_CODE}{n}": x for n, x in enumerate(shown, 1)}
         wanted, scenes = chapter_notes.wanted_before(s, chapter_id), chapter_notes.scenes_left(s, chapter_id)
     free = [x for x in facts.steps if x["line_id"] in (None, *line_names)]
     on_line = {x["n"]: line_names.get(x["line_id"], "") for x in free}
@@ -79,6 +81,7 @@ def update_chapter(desk: Desk, chapter_id: str, dropped: list[str]) -> dict:
         settings=facts.settings,
         others=facts.others,
         seeds=seeds_left,
+        unlisted_seeds=len(every_seed) - len(shown),
         wants={name: wanted[ref] for name, ref in names["人物"].items() if ref in wanted and facts.mentions(ref)},
         scenes=scenes,
     )
@@ -155,6 +158,12 @@ def _seeds_left(s: Session, chapter_id: str, planned: list[dict]) -> list[dict]:
     closing = {x["seed"]["id"] for x in planned if "seed" in x and x["seed"]["closes"]}
     left = seeds.open_until(s, timeline.after_chapter(chapter_id))
     return [x for x in left if x["id"] not in closing and not x["closed_later"]]
+
+
+def _seeds_at_hand(facts: Facts) -> set[str]:
+    """这一章多半会碰到的伏笔（id），再早埋的也要列：它的点提到的，和它在的阶段引用的。"""
+    refs = [ref for x in facts.route.stages if x["id"] in {y["stage_id"] for y in facts.steps} for ref in x["refs"]]
+    return seeds.referred(refs) | {seed["id"] for x in facts.steps for seed in x["recalls"]}
 
 
 def _told_in(s: Session, change: dict, chapter_ids: list[str]) -> bool:

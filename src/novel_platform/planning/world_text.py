@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from novel_platform.llm.context import joined, section
+from novel_platform.llm.context import joined, section, unlisted
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import author_notes, deduction, kinds, lines, novels, setting_view
 from novel_platform.storage.models import Chapter, Seed, Step
@@ -60,11 +60,6 @@ def world(
         section("前面的故事卡", "\n".join([*unlisted(len(before) - len(cards), "张更早的"), *map(_card_line, cards)])),
     )
     return World(settings, text)
-
-
-def unlisted(count: int, what: str) -> list[str]:
-    """名单截短了，说一声还有多少没列：不说，模型会以为就这些。"""
-    return [f"（还有 {count} {what}没列在这里）"] if count > 0 else []
 
 
 def _card_line(card: dict) -> str:

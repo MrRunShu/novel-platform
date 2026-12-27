@@ -37,7 +37,7 @@ def last_stage(s: Session, card_id: str) -> dict | None:
         raise InvalidInput("还有一章定好了没写完，先把它写完，再往下定")
     if no := Timeline(s).unrecorded(card_id):
         raise InvalidInput(
-            f"第 {no} 章的变化还没记上，接着定会不知道那一章发生了什么。先在待处理里点「重试」，记上了再往下定"
+            f"第 {no} 章的变化还没记上，接着定会不知道那一章发生了什么。先在待处理里点「重试」；实在记不上，点「不记了，接着往下」"
         )
     return found.stages[-1] if found.stages else None
 

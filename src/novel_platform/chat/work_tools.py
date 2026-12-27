@@ -178,6 +178,19 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
             return f"替他定下了。{told}", events
         return "替他定下了。", []
 
+    @ctx.tool("没去掉")
+    def skip_record(words: str, card: str = ""):
+        """写完的一章变化没记上，挡着不能往下定，他明明白白说不记了、直接往下时用。先跟他说清：后面的章会不知道那一章变了什么。
+        他只是问怎么回事、想再试一次的，不要用，请他点「重试」。words：他这句话里拍板的那几个字，照抄。card 同 plan_stage。"""
+        if not original(words, ctx.said):
+            raise InvalidInput("words 要从他这句话里照抄。他没有说不记了，就先问他")
+        found = inbox.listing(service, novel_id, ctx.card(card))
+        item = next((x for x in found if x["id"].startswith("update:")), None)
+        if item is None:
+            raise InvalidInput("待处理里没有变化没记上的章")
+        inbox.act(service, novel_id, item["id"], inbox.Reply("no"))
+        return f"{item['title']}，照他说的不记了，可以接着往下定。这一次能撤。", []
+
     @ctx.tool("没开始写")
     def write_chapter(chapter: str = "", wish: str = "", rest: bool = False, card: str = ""):
         """写一章正文。chapter 是哪一章（chapter:…），不填就是下一章；已经写好的会整章重写，没写完的接着写。
@@ -243,6 +256,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         plan_chapter,
         revise_draft,
         settle_draft,
+        skip_record,
         write_chapter,
         revise_text,
         blend_world,

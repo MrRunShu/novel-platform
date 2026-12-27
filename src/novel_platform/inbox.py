@@ -295,16 +295,28 @@ def _not_recorded(now: _Now) -> Iterator[dict]:
             no = order.shown({"id": x.id, "position": x.position})
             more = {
                 "body": _lines(
-                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。", x.update_error
+                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。",
+                    x.update_error,
+                    "重试一直不成，也可以不记：正文不动，只是后面的章不知道这一章变了什么，要紧的得你自己补上。",
                 ),
                 "link": refs.chapter_ref(x.id),
                 "yes": "重试",
+                "no": "不记了，接着往下",
             }
             title = f"第 {no} 章的变化没记上"
             yield _item(f"update:{x.id}", "error", "error", "没做完", title, card_id=x.card_id, **more)
 
 
 def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
+    """yes 再记一次；no 是不记了：去掉没做完的标记，好接着往下定。"""
+    if reply.key == "no":
+        now.service.ensure_card_free(now.novel_id, item["card_id"])
+        with now.deciding(f"{item['title']}，不记了") as change:
+            at = now.service.root, now.novel_id, item["card_id"], _own_id(item)
+            chapterstore.update_chapter(*at, {"update_error": ""})
+        return {"change_id": change.id}
+    if reply.key != "yes":
+        raise InvalidInput("这一件只能重试，或不记了")
     return {"job": now.service.retry_chapter_update(now.novel_id, item["card_id"], _own_id(item))}
 
 

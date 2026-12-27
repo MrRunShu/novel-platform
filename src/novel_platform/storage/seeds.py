@@ -265,6 +265,21 @@ def open_until(s: Session, moment: Moment) -> list[dict]:
     return out
 
 
+_TOLD = 30  # 程序记的，最多列最近的这么多个
+
+
+def shortened(every: list[dict], keep: set[str]) -> list[dict]:
+    """every 是 open_until 的结果，截短了给 AI 看：作者手记的、keep 里的（伏笔 id）都留；程序从正文里记的一章就有几个，只留最近的。"""
+    first = {x["id"] for x in every if not x["noted"] or x["id"] in keep}
+    told = first | {x["id"] for x in [x for x in every if x["id"] not in first][-_TOLD:]}
+    return [x for x in every if x["id"] in told]
+
+
+def referred(refs: list[str]) -> set[str]:
+    """引用里的伏笔的 id。"""
+    return {ids.id_of(x) for x in refs if x.startswith("seed:")}
+
+
 def _check_what(what) -> str:
     what = checks.check_text(what, "埋了什么", checks.TEXT_MAX)
     if not what:

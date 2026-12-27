@@ -9,6 +9,7 @@ from conftest import (
     chat_history,
     chat_send,
     chat_tools,
+    outline_reply,
     update_reply,
 )
 from test_outline import CLEAN, LAST, THREE, Desk, idea, ideas_reply, stage_reply
@@ -111,6 +112,40 @@ def test_a_chapter_whose_changes_are_not_recorded_comes_before_the_next_one(loop
     [item] = b.items("update:")
     b.act(item, "yes")
     assert b.items() == [] and b.next()["kind"] == "chapter" and b.draft("chapter")
+
+
+def _stuck(b) -> dict:
+    """写完一章、变化一直没记上，返回待处理里那一件。"""
+    b.begin()
+    b.model.sides["chapter_update"] = "坏的"
+    b.write_next()
+    [item] = b.items("update:")
+    return item
+
+
+def test_he_can_go_on_without_recording_and_take_that_back(loop):
+    b = loop
+    item = _stuck(b)
+    b.act(item, "yes")
+    assert (item["yes"], item["no"]) == ("重试", "不记了，接着往下") and "后面的章不知道" in item["body"]
+    said = b.call("POST", f"/cards/{b.card}/outline", {"kind": "chapter"}, status=400)["detail"]
+    assert "不记了，接着往下" in said
+    b.act(item, "own", status=400)
+    done = b.act(item, "no")
+    assert b.items() == [] and b.next()["label"] == "定第 2 章"
+    assert b.call("POST", f"/changes/{done['change_id']}/undo", {})["done"]
+    assert b.items("update:") == [item] and b.next()["text"].startswith("第 1 章的变化还没记上")
+    b.act(item, "no")
+    assert b.draft("chapter")
+
+
+def test_saying_so_in_chat_skips_it_too(loop):
+    b = loop
+    _stuck(b)
+    skip = chat_tools(b.svc, b.nid, f"card:{b.card}", said="算了，不记了，往下写吧")["skip_record"].func
+    assert "他没有说不记了" in skip(words="别管它")[0] and b.items("update:")
+    assert "不记了" in skip(words="不记了")[0] and b.items() == []
+    assert "没有变化没记上的章" in skip(words="不记了")[0]
 
 
 def test_a_draft_made_before_a_rewrite_cannot_be_settled_over_a_failed_update(b):
@@ -297,6 +332,29 @@ def test_the_material_does_not_grow_without_end_and_says_what_it_left_out(d):
     d.ask("chapter")
     sent = d.model.asked("chapter_ideas")[-1]
     assert "- 卡：（只列最后 3 章，前面还有 20 章）他走了20里。他走了21里。他走了22里。" in sent
+
+
+def test_the_update_lists_old_seeds_only_when_this_chapter_may_touch_them(b):
+    first = b.written("一")
+
+    def plant(s):
+        return [seeds.add(s, f"记的{n}号", first, noted=True) for n in range(35)]
+
+    planted = b.do(plant)
+    b.do(seeds.add, "他手记的", first)
+    b.do(route.edit_stage, b.stage, {"refs": [f"seed:{planted[0]}"]}, route.USER)
+    second = b.plan({"event": "认出那把刀", "recalls": [planted[1]]})
+    b.do(seeds.set_on_step, b.points(second)[0]["id"], [], [planted[2]])
+    closed = {"编号": "F2", "怎么收的": "认出来了", "原文": "船家收了刀。"}
+    plan = {"编号": 1, "写出来了": True, "原文": "船家收了刀。"}
+    b.write(outline_reply("二"), TEXT, update_reply(收了=[closed], 打算对照=[plan]))
+    sent = b.model.calls[2][1]
+    told = _seeds_in(sent)
+    assert told[0] == "（还有 2 个更早的没列在这里）" and len(told) == 1 + 2 + 30 + 1
+    assert told[1].startswith("- F1：记的0号") and told[2].startswith("- F2：记的1号")
+    assert "记的3号" not in sent and "记的4号" not in sent and any("他手记的" in x for x in told)
+    assert "收掉伏笔：记的2号" in sent
+    assert [b.cells(Seed, x, "closed_chapter_id") for x in planted[:3]] == [None, second, second]
 
 
 def test_a_seed_whose_chapter_is_gone_never_says_chapter_zero(d):
