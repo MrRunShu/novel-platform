@@ -28,15 +28,16 @@ export const tagsOf = ({ kinds, viewpoint }) => kinds.map((kind) => ({ kind, tex
 
 // 清单里一行右边的几个记号：往目标走了一步、挂着哪几种插曲。种类重复的只留一个
 export function marksOf(chapter) {
-  const kinds = chapter.asides.flatMap((q) => q.kinds);
+  const kinds = [...chapter.kinds, ...chapter.asides.flatMap((q) => q.kinds)];
   return [...(chapter.rise ? [GOAL] : []), ...new Set(kinds)];
 }
 
-// 「这一章写什么」那一行收着时写的几件：这一章的主要一件，加头两条插曲。turning 是转折点
+// 「这一章写什么」那一行收着时写的几件：这一章的主要一件，加头两条插曲；只有插曲的一章就写插曲。turning 是转折点
 export function pointsOf(chapter) {
-  const main = { text: chapter.point || chapter.title, turning: chapter.turning, tags: chapter.rise && !chapter.turning ? [{ kind: GOAL, text: "" }] : [] };
+  const goal = chapter.rise && !chapter.turning ? [{ kind: GOAL, text: "" }] : [];
+  const main = { text: chapter.point || chapter.title, turning: chapter.turning, tags: [...goal, ...tagsOf(chapter)] };
   const asides = chapter.asides.slice(0, 2).map((q) => ({ text: q.text, turning: false, tags: tagsOf(q) }));
-  return chapter.rise || chapter.turning || !asides.length ? [main, ...asides] : asides;
+  return chapter.bare && asides.length ? asides : [main, ...asides];
 }
 
 // 正文拆成段：空一行是一段，和后端的分法一样（改一段、写意见都说「第几段」）

@@ -185,3 +185,9 @@ test("最后一个终点左边挨着转折点建议、右边空着：字往右�
   assert.ok(suggestion);
   assert.deepEqual([ends[0].side, ends[0].fade, ends[0].most], ["after", 1, 0]);
 });
+
+test("一章只写一条插曲：后端把它记成主要的，照样当插曲画；往目标走的、转折点、他自己写的不算", () => {
+  const chapters = storyOf(routeOf([[1, { kinds: ["关系"] }], [1, { kinds: ["麻烦"], advance: true }], [1, { kinds: ["见闻"], turning: true }], [1, {}, [{}]]], [stage(1)])).chapters;
+  assert.deepEqual(chapters.map((c) => c.asides.map((q) => q.id)), [["p1"], [], [], ["a4-0"]]);
+  assert.deepEqual(chapters.map((c) => c.bare), [true, false, false, false]);
+});

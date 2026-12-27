@@ -9,6 +9,8 @@ const SLOW = "舒缓";
 export const cut = (text, n) => (Array.from(text).length > n ? Array.from(text).slice(0, n - 1).join("") + "…" : text);
 const unstop = (text) => text.replace(/[。\s]+$/, "");
 const isPerson = (x) => x.ref.startsWith("person:");
+// 一件事算不算插曲：后端把一章的头一件都记成主要的，可他只挑了一条插曲来写时，那一件本身就是插曲
+const isAside = (s) => s.aside || (s.kinds.length > 0 && !s.advance && !s.turning);
 const uniqueRefs = (list) => [...new Map(list.map((x) => [x.ref, x])).values()];
 
 function toAside(step, chapter, seen) {
@@ -47,7 +49,7 @@ function toStage(g, names) {
  * route 是后端那一份；writing 是正在写的那一章的 id；finished 是作者说过这张故事卡写完了；draft 是右边正摆着的草稿 { kind, name }；
  * firstNo 是这张卡的头一章在全书是第几章：章自己带着号，一章都还没有时才用得上。
  * → { stages, chapters, next, ended, last }
- *   chapters  { id, no, stageId, state: done｜writing｜broken｜empty, title, point 这一章那件事的一句话, content, rise 往目标走了一步, level 走到第几格,
+ *   chapters  { id, no, stageId, state: done｜writing｜broken｜empty, title, point 这一章那件事的一句话, content, rise 往目标走了一步, kinds 主要那件挂的种类, bare 这一章只有插曲, level 走到第几格,
  *               turning, choice, options, effect, lineId, plants, closes, people, asides }
  *   next      前面都写完了，还没定的下一章 { no, chapterId 后端已经占了位的那一章, turning 它就是转折点, label }；不该有就是 null
  *   ended     眼下这个阶段写完了；last 是最后一张阶段卡
@@ -75,6 +77,9 @@ export function storyOf(route, { writing = "", finished = false, draft = null, f
       point: unstop(first?.event_short || first?.event || ""),
       content: main.map((s) => s.event).join("\n"),
       rise,
+      kinds: [...new Set(main.flatMap((s) => s.kinds))],
+      viewpoint: main.find((s) => s.viewpoint)?.viewpoint || "",
+      bare: own.length > 0 && own.every(isAside),
       level,
       turning: main.some((s) => s.turning),
       choice: first?.choice || "",
@@ -84,7 +89,7 @@ export function storyOf(route, { writing = "", finished = false, draft = null, f
       plants: main.flatMap((s) => s.plants),
       closes: main.flatMap((s) => s.closes),
       people: c.people,
-      asides: state === "done" ? own.filter((s) => s.aside).map((s) => toAside(s, c, seen)) : [],
+      asides: state === "done" ? own.filter(isAside).map((s) => toAside(s, c, seen)) : [],
       settled: own.length > 0,
       stepIds: c.step_ids,
     };

@@ -52,12 +52,14 @@ export default {
       const sure = await ask({ title: REMOVING.chapterTitle(no), gone: REMOVING.chapter(status !== "planned"), note: REMOVE.final, action: REMOVE.action.chapter, work });
       if (sure) dropDrafts("chapter:" + id);
     }
-    // 重写是把这一章现在的字换掉，先说清；写完再说在哪能撤
+    // 重写是把这一章现在的字换掉：有他亲手改过的，先问一句；写完再说在哪能撤
     const rewriting = ref("");
     async function rewrite(action) {
       const { no } = chapterOf(action.chapterId);
       const work = () => act.value(action);
-      const sure = await ask({ title: DESK.rewriteTitle(no), gone: DESK.rewriteGone, kept: DESK.rewriteKept, note: DESK.rewriteNote, action: DESK.rewrite, plain: true, work });
+      const { hand_edited: edited } = await book.get(`/chapters/${action.chapterId}`);
+      if (!edited) await work();
+      const sure = !edited || await ask({ title: DESK.rewriteTitle(no), gone: DESK.rewriteGone, kept: DESK.rewriteKept, note: DESK.rewriteNote, action: DESK.rewrite, plain: true, work });
       if (!sure) throw Object.assign(new Error("取消"), { quiet: true }); // 没重写：改过的那段话还留着
       rewriting.value = action.chapterId;
       return true;

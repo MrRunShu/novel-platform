@@ -19,6 +19,12 @@ def written_by(root: Path, novel_id: str, chapter: dict) -> list[str]:
     return [next(known)["author"] if has_words else "user" for has_words in marked]
 
 
+def hand_edited(root: Path, novel_id: str, chapter: dict) -> bool:
+    """这一章有没有作者亲手写过、改过的段。只有标点的段（分隔用的「……」）说不准是谁的，不算。"""
+    blocks = zip(split(chapter["body"]), written_by(root, novel_id, chapter), strict=True)
+    return any(author == "user" and any(ch.isalnum() for ch in text) for text, author in blocks)
+
+
 def locate(blocks: list[str], index: int, before: str) -> int | None:
     """作者看到的第 index 段现在是第几段：前面多出、少了几段也找得到。改过了、有好几段一模一样说不准，是 None。"""
     if index < len(blocks) and blocks[index] == before.strip():

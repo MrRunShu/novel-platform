@@ -546,8 +546,7 @@ def _waiting(now: _Now) -> Iterator[dict]:
     with now.session() as s:
         in_push = {x for run_id in now.pushing.values() for x in deduction.row(s, run_id).progress.get("lines", [])}
         found = [x for x in pending.waiting(s) if x["card_id"] not in now.pushing and x["id"] not in in_push]
-    # 开书最后会问「整套这样定可以吗」，走到那之前不先一条条摆出来
-    if now.opening["step"] and (now.opening_form or now.service.jobs.holder(now.novel_id, now.novel_id)):
+    if _opening_goes_on(now):  # 开书最后会问「整套这样定可以吗」，走到那之前不先一条条摆出来
         found = [x for x in found if x["card_id"]]
     for card_id in dict.fromkeys(x["card_id"] for x in found):
         mine = [x for x in found if x["card_id"] == card_id]
@@ -561,6 +560,14 @@ def _waiting(now: _Now) -> Iterator[dict]:
         mark = _mark([(x["id"], x["text"]) for x in mine])
         what = "改动" if all(x["revised"] for x in mine) else "新内容"
         yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样{what}，采纳吗？", **more)
+
+
+def _opening_goes_on(now: _Now) -> bool:
+    """开书没走完，也没停下。一件活刚做完、下一件还没接上的那一瞬间也算：不然新设定会冒出来又收回去。"""
+    form, job = now.opening["question"], now.opening["job"]
+    if not now.opening["step"] or (form and form["paused"]):
+        return False
+    return bool(form) or (job is not None and job["state"] not in job_store.UNFINISHED)
 
 
 def _tell_waiting(now: _Now, item: dict, reply: Reply) -> dict:
@@ -606,6 +613,7 @@ def _revised(now: _Now) -> Iterator[dict]:
             "diff": diff,
             "work": True,
             "yes": "采用",
+            "no": "保留原文",
         }
         yield _item(f"rework:{found['id']}", "decision", "proposal", "改正文", f"照意见改好了 {len(diff)} 段", **more)
 

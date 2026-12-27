@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { castOf, changedParagraphs, chapterGroups, countWords, inboxRows, marksOf, paragraphs, pointsOf, revisionsOn, seedsOf } from "../../frontend/js/cardpage/model.js";
 import { circled, jobText } from "../../frontend/js/labels/base.js";
 
-const chapter = (no, stageId, more = {}) => ({ id: "c" + no, no, stageId, state: "done", title: "章" + no, rise: false, turning: false, asides: [], people: [], ...more });
+const chapter = (no, stageId, more = {}) => ({ id: "c" + no, no, stageId, state: "done", title: "章" + no, rise: false, turning: false, kinds: [], bare: false, asides: [], people: [], ...more });
 const storyOf = (chapters, stages) => ({ chapters, stages: stages.map((id, i) => ({ id, no: i + 1, name: id })) });
 const many = (n, stageId, from = 1) => Array.from({ length: n }, (_, i) => chapter(from + i, stageId));
 
@@ -33,8 +33,10 @@ test("一章右边的记号：往目标走了一步，加上挂着的几种，�
 test("「这一章写什么」那一行：推进了目标、是转折点的写章名；平淡的一章只写插曲；他人视角写明是谁", () => {
   const asides = [{ text: "派人打听他", kinds: ["他人视角"], viewpoint: "苏清月" }, { text: "吃饭", kinds: ["日常"] }, { text: "第三条", kinds: ["日常"] }];
   assert.deepEqual(pointsOf(chapter(1, "a", { rise: true, asides })).map((p) => p.text), ["章1", "派人打听他", "吃饭"]);
-  assert.deepEqual(pointsOf(chapter(1, "a", { asides })).map((p) => p.tags[0]), [{ kind: "他人视角", text: "苏清月视角" }, { kind: "日常", text: "" }]);
+  assert.deepEqual(pointsOf(chapter(1, "a", { bare: true, asides })).map((p) => p.tags[0]), [{ kind: "他人视角", text: "苏清月视角" }, { kind: "日常", text: "" }]);
   assert.deepEqual(pointsOf(chapter(1, "a", { turning: true })), [{ text: "章1", turning: true, tags: [] }]);
+  assert.deepEqual(pointsOf(chapter(1, "a", { asides })).map((p) => p.text), ["章1", "派人打听他", "吃饭"]); // 他自己写的那件没有种类，也不能丢
+  assert.deepEqual(pointsOf(chapter(1, "a", { rise: true, kinds: ["麻烦"] }))[0].tags.map((t) => t.kind), ["阶段目标", "麻烦"]);
   assert.deepEqual(pointsOf(chapter(1, "a")).map((p) => p.text), ["章1"]);
   assert.deepEqual(pointsOf(chapter(1, "a", { turning: true, point: "他撞上一队兵" })).map((p) => p.text), ["他撞上一队兵"]); // 知道出了什么事，就不重复章名
 });

@@ -257,7 +257,8 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     assert any("新内容，采纳吗" in x for x in asked)  # 阶段写完，新出场的人才拿来问
 
     # 阶段写完了：下一张先说上一段怎么收的；不往下写了，结束这张故事卡
-    app.next("定下一张阶段卡")
+    app.button("总览").first.click()
+    app.button("定阶段卡", page.locator(".op-next__row"), exact=False).click()  # 总览上的按钮不光过来，还真的开始定
     assert "写完了，主角的变化" in app.idea("stage_card").inner_text()
     app.shot("流程_定下一张阶段卡")
     app.press("结束这张故事卡")

@@ -20,7 +20,7 @@ export default {
     rename: { type: Function, required: true }, // (新书名) => Promise
     create: { type: Function, required: true }, // ({ kind: "card"｜"volume", premise, name }) => Promise
   },
-  emits: ["go", "inbox", "retry"], // go 带引用：card:id｜volume:id｜page:world｜page:lines｜page:read，和「下一步」的 target
+  emits: ["next", "go", "inbox", "retry"], // next 是点了「下一步」的按钮：真的开始做； go 带引用：card:id｜volume:id｜page:world｜page:lines｜page:read，和「下一步」的 target
   setup: () => ({ whenText, COMMON, OVER }),
   template: `
     <main class="op">
@@ -39,7 +39,7 @@ export default {
         <section class="op-lead">
           <div class="op-next"><span class="ui-kick op-kick">{{ COMMON.nextStep }}</span>
             <button type="button" class="op-next__title" :title="overview.next.full" @click="$emit('go', overview.next.target)">{{ overview.next.title }}</button>
-            <div class="op-next__row"><button type="button" class="ui-b1" @click="$emit('go', overview.next.target)">{{ overview.next.button }}<span class="op-next__go" aria-hidden="true">›</span></button>
+            <div class="op-next__row"><button type="button" class="ui-b1" @click="$emit('next')">{{ overview.next.button }}<span class="op-next__go" aria-hidden="true">›</span></button>
               <span v-if="overview.next.sub" class="op-next__sub" :title="overview.next.sub">{{ overview.next.sub }}{{ overview.next.at ? '，' + whenText(overview.next.at, { detail: true }) : '' }}</span></div></div>
           <div class="op-wait"><button v-if="overview.waiting" type="button" class="op-wait__box" @click="$emit('inbox')"><span class="ui-kick op-kick">{{ OVER.waiting }}</span>
             <span class="op-big"><b class="ui-num op-wait__n">{{ overview.waiting }}</b><span>{{ OVER.waitingUnit }}</span><span class="ui-sp"></span><span class="op-wait__see">{{ COMMON.see }}</span></span></button></div>
