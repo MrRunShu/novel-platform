@@ -305,6 +305,18 @@ def test_a_settled_stage_gets_a_turning_point_or_is_ended_from_the_page(b):
     assert b.items() == [] and b.next()["kind"] == "stage"
 
 
+def test_every_cell_of_a_settled_stage_can_be_edited_from_the_map(b):
+    b.begin()
+    stage = b.route()["stages"][0]
+    cells = {"situation": "船沉了", "goal": "先上岸", "pace": "平稳", "ending": "上了岸", "outcome": "办成了，但有代价"}
+    b.call("PUT", f"/stages/{stage['id']}", cells | {"turns": [{"text": "船家认得他", "chapter_id": None}]})
+    now = b.route()["stages"][0]
+    assert {k: now[k] for k in cells} == cells and [x["text"] for x in now["turns"]] == ["船家认得他"]
+    b.call("PUT", f"/stages/{stage['id']}", {"pace": "舒缓"})
+    assert b.route()["stages"][0]["turns"] == []
+    b.call("PUT", f"/stages/{stage['id']}", {"outcome": "还行"}, status=400)
+
+
 def test_a_broken_or_interrupted_draft_is_taken_up_again_from_the_inbox(b):
     b.begin()
     b.model.sides["chapter_ideas"] = "坏的"
