@@ -24,8 +24,9 @@ from novel_platform.errors import AgentOutputError, InvalidInput, NovelPlatformE
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
+from novel_platform.planning.chapters import needs_story
 from novel_platform.stopping import Stopped
-from novel_platform.storage import cardstore, changelog, changes, chapterstore, mdsections, novels, refs
+from novel_platform.storage import cardstore, changelog, changes, chapterstore, mdsections, novels, refs, stage_end
 from novel_platform.storage import jobs as store
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import polish, review
@@ -67,13 +68,8 @@ def _order(service: "Service", novel_id: str, card_id: str, item: dict) -> Order
             raise InvalidInput("这一章不是下一个要写的章，请先写前面的章")
         if chapter["status"] == chapterstore.PARTIAL:
             mode = "continue"
-        elif not chapter["story"]:
-            raise InvalidInput("这一章还没有写要讲什么，请先写一段，或先分章")
-        elif chapter["out_of_date"]:
-            raise InvalidInput(
-                f"剧情改过，第 {chapter['position']} 章的章纲跟不上了，先不写。请重新分章；"
-                "这一章要是你改过的，重新分章不会动它，请自己改一下章纲"
-            )
+        else:
+            needs_story(service, novel_id, card_id, chapter["id"])  # 写不出那段话的当场报错；要写的动笔前再写
     else:
         if chapter_id is None:
             raise InvalidInput(f"{mode} 要给 chapter_id")
@@ -135,6 +131,8 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
             if not chapterstore.read_work(*desk.at, chapter_id)["checked"]:
                 notes = polish.polish_chapter(desk, chapter_id)
             desk.job.progress("updating")
+            with desk.job.saving(), novels.session(desk.root, desk.novel_id) as s:
+                stage_end.end_with(s, chapter_id)  # 更新时要先知道阶段写完了：变了又变回去的才不拿去问作者
             proposed = update_chapter(desk, chapter_id)
         except Stopped:
             raise
@@ -353,7 +351,7 @@ def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
             now = {"mode": FINISH, "was": now.get("was", now["mode"]), "chapter_id": chapter["id"]}
         elif chapter["status"] == chapterstore.PARTIAL:
             now = {**now, "mode": "continue"}
-        elif chapter["story_synced"]:
+        elif chapter["story_synced"] and not chapter["out_of_date"]:
             now = {**now, "thought": detail.get("thought", ""), "looked": detail.get("looked", [])}
     todo = [now, *later] if now else []
     same = {"rest": detail["rest"], "auto": detail["auto"], "relay": detail.get("relay", "")}

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.parsing import NonEmptyStr, validate
 from novel_platform.storage import (
+    cardstore,
     chapterstore,
     issues,
     novels,
@@ -31,20 +32,24 @@ SEED_OPEN = "伏笔没收"  # 问题表里的种类
 
 
 def due(root: Path, novel_id: str, card_id: str, chapter_id: str) -> tuple[str | None, bool]:
-    """刚写完这一章以后该看什么：(整个写完了的阶段 id, 整张卡是不是写完了)。还有步没分到章里的，不算写完。
-    阶段只有一章的不用连起来读。"""
+    """刚写完这一章以后该看什么：(写完了的阶段 id, 整张卡是不是写完了)。"""
     with novels.session(root, novel_id) as s:
         found = route.look(s, card_id)
-
-    def finished(stage_id: str | None) -> bool:
-        """不给阶段就是整张卡。"""
-        chapters = [x for x in found.chapters if stage_id in (None, x["stage_id"])]
-        steps = [x for x in found.steps if stage_id in (None, x["stage_id"])]
-        return all(x["status"] == chapterstore.DONE for x in chapters) and all(x["chapter_ids"] for x in steps)
-
     stage_id = next(x["stage_id"] for x in found.chapters if x["id"] == chapter_id)
-    several = sum(x["stage_id"] == stage_id for x in found.chapters) > 1
-    return stage_id if stage_id and several and finished(stage_id) else None, finished(None)
+    whole = ready(root, novel_id, card_id)
+    return stage_id if stage_id and ready(root, novel_id, card_id, stage_id) else None, whole
+
+
+def ready(root: Path, novel_id: str, card_id: str, stage_id: str | None = None) -> bool:
+    """这个阶段（不给就是整张卡）能不能连起来读了：作者定了写到这里结束，章也都写完了。阶段只有一章的不用连起来读。"""
+    with novels.session(root, novel_id) as s:
+        found, finished = route.look(s, card_id), cardstore.card_row(s, card_id).finished
+    if stage_id is None:
+        ended, least, chapters = finished, 1, found.chapters
+    else:
+        ended, least = next(x["ended"] for x in found.stages if x["id"] == stage_id), 2
+        chapters = [x for x in found.chapters if x["stage_id"] == stage_id]
+    return ended and len(chapters) >= least and all(x["status"] == chapterstore.DONE for x in chapters)
 
 
 def finished_chapters(root: Path, novel_id: str, card_id: str) -> list[dict]:

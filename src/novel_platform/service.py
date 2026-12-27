@@ -18,6 +18,7 @@ from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
     cardstore,
     changes,
+    chapter_notes,
     chapter_plans,
     chapterstore,
     chat_sessions,
@@ -140,6 +141,7 @@ class Service:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""
         self.ensure_card_free(novel_id, card_id)
         with novels.session_with_files(self.root, novel_id) as (s, _):
+            chapter_notes.drop(s, chapter_id)  # 从它的正文里记下的跟着没，不当成有事没讲到
             chapter_plans.report_untold(s, card_id, chapter_id)
             chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 

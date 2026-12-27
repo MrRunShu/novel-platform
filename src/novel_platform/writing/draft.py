@@ -18,7 +18,17 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.planning.chapters import sync_outline
 from novel_platform.stopping import Stopped
-from novel_platform.storage import authors, cardstore, changelog, chapterstore, mdsections, novels, proposals, refs
+from novel_platform.storage import (
+    authors,
+    cardstore,
+    changelog,
+    chapter_notes,
+    chapterstore,
+    mdsections,
+    novels,
+    proposals,
+    refs,
+)
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import BLOCK, TARGET_WORDS
 from novel_platform.writing.desk import Desk
@@ -60,7 +70,9 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
     try:
         for task in (Task.WRITING, Task.REVIEW, Task.AFTER):  # 不能写完了才发现审核用的那家没连上
             desk.model(task)
-        sync_outline(desk.job, desk.service, desk.card_id, order.chapter_id, desk.call)
+        going_on = order.mode == "continue"
+        sync_outline(desk.job, desk.service, desk.card_id, order.chapter_id, desk.call, going_on=going_on)
+        order.chapter = chapterstore.read_card_chapter(*desk.at, order.chapter_id)  # 那段话可能刚写出来
         draft.material = _think(desk, order)
         thinking = {"thought": draft.material.thought, "looked": draft.material.looked}
         desk.job.progress("writing", target_words=TARGET_WORDS, **thinking)
@@ -187,6 +199,7 @@ class _Draft:
         if self._order.mode != "new":  # 旧正文的待确认提议作废，已确认记录的位置也对不上新正文了
             with novels.session(desk.root, desk.novel_id) as s:
                 proposals.drop_proposals(s, [self._order.chapter_id], clear_positions=True)
+                chapter_notes.drop(s, self._order.chapter_id)
 
     def land(self, title: str, body: str, change: changelog.Change) -> None:
         """正文齐了：存成写完的章，标上后面的事没做完，活同时换到查这一步。"""

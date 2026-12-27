@@ -263,9 +263,11 @@ def set_synced(s: Session, chapter_id: str, end_state: str) -> None:
 
 
 def set_story(s: Session, chapter_id: str, story: str, end_state: str) -> None:
-    """AI 照现在的步重写了那段话。"""
+    """AI 照现在的步写了那段话。还没写的章就不算跟不上了；写过正文的，正文还是旧的，重写了才算。"""
     row = s.get(Chapter, chapter_id)
     row.story = check_text(story, "章纲", STORY_MAX)
+    row.out_of_date = row.out_of_date and row.status != PLANNED
+    row.touched = [x for x in row.touched if x != "story"]  # 作者清空过它，现在这一段不是他写的
     set_synced(s, chapter_id, end_state)
 
 

@@ -1148,7 +1148,7 @@ def test_middle_chapter_input_has_only_what_the_bundle_allows(tmp_path):
 def test_new_needs_a_chapter_with_an_outline(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
     chapterstore.add_planned_chapter(svc.root, nid, fake_id("abc"))  # 没写要讲什么
-    with pytest.raises(InvalidInput, match="还没有写要讲什么"):
+    with pytest.raises(InvalidInput, match="请先定这一章写什么"):
         _write(svc, nid)
     _released(svc, nid)
 

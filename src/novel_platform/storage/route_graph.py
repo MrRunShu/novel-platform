@@ -124,8 +124,9 @@ class Route:
             follows, now = self._footing(step, held)
             why = [self._why(x, now[x["ref"]]) for x in step["leans"] if not fits(x, now[x["ref"]])]
             if follows not in step["follows"]:
-                n = step["n"] - 1
-                why.insert(0, f"前一步（第 {n} 步）和写它时不一样了" if n else "它前面的步没有了")
+                previous = self._leading(step)
+                changed = previous and f"前一步（第 {previous['n']} 步）和写它时不一样了"
+                why.insert(0, changed or "它前面的步没有了")
             if why:
                 out[step["id"]] = why
             _take(held, step)
@@ -137,8 +138,11 @@ class Route:
         return self._footing(step if leans is None else {**step, "leans": leans}, self._held(step["n"] - 1))
 
     def _footing(self, step: dict, held: dict[str, list[dict]]) -> tuple[str, dict]:
-        previous = self.steps[step["n"] - 2] if step["n"] > 1 else None
-        return outcome(previous), {x["ref"]: self._state(x, step, held) for x in step["leans"]}
+        return outcome(self._leading(step)), {x["ref"]: self._state(x, step, held) for x in step["leans"]}
+
+    def _leading(self, step: dict) -> dict | None:
+        """这一步接着的那一步。插曲只是挂在章上，后面的步不接着它：多一个、少一个都不算前一步变了。"""
+        return next((x for x in reversed(self.steps[: step["n"] - 1]) if not x["aside"]), None)
 
     def without(self, first_id: str, last_id: str, *, still: list[dict] = ()) -> "Route":
         """拿掉这一段以后的图，不碰库；still 是那里还留着的步。动手之前先看会连累谁：route.without(4, 8).affected()。"""

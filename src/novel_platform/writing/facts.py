@@ -27,6 +27,7 @@ class Facts:
         named = _labels(list(things.values()))
         told = [ref for ref, x in things.items() if ref in asked or x["name"] in body]
         self.settings = "\n\n".join(called(named[ref], things[ref]["name"], view.text([ref])) for ref in told)
+        self._told = {ref for ref, x in things.items() if x["name"] in body}
         self.others = [label for ref, label in named.items() if ref not in told]
         self.names = {
             "人物": {named[p["ref"]]: p["ref"] for p in view.people},
@@ -39,6 +40,10 @@ class Facts:
         self.withheld = [self.route.name(ref) for ref in withheld]
         kept = [things[ref]["secret"] for ref in told if things[ref].get("secret")]
         self.hidden = [self.secrets, *kept, *self.withheld]  # 写和改不该知道的文字
+
+    def mentions(self, ref: str) -> bool:
+        """正文里提到了这个人、这样设定没有。"""
+        return ref in self._told
 
     def planned(self) -> list[str]:
         """这一章的步打算带来的变化，一句一条。"""

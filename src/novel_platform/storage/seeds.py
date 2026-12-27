@@ -2,7 +2,7 @@
 
 planted 为假的只是打算埋的：推演记在步上（step_id），那一步拿掉、重推了就跟着没。写进正文以后 planted 为真，位置看章。
 收没收只看 closed_chapter_id（is_closed）；close_step_id、close_chapter_id 是打算收在哪。写进这几格的有三处：推演（set_on_step）、
-写后更新对着正文（check_off），和作者自己（add、edit、close、reopen）。作者改过的就不再算程序记的（noted 变假）。
+写后更新对着正文（check_off，和带 noted 的 add、close），和作者自己（add、edit、close、reopen）。作者改过的就不再算程序记的（noted 变假）。
 
 收 Session 的函数在调用方的事务里做。
 """
@@ -16,7 +16,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import chapterstore, checks, ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Line, Seed, Step, StepChapter
-from novel_platform.storage.timeline import Timeline
+from novel_platform.storage.timeline import Timeline, after_chapter
 
 CODE_PREFIX = "S"  # 给 AI 看的没收伏笔清单里的短编号 S1、S2……
 _NOT_WRITTEN = "这一章还没写。伏笔要写进正文才算埋下，等写完再记"
@@ -210,16 +210,52 @@ def planned_in(s: Session, chapter_id: str) -> list[dict]:
     return out
 
 
-def check_off(s: Session, chapter_id: str, planned: dict, written: bool) -> None:
-    """planned_in 的一笔在这一章写出来了没有。没写出来的退回打算：这一章重写过，上一稿里也许有过。"""
+def check_off(s: Session, chapter_id: str, planned: dict, written: bool, quote: str = "") -> None:
+    """planned_in 的一笔在这一章写出来了没有，quote 是正文原句。没写出来的退回打算：这一章重写过，上一稿里也许有过。
+    原来就没有打算在哪一步埋的（作者手记的、程序从正文里记的）、已经在别的章收了的，不退：退了就哪里都看不到它了。"""
     seed = s.get_one(Seed, planned["id"])
     if planned["closes"]:
         seed.closed_chapter_id = chapter_id if written else None
         seed.closed_text = seed.closed_text if written else ""
     elif written:
-        seed.planted, seed.chapter_id = True, chapter_id
-    else:
+        seed.planted, seed.chapter_id, seed.quote = True, chapter_id, quote
+    elif seed.step_id and seed.closed_chapter_id in (None, chapter_id):
         seed.planted = False
+
+
+def drop_noted(s: Session, chapter_id: str) -> None:
+    """这一章要重写、重新记：程序从上一稿里记下的伏笔拿掉，程序看出来在这一章收了的又算没收。
+    作者改过的、挂了线的、别的章收了或打算收的留着。"""
+    planned = {x["id"] for x in seeds_of_chapters(s, [chapter_id])[chapter_id]["close"]}
+    for seed in s.scalars(select(Seed).where(Seed.closed_chapter_id == chapter_id, Seed.id.not_in(planned))):
+        seed.closed_chapter_id, seed.closed_text = None, ""
+    for seed in untouched(s, chapter_id):
+        s.delete(seed)
+    s.flush()
+
+
+def untouched(s: Session, chapter_id: str) -> list[Seed]:
+    """程序从这一章里记下、别处还没用上的。"""
+    return [
+        x
+        for x in s.scalars(select(Seed).where(Seed.chapter_id == chapter_id, Seed.noted, Seed.line_id.is_(None)))
+        if not {x.closed_chapter_id, x.close_chapter_id, x.close_step_id} - {None, chapter_id}
+    ]
+
+
+def open_after(s: Session, chapter_id: str) -> list[dict]:
+    """写完这一章时，正文里埋下了、还没收的 [{id, what, label 埋在哪}]，先埋的在前。后面的章才埋的不在内，
+    打算就在这一章收的也不在内：那些由 planned_in 列。"""
+    order = Timeline(s)
+    until = order.until(after_chapter(chapter_id))
+    planned = {x["id"] for x in seeds_of_chapters(s, [chapter_id])[chapter_id]["close"]}
+    rows = s.scalars(select(Seed).where(Seed.planted, Seed.closed_chapter_id.is_(None), Seed.id.not_in(planned)))
+    placed = [(x, order.place_of(x)) for x in _sorted(s, order, rows)]
+    return [
+        {"id": x.id, "what": x.what, "label": place.label() if place else ""}
+        for x, place in placed
+        if place is None or place.at < until
+    ]
 
 
 def _check_what(what) -> str:
@@ -242,11 +278,13 @@ def _written(s: Session, chapter_id: str) -> str:
     return chapter_id
 
 
-def add(s: Session, what: str, chapter_id: str, line_id: str | None = None) -> str:
-    """作者记一笔埋在正文里的，返回 id。"""
+def add(s: Session, what: str, chapter_id: str, line_id: str | None = None, *, noted: bool = False, quote="") -> str:
+    """记一笔埋在正文里的，返回 id。noted 是程序从正文里看出来的，不是作者记的；quote 是正文原句。"""
     row = new_seed(s, what)
-    row.planted = True
+    row.planted, row.quote = True, quote
     edit(s, row.id, chapter_id=chapter_id, line_id=line_id)
+    row.noted = noted
+    s.flush()
     return row.id
 
 
@@ -266,13 +304,15 @@ def edit(s: Session, seed_id: str, **cells) -> None:
     s.flush()
 
 
-def close(s: Session, seed_id: str, chapter_id: str, text: str = "") -> None:
-    """收在这一章。章写完了就是收了；还没写的算打算收在那里。"""
+def close(s: Session, seed_id: str, chapter_id: str, text: str = "", *, noted: bool = False) -> None:
+    """收在这一章。章写完了就是收了；还没写的算打算收在那里。
+    noted 是程序从正文里看出来的：只记收在哪，不算有人这么打算过，重写时靠这个认出来（drop_noted）。"""
     row = _row(s, seed_id)
     row.closed_text = checks.check_text(text, "怎么收的", checks.TEXT_MAX)
-    row.close_chapter_id = chapter_id
     row.closed_chapter_id = chapter_id if _chapter(s, chapter_id).status == chapterstore.DONE else None
-    row.noted = False
+    if not noted:
+        row.close_chapter_id = chapter_id
+        row.noted = False
     s.flush()
 
 

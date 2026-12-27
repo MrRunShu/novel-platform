@@ -1,4 +1,5 @@
-"""写后更新：一章查完改完以后读一遍，写下概述，对一对打算写的事写出来没有，提出人物和设定的变化、新出场的人和东西，看这一章的步推进了哪条线。
+"""写后更新：一章查完改完以后读一遍，写下概述，对一对打算写的事写出来没有，提出人物和设定的变化、新出场的人和东西，看这一章的步推进了哪条线，
+记下正文里冒出来的插曲、伏笔、谁想要什么（storage/chapter_notes.py，不用作者点头）。
 
 打算写的（步上登记的变化、要埋要收的伏笔）作者早就点过头：正文写到了就直接算数，没写到的还是打算；
 写成了别的样子，照正文记成待确认的，在路线图那一步上留个问题。
@@ -19,6 +20,7 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import ENTRY_CELLS, PERSON_CELLS, parse_chapter_update
 from novel_platform.planning.step_text import change_text, step_text
 from novel_platform.storage import (
+    chapter_notes,
     chapterstore,
     characters,
     entries,
@@ -43,6 +45,7 @@ from novel_platform.writing.facts import Facts
 
 _BLOCK = "写后更新"
 _NEW_KINDS = {"势力": kinds.FACTION, "地点": kinds.PLACE, "物品": kinds.THING}  # 正文里能新冒出来的几类设定
+_SEED_CODE = "F"  # 给 AI 看的没收的伏笔编成 F1、F2……
 _log = logging.getLogger(__name__)
 
 
@@ -50,22 +53,33 @@ def update_chapter(desk: Desk, chapter_id: str) -> dict:
     """更新写完的一章，返回这次提了几条 {settings, lines}。概述写进章里，「没做完」的标记同时清掉。
     格式不合格重问最多 2 次；调用失败、落库失败向上抛。"""
     body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
+    with desk.job.saving(), novels.session(desk.root, desk.novel_id) as s:
+        chapter_notes.drop(s, chapter_id)  # 补做、重做时上一次记下的先拿掉：不然模型会以为都记过了
     facts = Facts(*desk.at, chapter_id, body)
     listed = lines.list_lines(desk.root, desk.novel_id)
     open_lines = [x for x in listed if x["open"] or x["state"] in (lines.PENDING, lines.CANDIDATE)]
     line_ids, line_names = {x["name"]: x["id"] for x in open_lines}, {x["id"]: x["name"] for x in open_lines}
     with novels.session(desk.root, desk.novel_id) as s:
         planned = _planned(s, facts)
-    free = [x for x in facts.steps if x["line_id"] in (None, *line_names)]  # 归着完结了的线的，不用再看
+        seeds_left = {f"{_SEED_CODE}{n}": x for n, x in enumerate(seeds.open_after(s, chapter_id), 1)}
+        wanted, scenes = chapter_notes.wanted_before(s, chapter_id), chapter_notes.scenes_left(s, chapter_id)
+    free = [x for x in facts.steps if x["line_id"] in (None, *line_names)]
     on_line = {x["n"]: line_names.get(x["line_id"], "") for x in free}
+    steps = [f"第 {x['n']} 步（{_belongs(on_line[x['n']])}）{step_text(x)}" for x in free]
+    # 归着完结了的线的不用再对线，不给编号；但要写出来，不然它写的事会被当成插曲再记一遍
+    steps += [f"不用对线的：{step_text(x)}" for x in facts.steps if x not in free]
     names = {**facts.names, "打算": len(planned), "线": line_ids, "旧线": {x["name"] for x in listed}, "步": on_line}
+    names |= {"伏笔": {code: x["id"] for code, x in seeds_left.items()}, "场景": len(scenes)}
     text = context.chapter_update_input(
         body=body,
         planned=[x["text"] for x in planned],
-        steps=[f"第 {x['n']} 步（{_belongs(on_line[x['n']])}）{step_text(x)}" for x in free],
+        steps=steps,
         lines=open_lines,
         settings=facts.settings,
         others=facts.others,
+        seeds=seeds_left,
+        wants={name: wanted[ref] for name, ref in names["人物"].items() if ref in wanted and facts.mentions(ref)},
+        scenes=scenes,
     )
     result = ask(
         desk.model(Task.AFTER),
@@ -76,20 +90,20 @@ def update_chapter(desk: Desk, chapter_id: str) -> dict:
         block=_BLOCK,
     )
     with desk.job.saving(), novels.session_with_files(desk.root, desk.novel_id):
-        counts = _store(desk, chapter_id, body, result, names, planned, facts)
+        counts = _store(desk, chapter_id, body, result, names, planned, facts, scenes)
         done = {"summary": _short(result["summary"]), "update_error": ""}
         chapterstore.update_chapter(*desk.at, chapter_id, done)
     return counts
 
 
 def clear_if_gone(desk: Desk, chapter_id: str) -> bool:
-    """写完更新过的一章后来又改了几段：记下的变化引的原文还在不在。都在就返回假。
+    """写完更新过的一章后来又改了几段：记下的变化、插曲、伏笔引的原文还在不在。都在就返回假。
     有不在的，把没问过作者的都清掉，返回真，要重新更新；作者点过头的不动，原文没了的记进问题表。"""
     body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
     with novels.session(desk.root, desk.novel_id) as s:
         placed = select(SettingChange).where(SettingChange.chapter_id == chapter_id, SettingChange.start.is_not(None))
         gone = [x for x in s.scalars(placed) if x.quote not in body]
-        if not gone:
+        if not gone and all(x in body for x in route.noted_quotes(s, chapter_id)):
             return False
         for row in gone:
             row.start = row.end = None
@@ -152,7 +166,14 @@ def _item_key(change: dict) -> tuple[str, str, str]:
 
 
 def _store(
-    desk: Desk, chapter_id: str, body: str, result: dict, names: dict, planned: list[dict], facts: Facts
+    desk: Desk,
+    chapter_id: str,
+    body: str,
+    result: dict,
+    names: dict,
+    planned: list[dict],
+    facts: Facts,
+    scenes: list[str],
 ) -> dict:
     with novels.session(desk.root, desk.novel_id) as s:
         _solve_old(s, chapter_id)
@@ -160,7 +181,7 @@ def _store(
         for check in result["planned"]:
             item, span = planned[check["number"] - 1], _span(body, check["text"])
             if "seed" in item:
-                seeds.check_off(s, chapter_id, item["seed"], check["written"])
+                seeds.check_off(s, chapter_id, item["seed"], check["written"], check["text"])
             elif check["written"]:
                 _settle(s, chapter_id, item["change"], check, span)
             else:
@@ -176,6 +197,16 @@ def _store(
         _tell_untold(s, chapter_id, missed.values(), facts)
         settings += sum(_arrive(s, chapter_id, x) for x in result["arrived"])
         _put_on_lines(s, desk.novel_id, result, names["线"], {x["n"]: x["id"] for x in facts.steps})
+        chapter_notes.keep(
+            s,
+            chapter_id,
+            body,
+            asides=result["asides"],
+            planted=result["planted"],
+            closed={names["伏笔"][x["code"]]: x["how"] for x in result["closed"]},
+            wants={ref: x["what"] for x in result["wants"] if (ref := _person(s, x["who"], names))},
+            scenes=[scenes[n - 1] for n in result["scenes"]],
+        )
         lines.use_on_steps(s, desk.card_id)
         if not desk.auto:
             stage_end.let_pass(s, desk.card_id)
@@ -277,6 +308,15 @@ def _arrive(s: Session, chapter_id: str, x: dict) -> bool:
     else:
         entries.create(s, _NEW_KINDS[x["kind"]], x["name"], **new)
     return True
+
+
+def _person(s: Session, name: str, names: dict) -> str | None:
+    """材料里的叫法、或这一章新出场的人 -> 引用；作者不要过的人是 None。"""
+    if name in names["人物"]:
+        return names["人物"][name]
+    known = select(Character).where(Character.name == name, Character.state != fields.REJECTED)
+    row = s.scalar(known.order_by(Character.created.desc()).limit(1))
+    return row and fields.ref_of(row)
 
 
 def _put_on_lines(s: Session, novel_id: str, result: dict, line_ids: dict[str, str], step_ids: dict[int, str]) -> None:

@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from novel_platform.errors import AgentOutputError, describe_errors
-from novel_platform.storage import checks
+from novel_platform.storage import checks, route_cells
 from novel_platform.storage import setting_fields as fields
 
 
@@ -112,6 +112,44 @@ class _Arrival(BaseModel):
     intro: _Text = Field("", alias="一句话")
 
 
+_Said = Annotated[_Text, Field(min_length=1)]
+
+
+class _Aside(BaseModel):
+    """正文里真写出来的一件有趣的小事。"""
+
+    kinds: list[route_cells.PointKind] = Field(alias="类型", min_length=1)
+    viewpoint: _Text = Field("", alias="谁的视角")
+    event: _Said = Field(alias="一句话")
+    quote: _Said = Field(alias="原文")
+
+    @model_validator(mode="after")
+    def _says_whose_view(self):
+        if route_cells.OTHERS_VIEW in self.kinds and not self.viewpoint:
+            raise ValueError(f"插曲「{self.event[:30]}」是{route_cells.OTHERS_VIEW}，要写明「谁的视角」")
+        return self
+
+
+class _Planted(BaseModel):
+    """正文里留下、还没交代的事。"""
+
+    what: _Said = Field(alias="一句话")
+    quote: _Said = Field(alias="原文")
+
+
+class _Closed(BaseModel):
+    code: NonEmptyStr = Field(alias="编号")
+    how: _Text = Field("", alias="怎么收的")
+    quote: _Said = Field(alias="原文")
+
+
+class _Want(BaseModel):
+    """他想要什么、还没得到；空的是得到了或不想要了。"""
+
+    who: NonEmptyStr = Field(alias="谁")
+    what: _Text = Field("", alias="想要什么")
+
+
 # 写后更新能改的栏：人物的各项、人物的格子、设定的格子
 PERSON_CELLS = {fields.PersonCells.model_fields[cell].title: cell for cell in ("identity", "stance")} | {"归属": "main"}
 ENTRY_CELLS = {fields.EntryCells.model_fields["intro"].title: "intro"}
@@ -171,12 +209,18 @@ class ChapterUpdate(BaseModel):
     arrived: list[_Arrival] = Field(default_factory=list, alias="新出场")
     on_lines: list[_OnLine] = Field(default_factory=list, alias="线")
     new_lines: list[_NewLine] = Field(default_factory=list, alias="新开的线")
+    asides: list[_Aside] = Field(default_factory=list, alias="插曲")
+    planted: list[_Planted] = Field(default_factory=list, alias="埋下")
+    closed: list[_Closed] = Field(default_factory=list, alias="收了")
+    wants: list[_Want] = Field(default_factory=list, alias="想要")
+    scenes: list[StrictInt] = Field(default_factory=list, alias="写到的场景")
 
     @model_validator(mode="after")
     def _cross_checks(self, info: ValidationInfo):
         """body 是本章正文；names 是 {"人物": {名字: ref}, "设定": {名字: ref}, "势力": {名字: ref},
         "各项": {人物名: {能力、状态、资源、关系: 现在有的几样的名字}}，"打算": 打算写的事有几件，
-        "线": {没完的线名: id}，"旧线": 全部的线名，"步": {第几步: 它归的线名，不归哪条是空串}}。所有问题一起报。"""
+        "线": {没完的线名: id}，"旧线": 全部的线名，"步": {第几步: 它归的线名，不归哪条是空串},
+        "伏笔": {没收的伏笔的编号: id}，"场景": 还没写到的场景有几个}。所有问题一起报。"""
         body, names, problems = info.context["body"], info.context["names"], []
         if sorted(x.number for x in self.planned) != list(range(1, names["打算"] + 1)):
             problems.append(
@@ -199,6 +243,16 @@ class ChapterUpdate(BaseModel):
         had = names["各项"].items() if self.changes else ()
         has = {(who, column, name) for who, columns in had for column, mine in columns.items() for name in mine}
         problems += filter(None, [c.problem(body, names, has) for c in self.changes])
+        for label, told in (("插曲", self.asides), ("埋下", self.planted), ("收了", self.closed)):
+            problems += [
+                f"「{label}」的原文必须是正文里的原句，正文里找不到：「{x.quote[:30]}」"
+                for x in told
+                if x.quote not in body
+            ]
+        problems += [f"没收的伏笔里没有编号「{x.code}」" for x in self.closed if x.code not in names["伏笔"]]
+        came = {x.name for x in self.arrived if x.kind == "人物"}
+        problems += [f"想要：「{x.who}」不在名单里" for x in self.wants if x.who not in names["人物"].keys() | came]
+        problems += [f"想看的场景没有第 {n} 个" for n in self.scenes if not 1 <= n <= names["场景"]]
         if problems:
             raise ValueError("；".join(problems))
         return self
@@ -206,7 +260,8 @@ class ChapterUpdate(BaseModel):
 
 def parse_chapter_update(reply: str, body: str, names: dict) -> dict:
     """写后更新的回复 -> {summary, planned: [{number, written, text}], changes: [{who, column, name, to, delta, good, ended, why, quote}],
-    arrived: [{name, kind, tier, intro}], on_lines: [{number, line, ended}], new_lines: [{name, role}]}；
+    arrived: [{name, kind, tier, intro}], on_lines: [{number, line, ended}], new_lines: [{name, role}],
+    asides: [{kinds, viewpoint, event, quote}], planted: [{what, quote}], closed: [{code, how, quote}], wants: [{who, what}], scenes: [第几个]}；
     线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、线名不认识……）抛 AgentOutputError，原因写全。"""
     result = read_reply(ChapterUpdate, reply, "写后更新的回复", context={"body": body, "names": names})
     return result.model_dump()

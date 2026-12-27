@@ -25,7 +25,7 @@ _SHELF_TABLES = ("volumes", "cards")
 # 路线图、卷纲上程序自己用的格子：谁改过、登记过没有、和前面对不对得上
 _BOOKKEEPING = {
     "touched", "unconfirmed", "describe_dirty", "registered", "follows", "seen", "based_on", "out_of_date", "story_synced",
-    "lineup", "old_names", "noted",
+    "lineup", "old_names", "noted", "wants",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
 _NOT_CONTENT = {"position", "updated_at", "state", "mine", "auto", "pending", *_BOOKKEEPING}
@@ -39,9 +39,9 @@ _VIEW_ONLY = {"jobs", "deductions", "step_chapters", "issues", "drafts"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
 _COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
-# 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
-_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "work", "update_error")
-_CARD_WITH_BODY = ("pending", "people")
+# 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的。从正文里记下的别的东西见 _without_body_products
+_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "work", "update_error", "people")
+_CARD_WITH_BODY = ("pending", "people", "scenes")
 _ROWS_WITH_BODY = ("setting_changes", "seeds")  # 带 chapter_id 的整行
 
 # 阶段只是分界，撤掉以后里面的步归前一个；这张卡只剩它一个时不能撤，步会没有地方放
@@ -244,6 +244,15 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             hanging.add((e["change_id"], e["key"]["id"]))
             hanging.add((e["change_id"], row.get("item_id")))
 
+    # 从正文里记下的插曲
+    links = [
+        e
+        for e in rows
+        if e["tbl"] == "step_chapters" and (e["change_id"], (e["new"] or e["old"])["chapter_id"]) in wrote
+    ]
+    asides = {(e["change_id"], (e["new"] or e["old"])["step_id"]) for e in links}
+    products += links + [e for e in rows if e["tbl"] == "steps" and (e["change_id"], e["key"]["id"]) in asides]
+
     skipped = {id(e) for e in products}
     out = []
     for e in rows:
@@ -259,10 +268,31 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             columns = _CHAPTER_WITH_BODY
         elif table == "cards" and (change, key["id"]) in cards:
             columns = _CARD_WITH_BODY
+        elif table == "characters" and _wanted_in(e) & {chapter for who, chapter in wrote if who == change}:
+            columns = ("wants",)
+        elif table == "stages" and any(who == change for who, _ in wrote):
+            columns = ("ended",)
+        elif table == "seeds" and e["op"] == "u" and _closed_in(e) & {c for who, c in wrote if who == change}:
+            continue
         if columns and e["op"] == "u":
             e = {**e, "new": {**e["new"], **{c: e["old"][c] for c in columns if c in e["old"]}}}
         out.append(e)
     return out
+
+
+def _wanted_in(e: dict) -> set[str]:
+    """这一笔里，这个人想要什么是哪几章写的（字面量）。"""
+    said = [
+        json.loads(row["wants"][1:-1].replace("''", "'"))
+        for row in (e["old"], e["new"])
+        if row and row.get("wants", "NULL") != "NULL"
+    ]
+    return {f"'{x['chapter_id']}'" for x in said}
+
+
+def _closed_in(e: dict) -> set[str]:
+    """这一笔里，这个伏笔收在哪几章（字面量）。"""
+    return {row["closed_chapter_id"] for row in (e["old"], e["new"])}
 
 
 # ---- 行 ----

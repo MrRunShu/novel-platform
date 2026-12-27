@@ -24,7 +24,7 @@ from novel_platform.jobs import Ask, Jobs
 from novel_platform.llm import client as llm
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import activity, changes, chapterstore, mdsections, turns
+from novel_platform.storage import activity, changes, chapterstore, mdsections, stage_end, turns
 from novel_platform.storage import jobs as store
 from novel_platform.writing import draft, write_chapter
 from novel_platform.writing.draft import UNFINISHED
@@ -611,6 +611,7 @@ def test_a_chapter_that_failed_midway_leaves_a_partial_and_the_next_start_contin
 def test_rest_writes_every_unwritten_chapter_and_stopping_keeps_the_finished_ones(tmp_path):
     model = FakeChat(responses=[CHAPTER, UPDATE, "# 二\n\n第二章。", UPDATE])
     svc, nid = _book(tmp_path, model)
+    builders.do(tmp_path, nid, stage_end.end_card, CARD)  # 他说这张卡写到这里结束
     done = builders.write(svc, nid, CARD, rest=True)
     assert (done.state, done.job["label"], done.detail["wrote"], done.detail["total"]) == ("done", "连续写章", 2, 2)
     assert [d["position"] for d in done.detail["done"]] == [1, 2]

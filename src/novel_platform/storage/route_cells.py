@@ -11,6 +11,9 @@ OTHERS_VIEW = "他人视角"
 KNOWS = "知道"  # 变化的第五栏：谁知道了哪件事；另四栏和人物的各项一样（setting_fields）
 
 
+PointKind = Literal["成长", "关系", "麻烦", "见闻", "日常", OTHERS_VIEW]
+
+
 class Cells(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -36,7 +39,7 @@ class StepCells(Cells):
     line_id: str | None = Field(None, title="属于哪条线")
     natural: fields.Text = Field("", title="自然后果的理由")
     natural_ok: StrictBool = Field(False, title="就这样")
-    kinds: list[Literal["成长", "关系", "麻烦", "见闻", "日常", OTHERS_VIEW]] = Field([], title="种类")
+    kinds: list[PointKind] = Field([], title="种类")
     viewpoint: fields.Text = Field("", title="谁的视角")
     aside: StrictBool = Field(False, title="是插曲")
     turning: StrictBool = Field(False, title="是转折点")

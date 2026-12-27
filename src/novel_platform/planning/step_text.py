@@ -9,8 +9,15 @@ def step_text(step: dict) -> str:
     """一步发生了什么，一行。"""
     done = {True: "（办成了）", False: "（没办成）", None: ""}[step["done"]]
     good = {True: "（对他有利）", False: "（对他不利）", None: ""}[step["situation_good"]]
-    said = (("出的事", step["event"]), ("选择", step["choice"]), (f"结果{done}", step["result"]))
+    said = (("这是", _sort(step)), ("出的事", step["event"]), ("选择", step["choice"]), (f"结果{done}", step["result"]))
     return "。".join(f"{k}：{v.rstrip('。')}" for k, v in (*said, (f"新情况{good}", step["situation"])) if v) + "。"
+
+
+def _sort(step: dict) -> str:
+    """转折点、插曲，和哪一种、从谁那里看；都没有是空串。"""
+    what = "转折点" if step["turning"] else "插曲" if step["aside"] else ""
+    about = "、".join([*step["kinds"], *([f"从{step['viewpoint']}的视角写"] if step["viewpoint"] else [])])
+    return f"{what}（{about}）" if what and about else what or about
 
 
 def change_text(found: Route, change: dict) -> str:
