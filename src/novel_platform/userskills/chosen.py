@@ -15,6 +15,7 @@ class _Slot:
 
     def __init__(self, skill: dict | None) -> None:
         self.skill = skill
+        self.without: list[tuple[str, str]] = []
 
 
 _slot: ContextVar[_Slot] = ContextVar("chosen_skill")
@@ -33,6 +34,17 @@ def scope(skill: dict | None) -> Iterator[None]:
 def current() -> dict | None:
     slot = _slot.get(None)
     return slot.skill if slot else None
+
+
+def started(kind: str, label: str) -> None:
+    """开了一件后台活。那时还没指定的记一笔：后来才指定，那件是没带上的。"""
+    if (slot := _slot.get(None)) and slot.skill is None:
+        slot.without.append((kind, label))
+
+
+def without() -> list[tuple[str, str]]:
+    """这个 scope 里没指定时就开了的活 [(哪一种, 叫什么)]。"""
+    return list(_slot.get().without)
 
 
 def choose(skill: dict) -> None:

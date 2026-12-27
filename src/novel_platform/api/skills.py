@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException
 from novel_platform.api.common import Body, Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.userskills import links, reading, store
+from novel_platform.userskills.offer import Offer
 from novel_platform.userskills.reading import Found
 
 router = APIRouter(prefix="/api/skills")
@@ -67,17 +68,20 @@ _looked = Looked()
 
 @router.get("")
 def list_skills(svc: Svc):
-    """skills 是清单，categories 是真有 Skill 的分类，builtin_categories 是可以选的自带分类。"""
+    """skills 是清单，categories 是真有 Skill 的分类，builtin_categories 是可以选的自带分类，
+    prompt_chars 是开着的这些让 AI 每次动笔、检查、聊天大约多看多少字。"""
     return {
         "skills": svc.skills.listing(),
         "categories": svc.skills.categories(),
         "builtin_categories": store.builtin_categories(),
+        "prompt_chars": len(Offer(svc.skills).section()),
     }
 
 
 @router.get("/{skill_id}")
 def get_skill(skill_id: str, svc: Svc):
-    """清单里的一项，另有 body 全文、files 参考文件名、programs 不运行的程序名。"""
+    """清单里的一项，另有 body 全文、files 参考文件名、programs 不运行的程序名、
+    license 开头写的许可（没写是空串）。"""
     return svc.skills.get(skill_id)
 
 
@@ -124,23 +128,26 @@ async def _given(request: Request) -> _Given:
 @router.post("/look")
 def look(given: Annotated[_Given, Depends(_given)], svc: Svc):
     """读出里面有几个 Skill，不装。表单三选一：files（可以带同样多的 paths，是文件夹里的相对路径）；url；name、when、body（自己写的）。
-    回 {token, from_where, found}，token 十分钟有效。读不了、超了是 400，说清是哪一条。"""
+    回 {token, from_where, found, bad}，token 十分钟有效；bad 是里面不合格、装不了的 [{name, why}]。
+    整份读不了、超了、一个能用的都没有是 400，说清是哪一条。"""
     url, own = given.cells.get("url", "").strip(), {k: v for k, v in given.cells.items() if k != "url"}
     if sum(map(bool, (given.files, url, any(x.strip() for x in own.values())))) != 1:
         raise InvalidInput("选文件、粘贴链接、自己写，一次只能用一种")
     if url:
         fetched = links.fetch(url)
-        found = reading.read([(fetched.name, fetched.data)], fetched.inside)
+        found, bad = reading.read([(fetched.name, fetched.data)], fetched.inside)
         from_where = url.partition("?")[0].partition("#")[0]  # 问号后面可能带着钥匙
     elif given.files:
-        found = reading.read(given.files)
+        found, bad = reading.read(given.files)
         from_where = given.files[0][0].replace("\\", "/").strip("/").partition("/")[0]
     else:
-        found, from_where = [reading.written(**{x: own.get(x, "") for x in ("name", "when", "body")})], "自己写的"
+        found, bad = [reading.written(**{x: own.get(x, "") for x in ("name", "when", "body")})], []
+        from_where = "自己写的"
     return {
         "token": _looked.keep(found, from_where),
         "from_where": from_where,
         "found": [_shown(n, x, svc) for n, x in enumerate(found, 1)],
+        "bad": bad,
     }
 
 
@@ -154,6 +161,7 @@ def _shown(n: int, x: Found, svc: Svc) -> dict:
         "body": x.body,
         "files": sorted(x.files),
         "programs": x.programs,
+        "license": x.license,
         "from_file": x.from_file,
         "notes": x.notes,
         "replaces": old and {"id": old["id"], "name": old["name"]},

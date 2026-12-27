@@ -359,3 +359,136 @@ def test_a_short_name_inside_a_longer_one():
     names = ["听雪", "听雪剑法", "打斗"]
     assert spoken.named("用听雪剑法", "用听雪剑法", names, "用") == ["听雪剑法"]
     assert spoken.named("用听雪写打斗", "用听雪写打斗", names, "用") == ["听雪"]
+
+
+def test_the_files_of_the_one_he_picked_can_be_taken_in_a_draft_and_in_chat(b):
+    b.svc.skills.remove(b.skill["id"])
+    skill = install(b.svc, "带料", files={"刀法.md": "刀法要快"})
+    take = ("read_skill", {"name": "带料", "file": "刀法.md"})
+    b.begin()
+    b.model.asks["chapter_ideas"] = [[take]]
+    b.say("想一章", take, ("plan_chapter", {}), skill=skill["id"])
+    assert "刀法要快" in b.heard()[1] and "刀法要快" in b.model.sent("chapter_ideas")[-1]
+    assert b.idea()["draft"]["body"]["skills"] == ["带料"]
+
+
+# ---- 先开工后指定、答卡时没了、停用着、只剩连读 ----
+
+
+def test_naming_it_in_the_same_breath_as_starting_work_counts_whatever_the_order(b):
+    b.begin()
+    plan, use = ("plan_chapter", {}), ("choose_skill", {"name": "听雪", "words": "用听雪"})
+    b.model.lines = [ai_message("", plan, use), ai_message("好")]
+    list(chat_send(b.svc, b.nid, b.page, "用听雪想一章"))
+    b.wait()
+    assert WHOLE in b.model.sent("chapter_ideas")[0] and b.idea()["draft"]["body"]["skills"] == ["听雪"]
+    assert "没有带上" not in b.heard()[1]
+
+
+def test_naming_it_after_the_work_started_is_told_as_it_is(b):
+    b.begin()
+    use = ("choose_skill", {"name": "听雪", "words": "用听雪"})
+    b.say("用听雪想一章", ("plan_chapter", {}), use)
+    assert "刚才已经开始的「想这一章写什么」没有带上它" in b.heard()[2]
+    assert "skill" not in b.last_job()["detail"]
+
+
+@pytest.mark.parametrize(("how", "why"), [("off", "停用了"), ("gone", "删掉了")])
+def test_a_question_can_still_be_answered_when_it_is_gone(b, how, why):
+    ask = ("ask_user", {"title": "哪一种？", "options": [{"text": "快"}, {"text": "慢"}]})
+    b.model.lines = [ai_message("", ask)]
+    list(chat_send(b.svc, b.nid, b.page, "起一张", skill=b.skill["id"]))
+    b.svc.skills.turn(b.skill["id"], False) if how == "off" else b.svc.skills.remove(b.skill["id"])
+    b.model.lines = [ai_message("好")]
+    events = list(chat_answer(b.svc, b.nid, b.page, "o1"))
+    assert {"event": "skill_off", "data": {"names": ["听雪"], "why": why}} in events
+    assert events[-1]["event"] == "done" and f"「听雪」{why}，这次没有用上" in b.heard()[-1]
+    assert WHOLE not in b.heard()[-1]
+    assert any(x.get("event") == "skill_off" for x in chat_history(b.svc, b.nid, b.page)["messages"])
+
+
+def test_naming_one_that_is_off_is_told_and_nothing_else_is_added(b):
+    b.svc.skills.turn(b.skill["id"], False)
+    b.say("用听雪写")
+    assert "「听雪」停用着，这次用不了" in b.heard()[-1]
+    assert all("停用着" not in str(m.content) for m in chat_memory(b.svc, b.nid, b.page))
+    b.say("写得怎么样")
+    assert "停用着" not in b.heard()[-1] and "Skill" not in b.heard()[-1]
+
+
+def test_removing_it_does_not_hold_up_what_no_longer_needs_it(b):
+    b.begin()
+    b.write_next()
+    b.model.sides["chapter_ideas"] = ideas_reply(idea("上了岸", 阶段完了=True), "乙", "丙")
+    b.draft("chapter")
+    settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
+    quick, b.model = b.model, StageBroke(responses=[], sides=b.model.sides)
+    b.say("就第一条", settle, skill=b.skill["id"])
+    assert b.last_job()["state"] == "failed" and b.last_job()["detail"]["todo"][0]["mode"] == "stage"
+    b.model = quick
+    b.svc.skills.remove(b.skill["id"])
+    [broken] = b.items("job:")
+    b.act(broken, "yes")
+    assert b.last_job()["state"] == "done" and b.model.sent("stage_check")
+
+
+class StageBroke(Talker):
+    """连读那一次断网。"""
+
+    def _generate(self, messages, *args, **kwargs):
+        if messages[0].content.startswith(load_prompt("stage_check")):
+            raise RuntimeError("断网")
+        return super()._generate(messages, *args, **kwargs)
+
+
+NOT_SETTLED = [
+    "不要用听雪",
+    "别用听雪了",
+    "先别用听雪",
+    "停用听雪",
+    "把听雪停了吧",
+    "听雪先不用了",
+    "听雪别用了",
+    "听雪不要了",
+    "为什么用听雪",
+    "为啥要用听雪啊",
+    "上次用听雪写的那章挺好",
+    "昨天用听雪写的",
+    "呃我之前用的听雪",
+    "我用过听雪",
+    "用观火还是听雪",
+    "用听雪还是观火好",
+    "是不是用了听雪",
+    "用听雪吗",
+    "用听雪？",
+    "用听雪行不行",
+    "用听雪会不会太冷",
+    "用听雪，算了，不用了",
+    "嗯那个不用听雪",
+    "除了听雪都行",
+]
+SETTLED = [
+    "不错，用听雪",
+    "别的不要，就用听雪",
+    "没问题用听雪吧",
+    "还是用听雪吧",
+    "嗯嗯那就用那个听雪",
+    "用听雪写，别太长",
+    "我要用听雪",
+    "不是，我说用听雪",
+    "这章按听雪来",
+    "用听雪重写第二段",
+]
+
+
+@pytest.mark.parametrize("words", ["", "听雪", "用听雪"])
+@pytest.mark.parametrize("said", NOT_SETTLED)
+def test_said_with_a_no_or_about_the_past_is_never_taken_as_a_yes(b, said, words):
+    assert _choose(b, said, "听雪", words)[1] is None
+
+
+@pytest.mark.parametrize("said", SETTLED)
+def test_a_no_about_something_else_does_not_get_in_the_way(b, said):
+    words = "用听雪" if "用听雪" in said else said
+    told, picked = _choose(b, said, "听雪", words)
+    assert picked, told

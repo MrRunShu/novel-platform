@@ -1,9 +1,10 @@
 """装好的 Skill 存在哪：设置旁边的一个文件夹，全软件一份，不跟着某本书走，所以不进撤销记录。
 
-一个 Skill 一个子文件夹（SKILL.md 和参考文件），名字、分类、开关这些记在 清单.json。
+一个 Skill 一个子文件夹（SKILL.md、参考文件，和原样留着的「原件」），名字、分类、开关这些记在 清单.json。
 改内容时先写好一个新的子文件夹，再把清单整个换掉，最后删旧的：断在哪一步，清单指着的都是完整的一份。
 """
 
+import logging
 import shutil
 import threading
 import uuid
@@ -12,8 +13,8 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from novel_platform.errors import Conflict, InvalidInput, NotFound
-from novel_platform.storage.files import read_text, write_text
+from novel_platform.errors import Conflict, InvalidInput, NotFound, NovelPlatformError
+from novel_platform.storage.files import read_text, stamp, write_bytes, write_text
 from novel_platform.userskills import reading
 from novel_platform.userskills.reading import Found
 from novel_platform.world import library
@@ -22,6 +23,7 @@ FOLDER = "我的Skill"
 _LIST = "清单.json"
 COMMON, NO_CATEGORY = "通用", "未分类"
 _CATEGORY_MAX = 20
+_log = logging.getLogger(__name__)
 
 
 class _Row(BaseModel):
@@ -38,6 +40,10 @@ class _Row(BaseModel):
     from_where: str = ""
     files: list[str] = []
     programs: list[str] = []
+    license: str = ""
+    kept: list[str] = []  # 原样留着的，在「原件」里的相对路径
+    added: str = ""
+    used: str = ""  # 最近一次用上是什么时候；名单太长时先列最近用过的
     folder: str  # 内容在哪个子文件夹；改一次内容换一个
 
 
@@ -79,10 +85,12 @@ class Shelf:
         return [*known, *own, *([NO_CATEGORY] if NO_CATEGORY in used else [])]
 
     def get(self, skill_id: str) -> dict:
-        """listing 的一项，另有 body 全文、files 参考文件名、programs 不运行的程序名。"""
+        """listing 的一项，另有 body 全文、files 参考文件名、programs 不运行的程序名、
+        license 开头写的许可（没写是空串）。"""
         with self._lock:
             row = self._row(self._rows(), skill_id)
-            return {**_shown(row), "body": self._body(row), "files": row.files, "programs": row.programs}
+            more = row.model_dump(include={"files", "programs", "license"})
+            return {**_shown(row), "body": self._body(row), **more}
 
     def text(self, skill_id: str, file: str = "") -> str:
         """一份参考文件的全文；不给 file 是正文。"""
@@ -94,6 +102,26 @@ class Shelf:
                 has = f"有的是：{'、'.join(row.files)}" if row.files else "它没有带参考文件"
                 raise NotFound(f"「{row.name}」没有「{file}」这份参考文件，{has}")
             return self._read(row, file)
+
+    def lately(self, rows: list[dict]) -> list[dict]:
+        """listing 的几项，最近用过的在前，再是最近装的。"""
+        when = {x.id: (x.used, x.added) for x in self._rows()}
+        return sorted(rows, key=lambda x: when.get(x["id"], ("", "")), reverse=True)
+
+    def touch(self, skill_id: str) -> None:
+        """记下刚用上了它。只管名单的先后，记不成不耽误干活。"""
+        with self._lock:
+            try:
+                rows = self._rows()
+                self._row(rows, skill_id).used = stamp()
+                self._save(rows)
+            except NovelPlatformError:
+                _log.warning("没记下用过哪个 Skill", exc_info=True)
+
+    def why_not(self, skill_id: str) -> str:
+        """这一个现在为什么用不了：「停用了」「删掉了」；用得了是空串。"""
+        row = next((x for x in self._rows() if x.id == skill_id), None)
+        return "删掉了" if row is None else "" if row.on else "停用了"
 
     def pick(self, id: str, name: str = "") -> dict:
         """作者指定的这一个，返回 {id, name 现在的名字}；用不了的抛 InvalidInput，说清是停用了还是删掉了。"""
@@ -124,12 +152,16 @@ class Shelf:
                 when=when,
                 category=category or (old.category if old else ""),
                 on=old.on if old else True,
+                added=old.added if old else stamp(),
+                used=old.used if old else "",
                 from_where=reading.one_line(from_where),
                 files=sorted(found.files),
                 programs=found.programs,
+                license=found.license,
+                kept=sorted(found.kept),
                 folder=_new_folder(),
             )
-            self._put(rows, old, new, body, found.files)
+            self._put(rows, old, new, body, {**found.files, **{_kept(x): data for x, data in found.kept.items()}})
             return _shown(new)
 
     def edit(
@@ -159,7 +191,7 @@ class Shelf:
                 self._save([new if x is old else x for x in rows])
             else:
                 new = old.model_copy(update={**cells, "folder": _new_folder()})
-                self._put(rows, old, new, body, {x: self._read(old, x) for x in old.files})
+                self._put(rows, old, new, body, {x: self._bytes(old, x) for x in [*old.files, *map(_kept, old.kept)]})
             return _shown(new)
 
     def turn(self, skill_id: str, on: bool) -> dict:
@@ -206,14 +238,14 @@ class Shelf:
         except OSError as exc:
             raise InvalidInput(f"Skill 没存成，文件夹写不进去：{self._root}（{exc.strerror}）") from exc
 
-    def _put(self, rows: list[_Row], old: _Row | None, new: _Row, body: str, files: dict[str, str]) -> None:
+    def _put(self, rows: list[_Row], old: _Row | None, new: _Row, body: str, files: dict[str, str | bytes]) -> None:
         """new 换掉 old（没有就排在最后）。清单换好以前出的错，旧的都还在。"""
         folder = self._root / new.folder
         head = yaml.safe_dump({"name": new.name, "description": new.when}, allow_unicode=True, sort_keys=False)
         try:
-            for path, text in {reading.MAIN: f"---\n{head}---\n\n{body}\n", **files}.items():
+            for path, data in {reading.MAIN: f"---\n{head}---\n\n{body}\n", **files}.items():
                 (folder / path).parent.mkdir(parents=True, exist_ok=True)
-                write_text(folder / path, text, durable=True)
+                write_bytes(folder / path, data.encode() if isinstance(data, str) else data)
             self._save([new if x is old else x for x in rows] if old else [*rows, new])
         except BaseException as exc:
             shutil.rmtree(folder, ignore_errors=True)
@@ -227,16 +259,29 @@ class Shelf:
         return reading.split_head(self._read(row, reading.MAIN))[1].strip()
 
     def _read(self, row: _Row, file: str) -> str:
-        path = self._root / row.folder / file
         try:
-            return reading.clean(read_text(path))
+            return reading.clean(read_text(self._root / row.folder / file))
         except OSError as exc:
-            raise InvalidInput(f"Skill「{row.name}」的文件读不了，可能被删掉或挪走了：{path}") from exc
+            raise self._lost(row, file) from exc
+
+    def _bytes(self, row: _Row, file: str) -> bytes:
+        try:
+            return (self._root / row.folder / file).read_bytes()
+        except OSError as exc:
+            raise self._lost(row, file) from exc
+
+    def _lost(self, row: _Row, file: str) -> InvalidInput:
+        path = self._root / row.folder / file
+        return InvalidInput(f"Skill「{row.name}」的文件读不了，可能被删掉或挪走了：{path}")
 
 
 def _shown(row: _Row) -> dict:
     cells = row.model_dump(include={"id", "name", "when", "on", "from_where"})
     return cells | {"category": row.category or NO_CATEGORY}
+
+
+def _kept(name: str) -> str:
+    return f"{reading.KEPT}/{name}"
 
 
 def _category(text: str) -> str:

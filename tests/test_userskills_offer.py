@@ -310,14 +310,17 @@ def test_a_revision_says_what_it_used(tmp_path):
 
 def test_a_revision_he_asked_for_says_so_too(tmp_path):
     model = Reader(responses=[], asks={"chapter_revise": [reads("听雪")]})
+    model.asks["rework_check"] = [reads("找矛盾")]
     b = Book(tmp_path, model=model, rework_check=found())
     b.write(CHAPTER, UPDATE)
     install(b.svc)
+    install(b.svc, "找矛盾")
     note = {"chapter_id": b.ids[0], "index": 1, "before": "左手接住了刀。", "text": "换成右手"}
     job = b.client().post(f"/api/novels/{b.nid}/cards/{b.card}/rework", json={"notes": [note]}).json()["job"]
     builders.finish_jobs(b.svc, b.nid)
     result = b.svc.jobs.read(b.nid, job["id"])["detail"]["result"]
     assert result["skills"] == ["听雪"] and result["edits"]
+    assert result["check_skills"] == ["找矛盾"] and "找矛盾的全文" in model.sent("rework_check")[-1]
 
 
 # ---- 聊天 ----
@@ -407,15 +410,77 @@ def test_a_name_cannot_carry_a_section_either(tmp_path):
     assert offer.full().count("<<<Skill 原文结束>>>") == 1
 
 
-def test_the_reference_files_of_the_chosen_one_are_named_as_left_out(tmp_path):
+def test_the_reference_files_of_the_chosen_one_can_be_taken(tmp_path):
     offer, made = _offered(tmp_path, files={"刀法.md": "快"})
     with chosen.scope({"id": made["id"], "name": "听雪"}):
-        assert "没有给：刀法.md" in offer.section()
+        assert "用得上就把 file 填上再取：刀法.md" in offer.section() and len(offer.tools()) == 1
+        assert "快" in offer.read("听雪", "刀法.md") and "快" in offer.again()
+        assert "快" in offer.full() and "没有给" not in offer.full()  # 取过的动笔时也带着
+        assert "没有给：刀法.md" in Offer(offer._shelf).full()  # 没取过的，动笔时没有工具
+        with pytest.raises(InvalidInput, match="作者指定了用「听雪」"):
+            offer.read("别的")
     with pytest.raises(InvalidInput, match="听雪"), chosen.scope({"id": "没有的", "name": "听雪"}):
         offer.section()
 
 
-def test_one_removed_between_thinking_and_writing_is_skipped(tmp_path):
-    offer, _ = _offered(tmp_path)
+class Meddler(Reader):
+    """想完的那一刻，meddle 动一下装着的 Skill。"""
+
+    meddle: object = None
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        out = super()._generate(messages, stop, run_manager, **kwargs)
+        if self._role(messages) == "chapter_think" and not out.generations[0].message.tool_calls:
+            self.meddle()
+        return out
+
+
+@pytest.mark.parametrize(("how", "why"), [("off", "停用"), ("gone", "删掉")])
+def test_one_that_is_gone_between_thinking_and_writing_is_told(tmp_path, how, why):
+    model = Meddler(responses=[], asks={"chapter_think": [reads("听雪")]})
+    b = Book(tmp_path, model=model)
+    made = install(b.svc)
+    model.meddle = lambda: b.svc.skills.turn(made["id"], False) if how == "off" else b.svc.skills.remove(made["id"])
+    done = b.write()
+    assert done.state == "done" and "听雪的全文" not in model.sent("chapter_write")[0]
+    [told] = b.svc.jobs.snapshot(b.nid)["jobs"][-1]["detail"]["notes"]
+    assert chapterstore.read_work(*b.at, b.ids[0])["skills"] == []  # 没带上的不算用过
+    assert told == f"第 1 章想的时候用过的 Skill 「听雪」后来{why}了，写正文时没有带上"
+
+
+def test_a_new_name_between_thinking_and_writing_changes_nothing(tmp_path):
+    model = Meddler(
+        responses=[], asks={"chapter_think": [[(READ, {"name": "听雪"}), (READ, {"name": "听雪", "file": "刀法.md"})]]}
+    )
+    b = Book(tmp_path, model=model)
+    made = install(b.svc, files={"刀法.md": "刀法要快", "别的.md": "没取过"})
+    model.meddle = lambda: b.svc.skills.edit(made["id"], name="落雪")
+    b.write()
+    [wrote] = model.sent("chapter_write")
+    assert "听雪的全文" in wrote and "刀法要快" in wrote and "没取过" not in wrote  # 取过的参考文件也带着
+    assert "没有给：别的.md" in wrote
+    work = chapterstore.read_work(*b.at, b.ids[0])
+    assert work["skills"] == ["落雪"]
+    assert work["skills_taken"] == [{"id": made["id"], "name": "落雪", "files": ["刀法.md"]}]
+    assert b.svc.jobs.snapshot(b.nid)["jobs"][-1]["detail"]["notes"] == []
+
+
+def test_a_reference_file_that_is_gone_is_told(tmp_path):
+    offer, made = _offered(tmp_path, files={"刀法.md": "快"})
     offer.read("听雪")
-    assert Offer(Shelf(tmp_path / "没有的"), used=offer.used).full() == ""
+    offer.read("听雪", "刀法.md")
+    _offered(tmp_path)  # 同名的换掉，没带参考文件
+    assert offer.drop_lost() == ["「听雪」的参考文件 刀法.md 后来没有了"]
+    assert offer.taken == [{"id": made["id"], "name": "听雪", "files": []}] and "听雪的全文" in offer.full()
+
+
+def test_a_long_list_is_cut_to_the_ones_used_or_added_lately(tmp_path):
+    offer, _ = _offered(tmp_path, name="头一个")
+    shelf = Shelf(tmp_path / "我的Skill")
+    for n in range(41):
+        _offered(tmp_path, name=f"第{n}号")
+    offer.read("头一个")
+    text = Offer(shelf).section()
+    assert "- 头一个：" in text and "- 第40号：" in text and "- 第0号：" not in text and "- 第1号：" not in text
+    assert text.count("\n- ") == 40 and "还有 2 个好久没用的没列在这里" in text
+    assert "第0号的全文" in Offer(shelf).read("第0号")  # 没列的，点名还是取得到

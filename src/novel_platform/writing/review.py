@@ -70,13 +70,15 @@ def _whole(chapters: list[dict], bodies: dict[str, str]) -> str:
     return "\n\n".join(f"## 第 {x['position']} 章 {x['title']}\n{bodies[x['id']].strip()}" for x in chapters)
 
 
-def knock_on(model: BaseChatModel, root: Path, novel_id: str, card_id: str, edits: list[dict]) -> list[dict]:
+def knock_on(
+    model: BaseChatModel, root: Path, novel_id: str, card_id: str, edits: list[dict], offer: Offer
+) -> list[dict]:
     """作者要改的几段（{chapter_id, index, before, after}）换掉以后，这张卡里别处因此对不上的 [{chapter_id, index, before, text}]。"""
     chapters = finished_chapters(root, novel_id, card_id)
     bodies = {x["id"]: x["body"] for x in chapters}
     changed = "\n\n".join(f"原来：{x['before']}\n改成：{x['after'] or '（删掉）'}" for x in edits)
     text, tool = _material(root, novel_id, chapters, bodies)
-    found, _ = ask_review(model, "rework_check", f"{text}\n\n## 要改的几段\n{changed}", bodies, tool)
+    found, _ = ask_review(model, "rework_check", f"{text}\n\n## 要改的几段\n{changed}", bodies, tool, offer)
     named = {(x["chapter_id"], x["index"]) for x in edits}
     return [
         {"chapter_id": x["chapter_id"], "index": x["index"], "before": block, "text": x["text"]}

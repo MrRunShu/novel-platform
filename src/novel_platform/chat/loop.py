@@ -14,6 +14,7 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform import stopping
+from novel_platform.chat.memory import CHOOSE_SKILL
 from novel_platform.chat.running import RunningReply
 from novel_platform.errors import LLMError, describe_errors
 from novel_platform.llm import trace
@@ -120,7 +121,8 @@ def run(
         if not answer.tool_calls:
             return None, produced
         card = None
-        for call in answer.tool_calls:
+        # 先认清指定哪个 Skill 再开工：同一次回复里先开了活的，那件就带不上
+        for call in sorted(answer.tool_calls, key=lambda x: x["name"] != CHOOSE_SKILL):
             result = _execute(by_name, call, history(), config)
             events = result.artifact or []
             asked = next((e["data"] for e in events if e["event"] == "card"), None)

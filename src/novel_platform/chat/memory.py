@@ -14,7 +14,7 @@ SKIPPED_BY_SAYING = "作者没有回答这张卡，直接说了别的话。"
 STOP_MARK = "（作者在这里点了停止）"
 ASK_TOOL = "ask_user"
 _SKILL_TOOL = "find_skills"
-READ_SKILL = "read_skill"
+READ_SKILL, CHOOSE_SKILL = "read_skill", "choose_skill"
 
 
 # ---- 半截的工具调用 ----

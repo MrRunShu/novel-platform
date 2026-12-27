@@ -38,7 +38,8 @@ def test_what_is_added_is_there_after_reopening(shelf, root):
     }
     again = Shelf(root)
     assert again.listing() == [made]
-    assert again.get(made["id"]) == {**made, "body": "旧的", "files": ["references/刀法.md"], "programs": ["run.py"]}
+    more = {"body": "旧的", "files": ["references/刀法.md"], "programs": ["run.py"], "license": ""}
+    assert again.get(made["id"]) == {**made, **more}
     assert again.text(made["id"], "references/刀法.md") == "快"
     with pytest.raises(NotFound, match="有的是：references/刀法.md"):
         again.text(made["id"], "../清单.json")
@@ -96,7 +97,7 @@ def test_a_write_that_breaks_halfway_leaves_the_old_one(shelf, root, monkeypatch
     monkeypatch.setattr(store, "write_text", broken)
     with pytest.raises(InvalidInput, match="没存成"):
         put(shelf, body="新的")
-    assert seen == ["SKILL.md", "清单.json"]
+    assert seen == ["清单.json"]  # 内容都写好了，断在换清单这一步
     assert Shelf(root).get(made["id"])["body"] == "旧的"
     assert len([x for x in root.iterdir() if x.is_dir()]) == 1
 
@@ -135,3 +136,14 @@ def test_picking_one_that_cannot_be_used_says_why(shelf):
     shelf.remove(made["id"])
     with pytest.raises(InvalidInput, match="「观火」已经删掉了"):
         shelf.pick(made["id"], "观火")
+
+
+def test_the_original_stays_through_edits_and_goes_when_it_is_replaced(shelf, root):
+    made = put(shelf, kept={"SKILL.md": b"raw\r\n", "外面第1层/LICENSE": b"MIT"}, license="MIT", files={"例.md": "例"})
+    shelf.edit(made["id"], body="改过的")
+    [kept] = root.rglob("原件")
+    assert (kept / "SKILL.md").read_bytes() == b"raw\r\n" and (kept / "外面第1层/LICENSE").read_bytes() == b"MIT"
+    found = shelf.get(made["id"])
+    assert (found["body"], found["license"], found["files"]) == ("改过的", "MIT", ["例.md"])
+    put(shelf, body="新的")
+    assert list(root.rglob("原件")) == [] and shelf.get(made["id"])["license"] == ""

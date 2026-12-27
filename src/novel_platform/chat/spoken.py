@@ -74,26 +74,71 @@ def check(words: str, said: str, meaning: re.Pattern, what: str) -> None:
 
 def named(words: str, said: str, names: list[str], what: str) -> list[str]:
     """他要用 names 里的哪一个，words 是 AI 抄的他说的那几个字；说得像好几个就都返回，一个都不像是空的。
-    words 对不上他这句话、听着没说定，同 check。光说一个名字也算（多半是在答「你说的是哪一个」）。"""
+    words 对不上他这句话、听着没说定（说不要用、在问、说的是以前），都抛 InvalidInput。
+    光说一个名字也算：多半是在答「你说的是哪一个」。"""
     plain = {x: _plain(x) for x in names}
     alone = "|".join(re.escape(x) for x in plain.values() if x)
     check(words, said, re.compile(f"{USING.pattern}|^(?:{alone})$") if alone else USING, what)
     heard = _plain(words)
     after = [heard[m.end() :] for m in USING.finditer(heard)] or [heard]
-    whole = [x for x in names if plain[x] and plain[x] in heard]
-    whole = [x for x in whole if not any(plain[x] != plain[y] and plain[x] in plain[y] for y in whole)]
+    whole = _whole_names(heard, plain)
     if whole:
-        found = [x for x in whole if any(y.startswith(plain[x]) for y in after)] or whole
-        # words 里连着后半句一起抄了的，check 看不出后半句是在问还是改了口
-        rest = [_plain(said).rpartition(plain[x])[2] for x in found]
-        if any(_ASKING.search(y) or _TAKEN_BACK.search(y) for y in rest):
-            raise InvalidInput(f"听着他还没说定要{what}：可能是在问，或说完又改了口。先问他一句，不要替他定")
-        return found
-    like = {x: max(_begins_in(y, plain[x]) for y in after) for x in names}
-    most = max(like.values(), default=0)
-    return [x for x, n in like.items() if n == most] if most >= _HEARD_LEAST else []
+        found = {x: plain[x] for x in whole if any(y.startswith(plain[x]) for y in after)}
+        found = found or {x: plain[x] for x in whole}
+    else:
+        like = {x: max((_begins_in(y, plain[x]) for y in after), key=len) for x in names}
+        most = max(map(len, like.values()), default=0)
+        found = {x: y for x, y in like.items() if len(y) == most} if most >= _HEARD_LEAST else {}
+    if any(_unsettled(said, y) for y in found.values()):
+        raise InvalidInput(
+            f"听着他还没说定要{what}：可能是不要用、在问、说的是以前，或说完又改了口。先问他一句，不要替他定"
+        )
+    return list(found)
 
 
-def _begins_in(text: str, name: str) -> int:
-    """text 开头最多几个字是 name 里连着的一段。"""
-    return next((n for n in range(min(len(text), len(name)), 0, -1) if text[:n] in name), 0)
+def mentioned(said: str, names: list[str]) -> list[str]:
+    """他这句话里完整说到的几个名字。"""
+    return _whole_names(_plain(said), {x: _plain(x) for x in names})
+
+
+def _whole_names(heard: str, plain: dict[str, str]) -> list[str]:
+    """plain 是 {名字: 理过的名字}。「听雪剑法」里的「听雪」不另算。"""
+    whole = [x for x, y in plain.items() if y and y in heard]
+    return [x for x in whole if not any(plain[x] != plain[y] and plain[x] in plain[y] for y in whole)]
+
+
+_HARMLESS = re.compile(
+    r"不过|不错|不如|没问题|没事|特别|分别|别的|要不(?!要|用)|^(我|那|就|想)*还是(?=(就|用|照|按|选|换|要))"
+)
+_NOT_NOW = re.compile(
+    r"不|别|没|甭|停|关掉|删|为什么|为啥|怎么|上次|上回|上一次|昨天|前天|之前|以前|刚才|刚刚|还是|除了|是否|用过|用了|假如|如果|要是"
+)
+_TURNED_DOWN = re.compile(
+    r"(不|别|甭)(再|要|想|准|能)*用|不要了|不行|不好|停(了|掉|用)|关(了|掉)|删|用过|还是(?!用|就|来)"
+)
+_ASKED = re.compile(r"(吗|么|嘛|呢|好不好|行不行|怎么样|咋样|如何|会不会.*|能不能.*)$")
+
+
+def _unsettled(said: str, name: str) -> bool:
+    """他最后一次说到 name 的那一小句，是不是不算说定了要用它。"""
+    clauses = [(_plain(x[1]), x[2]) for x in re.finditer(r"([^，,。；;！!？?\n]*)([，,。；;！!？?\n]|$)", said)]
+    at = next((n for n in range(len(clauses) - 1, -1, -1) if name in clauses[n][0]), None)
+    if at is None:  # 名字跨着标点说的，_plain 去掉了标点才对上
+        clauses, at = [(_plain(said), "")], 0
+    text, mark = clauses[at]
+    before, _, after = text.rpartition(name)
+    rest = after + "".join(x for x, _ in clauses[at + 1 :])
+    return bool(
+        mark in ("？", "?")
+        or _NOT_NOW.search(_HARMLESS.sub("", before))
+        or _TURNED_DOWN.search(after)
+        or _ASKED.search(after)
+        or _ASKING.search(rest)
+        or _TAKEN_BACK.search(rest)
+        or any(_TAKEN_BACK.search(x) for x, _ in clauses[at + 1 :])
+    )
+
+
+def _begins_in(text: str, name: str) -> str:
+    """text 开头最长的、在 name 里连着的一段。"""
+    return next((text[:n] for n in range(min(len(text), len(name)), 0, -1) if text[:n] in name), "")

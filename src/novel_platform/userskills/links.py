@@ -5,12 +5,14 @@
 """
 
 import ipaddress
+import logging
 import re
 import socket
-import time
+import threading
 import unicodedata
 import urllib.request
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
@@ -19,8 +21,9 @@ import httpx
 from novel_platform.errors import InvalidInput
 from novel_platform.userskills.reading import SIZE_MAX, too_big
 
-_SECONDS = 30.0
+_SECONDS = 30.0  # 整件事最多这么久，查域名、跳转都算
 _HOPS = 5  # 最多跟着跳几次
+_log = logging.getLogger(__name__)
 _KINDS = (".md", ".zip")
 _HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "*/*", "Accept-Encoding": "identity"}
 _UNKNOWN = (
@@ -65,18 +68,78 @@ def fetch(
 ) -> Fetched:
     """下载。认不出、不让连、下不来、太大，都抛 InvalidInput 说清。后面三样只有测试才换。"""
     address, inside = _downloadable(_parsed(url.strip()))
-    deadline = time.monotonic() + _SECONDS
-    try:
-        for _ in range(_HOPS + 1):
-            found = _once(address, deadline, transport, lookup, proxy)
-            if isinstance(found, bytes):
-                return Fetched(_name_of(address), found, inside)
-            address = _parsed(str(address.join(found)))
-    except httpx.TimeoutException as exc:
-        raise InvalidInput(f"下载超过 {_SECONDS:.0f} 秒还没完，停下了。请检查网络，或下载下来再选文件") from exc
-    except (httpx.HTTPError, httpx.InvalidURL, ImportError, OSError, ValueError) as exc:
-        raise InvalidInput(f"下载失败，连不上「{address.host}」。请检查网络和代理，或下载下来再选文件") from exc
-    raise InvalidInput("这个链接一直跳转，没有下载")
+    run = _Download(transport, lookup, proxy)
+    threading.Thread(target=run.go, args=(address,), daemon=True, name="skill-download").start()
+    if not run.ended.wait(_SECONDS):
+        run.cut()
+        raise InvalidInput(f"下载超过 {_SECONDS:.0f} 秒还没完，停下了。请检查网络，或下载下来再选文件")
+    if run.error:
+        raise run.error
+    return Fetched(run.name, run.data, inside)
+
+
+class _Download:
+    """在自己的线程里下载。查域名、对方一个字一个字慢慢发，都没法从里面限时，只能由等的人到点断开。"""
+
+    def __init__(self, transport, lookup, proxy) -> None:
+        self._transport, self._lookup, self._proxy = transport, lookup, proxy
+        self._client: httpx.Client | None = None
+        self._cut = False
+        self.ended = threading.Event()
+        self.name, self.data, self.error = "", b"", None
+
+    def go(self, address: httpx.URL) -> None:
+        host = address.host
+        try:
+            for _ in range(_HOPS + 1):
+                host = address.host
+                found = self._once(address)
+                if isinstance(found, bytes):
+                    self.name, self.data = _name_of(address), found
+                    return
+                address = _parsed(str(address.join(found)))
+            raise InvalidInput("这个链接一直跳转，没有下载")
+        except InvalidInput as exc:
+            self.error = exc
+        except Exception as exc:  # noqa: BLE001 对方回什么的都有
+            _log.info("Skill 的链接没下载成", exc_info=True)
+            self.error = InvalidInput(
+                f"下载失败，连不上「{host}」，或它回的东西不对。请检查网络和代理，或下载下来再选文件"
+            )
+            self.error.__cause__ = exc
+        finally:
+            self.ended.set()
+
+    def cut(self) -> None:
+        """到点了：断开连接，那个线程随之结束。"""
+        self._cut = True
+        if self._client:
+            with suppress(Exception):
+                self._client.close()
+
+    def _once(self, address: httpx.URL) -> bytes | str:
+        """连一次，返回内容；要跳转就返回跳去哪里。"""
+        host = address.host.rstrip(".")
+        _refuse_ours(host)
+        through = self._proxy(host)
+        headers, more, target = dict(_HEADERS), {}, address
+        if not through:
+            target = address.copy_with(host=_safe_address(host, self._lookup))
+            port = f":{address.port}" if address.port else ""
+            headers["Host"] = f"{address.raw_host.decode('ascii')}{port}"
+            more = {"extensions": {"sni_hostname": address.raw_host.decode("ascii")}}  # 证书照原来的域名验
+        # trust_env 关掉：用不用代理上面已经定了，也不带这台电脑上存着的登录信息
+        given = {"transport": self._transport} if self._transport else {"proxy": through or None}
+        with httpx.Client(trust_env=False, follow_redirects=False, timeout=_SECONDS, **given) as self._client:
+            if self._cut:  # 刚才还在查域名，没有连接可断
+                raise InvalidInput("已经停下了")
+            with self._client.stream("GET", target, headers=headers, **more) as reply:
+                if reply.is_redirect:
+                    if not reply.headers.get("location"):
+                        raise InvalidInput(f"链接打不开：{address.host} 说要跳转，又没说跳去哪里")
+                    return reply.headers["location"]
+                _check_reply(reply, address)
+                return _body(reply)
 
 
 def _parsed(url: str) -> httpx.URL:
@@ -115,30 +178,6 @@ def _name_of(url: httpx.URL) -> str:
     return unquote(url.path.rstrip("/").rpartition("/")[2]) or "下载的文件"
 
 
-def _once(address: httpx.URL, deadline: float, transport, lookup, proxy) -> bytes | str:
-    """连一次，返回内容；要跳转就返回跳去哪里。"""
-    host = address.host.rstrip(".")
-    _refuse_ours(host)
-    through = proxy(host)
-    left = _left(deadline)
-    headers, more, target = dict(_HEADERS), {}, address
-    if not through:
-        target = address.copy_with(host=_safe_address(host, lookup))
-        port = f":{address.port}" if address.port else ""
-        headers["Host"] = f"{address.raw_host.decode('ascii')}{port}"
-        more = {"extensions": {"sni_hostname": address.raw_host.decode("ascii")}}  # 证书照原来的域名验
-    # trust_env 关掉：用不用代理上面已经定了，也不带这台电脑上存着的登录信息
-    given = {"transport": transport} if transport else {"proxy": through or None}
-    with (
-        httpx.Client(trust_env=False, follow_redirects=False, timeout=left, **given) as client,
-        client.stream("GET", target, headers=headers, **more) as reply,
-    ):
-        if reply.is_redirect:
-            return reply.headers["location"]
-        _check_reply(reply, address)
-        return _body(reply, deadline)
-
-
 def _check_reply(reply: httpx.Response, address: httpx.URL) -> None:
     if reply.status_code in (401, 403, 404):
         raise InvalidInput(f"链接打不开：没有这个文件，或要登录才能看（{address.host} 回了 {reply.status_code}）")
@@ -150,22 +189,14 @@ def _check_reply(reply: httpx.Response, address: httpx.URL) -> None:
         raise InvalidInput("对方发来的内容又压了一层，没有读。请先下载下来，再选文件")
 
 
-def _body(reply: httpx.Response, deadline: float) -> bytes:
+def _body(reply: httpx.Response) -> bytes:
     parts, size = [], 0
     for part in reply.iter_raw():
         size += len(part)
         if size > SIZE_MAX:
             raise too_big("链接里的文件")
         parts.append(part)
-        _left(deadline)
     return b"".join(parts)
-
-
-def _left(deadline: float) -> float:
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise httpx.ReadTimeout("到时间了")
-    return left
 
 
 # ---- 不许连这台电脑和内网 ----

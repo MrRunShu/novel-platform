@@ -126,13 +126,18 @@ class Service:
         if job is None:
             raise errors.NotFound("找不到这件活")
         skill = job["detail"].pop(chosen.KEY, None)
-        with chosen.scope(skill and self._still_there(skill)):  # 新起的活自然又记上
+        with chosen.scope(skill and self._still_there(novel_id, job, skill)):  # 新起的活自然又记上
             return self._resume(novel_id, job)
 
-    def _still_there(self, skill: dict) -> dict:
+    def _still_there(self, novel_id: str, job: dict, skill: dict) -> dict | None:
+        """接着做时照样指定着的；用不了了，剩下的又不用它，就当没指定，不挡着。"""
         try:
             return self.skills.pick(**skill)
         except errors.InvalidInput as exc:
+            if job["kind"] not in (outline.KIND, rework.KIND, write_chapter.KIND):
+                return None
+            if job["kind"] == write_chapter.KIND and not write_chapter.needs_chosen(self, novel_id, job):
+                return None
             raise errors.InvalidInput(f"{exc}。不想用它了，先点「不用了」，再重新开始") from exc
 
     def _resume(self, novel_id: str, job: dict) -> dict:

@@ -8,7 +8,7 @@
 
 活的 detail：
   todo 是还要做的 [{mode, chapter_id, idea}]，头一项是正在做的；rest 是做完它们还接不接着写剩下的；auto 是完全不问；relay 是写完接不接着往下做
-  chapter_id、position、mode、target_words 是正在写的那一章；thought、looked、skills 是它动笔前想好的、用上的 Skill；
+  chapter_id、position、mode、target_words 是正在写的那一章；thought、looked、skills、skills_taken 是它动笔前想好的、用上的 Skill；
   scope、round 是在查哪一层、改过几轮
   wrote / total 是写完几章、一共几章；notes 是要告诉作者的话
   done 是写完的每一章 [{chapter_id, position, title, chars, change_id, proposed, summary, over_limit}]
@@ -81,7 +81,7 @@ def _order(service: "Service", novel_id: str, card_id: str, item: dict) -> Order
             raise InvalidInput("这一章还没写，请用写这一章，不是续写或重写")
         if mode == "continue" and chapter["status"] != chapterstore.PARTIAL:
             raise InvalidInput("这一章已经写完，不能接着写")
-    thinking = {key: item[key] for key in ("thought", "looked", "skills") if item.get(key)}
+    thinking = {key: item[key] for key in ("thought", "looked", "skills_taken") if item.get(key)}
     return Order(mode, chapter, (item.get("idea") or "").strip(), **thinking)
 
 
@@ -114,7 +114,8 @@ def _write_one(desk: Desk, order: Order, pace: Pace) -> dict:
             round=0,
             thought=order.thought,
             looked=list(order.looked),
-            skills=list(order.skills),
+            skills=[x["name"] for x in order.skills_taken],
+            skills_taken=list(order.skills_taken),
             chars=len(written) if order.mode == FINISH else 0,
             change_id=change.id if order.mode == FINISH else None,
         )
@@ -353,13 +354,27 @@ def _work_through(
             name = f"{_VERBS[order.mode]}_第{order.chapter['position']}章"
             desk = Desk(job, service, card_id, trace.Job(name, chapter=order.chapter_id), auto)
             result = _write_one(desk, order, pace)
-            notes += result.pop("notes")
+            notes = service.jobs.read(job.novel_id, job.id)["detail"]["notes"] + result.pop("notes")  # 写的途中也会记
             done.append(result)
             if tell:
                 service.chat.chapter_written(job.novel_id, result)
             later = [*_reviews_after(desk, item, order.chapter_id), *later]
         todo = later
         job.progress(wrote=len(done), done=done, notes=notes, todo=todo, round=0)
+
+
+def needs_chosen(service: "Service", novel_id: str, job: dict) -> bool:
+    """接着做这件写章的活，剩下的里还有没有要用作者指定的 Skill 的：连读、写后更新不用它。"""
+    detail = job["detail"]
+    if detail["rest"]:
+        return True
+    for n, item in enumerate(x for x in detail["todo"] if x["mode"] not in _SCOPES):
+        landed = item["mode"] == FINISH or job["step"] in _AFTER_LANDING
+        if n or not landed or detail.get("chapter_id") != item.get("chapter_id"):
+            return True
+        if not chapterstore.read_work(service.root, novel_id, job["owner_id"], item["chapter_id"])["checked"]:
+            return True
+    return False
 
 
 def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
@@ -380,7 +395,7 @@ def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
         elif chapter["status"] == chapterstore.PARTIAL:
             now = {**now, "mode": "continue"}
         elif chapter["story_synced"] and not chapter["out_of_date"]:
-            thinking = {"thought": "", "looked": [], "skills": []}
+            thinking = {"thought": "", "looked": [], "skills_taken": []}
             now |= {key: detail.get(key, empty) for key, empty in thinking.items()}
     todo = [now, *later] if now else []
     same = {"rest": detail["rest"], "auto": detail["auto"], "relay": detail.get("relay", "")}

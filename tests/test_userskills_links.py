@@ -1,5 +1,8 @@
 """按链接下载 Skill：换成能下载的地址，挡住这台电脑和内网，钉住查过的地址。一次都不真的联网。"""
 
+import threading
+import time
+
 import httpx
 import pytest
 from skill_kit import main, pack
@@ -42,7 +45,7 @@ def jump(to: str) -> httpx.Response:
 def test_a_direct_file_is_read_from_the_address_that_was_checked():
     net = Net({"https://a.com/x/%E5%90%AC%E9%9B%AA.md": ok(main())})
     got = net.fetch(" https://a.com/x/听雪.md ")
-    assert got.name == "听雪.md" and reading.read([(got.name, got.data)])[0].name == "听雪"
+    assert got.name == "听雪.md" and reading.read([(got.name, got.data)])[0][0].name == "听雪"
     assert net.seen == [(OUT, "a.com", "a.com")]
     assert not {"cookie", "referer", "authorization"} & set(net.headers)
 
@@ -71,7 +74,7 @@ def test_a_folder_in_a_repository_goes_all_the_way():
         }
     )
     got = net.fetch("https://github.com/o/r/tree/main/b")
-    [found] = reading.read([(got.name, got.data)], got.inside)
+    [found], _ = reading.read([(got.name, got.data)], got.inside)
     assert found.name == "观火" and found.programs == ["x.py"] and net.asked == ["github.com", "codeload.github.com"]
 
 
@@ -159,8 +162,41 @@ def test_what_comes_back_is_checked(monkeypatch):
     refused(ok("<html>", **{"content-type": "text/html; charset=utf-8"}), "一张网页")
     monkeypatch.setattr(links, "SIZE_MAX", 10)
     refused(ok("x" * 11), "太大")
-    monkeypatch.setattr(links, "_SECONDS", 0.0)
-    refused(ok("x"), "还没完")
+
+
+def test_a_jump_to_nowhere_and_a_strange_answer_are_said():
+    for reply in (httpx.Response(302), jump("https://[bad/a.md")):
+        with pytest.raises(InvalidInput, match="跳去哪里|内网"):
+            Net({"https://a.com/a.md": reply}).fetch("https://a.com/a.md")
+
+
+class Slow(httpx.BaseTransport):
+    """一直不回，等人来断开。"""
+
+    def __init__(self) -> None:
+        self.closed = threading.Event()
+
+    def handle_request(self, request):
+        self.closed.wait(20)
+        raise httpx.ReadError("断开了")
+
+    def close(self) -> None:
+        self.closed.set()
+
+
+def test_the_whole_thing_is_cut_off_when_time_is_up(monkeypatch):
+    monkeypatch.setattr(links, "_SECONDS", 0.2)
+    slow, start = Slow(), time.monotonic()
+    with pytest.raises(InvalidInput, match="还没完"):
+        links.fetch("https://a.com/a.md", transport=slow, lookup=lambda host: [OUT], proxy=lambda host: "")
+    assert slow.closed.wait(2) and time.monotonic() - start < 5
+
+    held, start = threading.Event(), time.monotonic()  # 卡在查域名上
+    given = {"transport": Slow(), "proxy": lambda host: ""}
+    with pytest.raises(InvalidInput, match="还没完"):
+        links.fetch("https://a.com/a.md", lookup=lambda host: [OUT] if held.wait(20) else [], **given)
+    held.set()
+    assert time.monotonic() - start < 5
 
 
 def test_no_network_is_said():

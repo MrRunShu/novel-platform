@@ -8,7 +8,14 @@ from skill_kit import main, pack
 
 from novel_platform.errors import InvalidInput
 from novel_platform.userskills import reading
-from novel_platform.userskills.reading import read, written
+from novel_platform.userskills.reading import written
+
+
+def read(files, inside=""):
+    """里面没有不合格的。"""
+    found, bad = reading.read(files, inside)
+    assert bad == []
+    return found
 
 
 def one(*files, **kw):
@@ -134,7 +141,7 @@ def test_each_limit_says_which_one():
 def test_too_much_is_refused_before_it_is_unpacked(monkeypatch):
     bomb = pack({"a/SKILL.md": main(), "a/大.md": b"0" * (21 * 1024 * 1024)})
     assert len(bomb) < 100_000
-    with pytest.raises(InvalidInput, match="解开以后太大"):
+    with pytest.raises(InvalidInput, match="文字解开以后太大"):
         read([("a.zip", bomb)])
     monkeypatch.setattr(reading, "SIZE_MAX", 10)
     with pytest.raises(InvalidInput, match="太大"):
@@ -180,3 +187,69 @@ def test_what_he_writes_himself_goes_by_the_same_rules():
     assert written("听雪", "", "正文").when == ""
     with pytest.raises(InvalidInput, match="没有内容"):
         written("听雪", "写打斗", " ")
+
+
+# ---- 原件和许可证 ----
+
+
+def test_the_original_and_every_license_over_it_are_kept_as_they_were():
+    raw = b"\xef\xbb\xbf---\r\nname: \xe5\x90\xac\xe9\x9b\xaa\r\nauthor: Ann\r\nlicense: MIT\r\n---\r\nbody"
+    data = pack(
+        {
+            "r/LICENSE": "root",
+            "r/a/SKILL.md": raw,
+            "r/a/LICENSE.txt": "mine",
+            "r/a/notice-board.md": "参考",
+            "r/a/license.py": "x",
+            "r/b/SKILL.md": main("观火"),
+            "r/b/COPYING": "g" * 35_000,
+        }
+    )
+    first, second = read([("r.zip", data)])
+    assert (first.license, second.license) == ("MIT", "")
+    assert first.kept == {"SKILL.md": raw, "LICENSE.txt": b"mine", "外面第1层/LICENSE": b"root"}
+    assert first.files == {"notice-board.md": "参考"} and first.programs == ["license.py"]  # 许可证不给 AI
+    assert second.kept.keys() == {"SKILL.md", "COPYING", "外面第1层/LICENSE"}
+    assert one(("r.zip", data), inside="b").kept.keys() == second.kept.keys()
+    folder = one(("a/SKILL.md", raw), ("a/LICENSE", b"mine"))
+    assert folder.kept == {"SKILL.md": raw, "LICENSE": b"mine"}
+    assert written("听雪", "写打斗", "正文").kept == {}
+    with pytest.raises(InvalidInput, match="许可证「a/LICENSE」太大"):
+        read([("a/SKILL.md", raw), ("a/LICENSE", b"x" * 300_000)])
+
+
+# ---- 一堆里有坏的 ----
+
+
+def test_a_bad_one_does_not_keep_the_good_ones_out():
+    data = pack({"r/a/SKILL.md": main("听雪"), "r/b/SKILL.md": "# 太长\n" + "长" * 20001, "r/c/SKILL.md": b"\xff\xfe"})
+    [good], bad = reading.read([("r.zip", data)])
+    assert good.name == "听雪"
+    assert [x["name"] for x in bad] == ["b", "c"] and "正文有" in bad[0]["why"] and "UTF-8" in bad[1]["why"]
+    with pytest.raises(InvalidInput, match="b：.*正文有.*；c：.*UTF-8"):
+        reading.read([("r.zip", pack({"r/b/SKILL.md": "# 太长\n" + "长" * 20001, "r/c/SKILL.md": b"\xff\xfe"}))])
+
+
+@pytest.mark.parametrize(
+    "cell", ["!!timestamp x", '!!int ""', "!!float x", "!!python/object:os.system x", '!!binary "é"']
+)
+def test_strange_yaml_is_said_and_never_blows_up(cell):
+    found = md(f"---\nname: 听雪\ndescription: {cell}\n---\n# 标题\n正文")
+    assert (found.name, found.when) == ("标题", "") and found.notes
+
+
+def test_half_characters_are_dropped():
+    found = md('---\nname: "听\\ud800雪"\ndescription: "写\\udfff打斗"\n---\n正文')
+    assert (found.name, found.when) == ("听雪", "写打斗")
+    assert written("听\ud800雪", "写打斗", "正\ud800文").body == "正文"
+
+
+def test_pictures_nobody_reads_do_not_count_and_too_many_files_says_what_to_do(monkeypatch):
+    monkeypatch.setattr(reading, "SIZE_MAX", 3000)
+    data = pack({"r/a/SKILL.md": main(), "r/a/大图.png": b"0" * 100_000})
+    assert one(("r.zip", data)).programs == ["大图.png"]
+    with pytest.raises(InvalidInput, match="文字解开以后太大"):
+        read([("r.zip", pack({"r/a/SKILL.md": main(), "r/a/例.md": b"0" * 4000}))])
+    monkeypatch.setattr(reading, "COUNT_MAX", 2)
+    with pytest.raises(InvalidInput, match="最多 2 份.*那个 Skill 的文件夹的链接"):
+        read([("r.zip", pack({f"r/{n}.png": b"" for n in range(3)}))])

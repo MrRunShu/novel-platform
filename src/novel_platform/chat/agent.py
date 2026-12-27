@@ -15,6 +15,7 @@
   card {type, title, options, ..., id}（问作者一件事，回答时带上 id；随后是 done）；
   skill_read {names}（搜过写作技巧：历史里只显示一行小字，不含技巧原文）；
   skill_used {names, chosen?}（AI 用上了作者装的哪几个 Skill；chosen 是作者嘴上指定的那一个 {id, name}）；
+  skill_off {names, why}（他指定过的 Skill 后来停用、删掉了，答卡时没有用上）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 不在回复里、由程序随时放进历史的几种（tell）：report（一件大活做完的交代，见 reports）、done（答过的一件待处理）、
@@ -44,7 +45,7 @@ from novel_platform.chat import page as pages
 from novel_platform.chat.page import Page
 from novel_platform.chat.reports import chapter_row, report_of
 from novel_platform.chat.running import RunningReply
-from novel_platform.chat.skill_tools import skill_tools
+from novel_platform.chat.skill_tools import off_note, skill_tools
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
 from novel_platform.errors import Conflict, InvalidInput, NovelPlatformError
@@ -63,7 +64,15 @@ if TYPE_CHECKING:
 
 _BLOCK = "聊天"
 _PROMPT = "chat_system"
-_HISTORY_EVENTS = ("changed", "started", "skill_read", "skill_used", "asked", "confirm")  # 刷新页面后还要看到的事件
+_HISTORY_EVENTS = (
+    "changed",
+    "started",
+    "skill_read",
+    "skill_used",
+    "skill_off",
+    "asked",
+    "confirm",
+)  # 刷新页面后还要看到的事件
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
 _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
@@ -295,11 +304,11 @@ class ChatManager:
         session_id: str,
         model,
         budget: Callable[[], compress.Budget],
-        offer: Offer,
+        skills: Callable[[], str],
         reply: RunningReply,
         config: dict,
     ):
-        """loop.run 的 window：太长就压缩（边界记进会话文件），再临时带上 Skill。只改交给模型的那份。
+        """loop.run 的 window：太长就压缩（边界记进会话文件），再临时带上 skills 给的那一段。只改交给模型的那份。
         budget 每次现算：作者嘴上指定了一个，这一轮后面占的就不一样了。"""
         root = self._service.root
         # 总结也是这一轮的调用：用量、掐断、轨迹跟着走
@@ -312,7 +321,7 @@ class ChatManager:
             shown, new = compress.fit(messages, cache, summarize, budget())
             if new:
                 reply.write(lambda: transcript.compacted(root, novel_id, session_id, new))
-            return memory.with_section(shown, offer.section()), bool(new)
+            return memory.with_section(shown, skills()), bool(new)
 
         return window
 
@@ -420,6 +429,11 @@ class ChatManager:
             record(message)
 
         said = (turn.text, turn.quote[1] if turn.quote else "") if isinstance(turn, _Said) else (turn.message.text, "")
+        off = off_note(self._service.skills, said[0])
+
+        def skills() -> str:
+            return context.joined(offer.section(), off)
+
         return (
             yield from loop.run(
                 model,
@@ -428,7 +442,7 @@ class ChatManager:
                 ),
                 load_prompt(_PROMPT),
                 history=history,
-                window=self._window(novel_id, session_id, model, budget, offer, reply, config),
+                window=self._window(novel_id, session_id, model, budget, skills, reply, config),
                 record=record_reply,
                 reply=reply,
                 config=config,
@@ -538,7 +552,8 @@ class ChatManager:
                 said.message.id = known  # 记过的那一句：接着它跑，不再记一条
                 picked = memory.skill_of(recorded)
         if picked:
-            said.message.additional_kwargs["chat"][chosen.KEY] = self._service.skills.pick(**picked)
+            said.message.additional_kwargs["chat"][chosen.KEY] = found = self._service.skills.pick(**picked)
+            self._service.skills.touch(found["id"])
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         return self._start(novel_id, page, session, said, name_from=None if session["title"] else text)
 
@@ -571,15 +586,19 @@ class ChatManager:
             raise Conflict(_STALE_CARD)
         call_id, card = waiting  # 和 history 给页面的是同一张
         words = _answer_words(card, key, text.strip())  # 先校验再记：坏值不能进记忆
+        skill, events = memory.skill_of(recorded), []
+        told = f"作者的回答：{words}" if words else "作者没有选，让你定。"
+        if skill and (why := self._service.skills.why_not(skill["id"])):  # 不挡着他答：当没指定，说一声
+            told += f"\n（他前面指定的 Skill「{skill['name']}」{why}，这次没有用上，跟他说一声。）"
+            events, skill = [_event("skill_off", names=[skill["name"]], why=why)], None
         note = ToolMessage(
-            f"作者的回答：{words}" if words else "作者没有选，让你定。",
+            told,
             tool_call_id=call_id,
             name=memory.ASK_TOOL,
-            artifact=[_event("asked", title=card["title"], answer=words or inbox.SKIPPED)],
+            artifact=[_event("asked", title=card["title"], answer=words or inbox.SKIPPED), *events],
             id=str(uuid.uuid4()),
         )
-        skill = memory.skill_of(recorded)
-        turn = _Answer(note, self._service.skills.pick(**skill) if skill else None)
+        turn = _Answer(note, skill)
         return self._start(novel_id, page, session, turn, answered=(card_id, note))
 
     def stop(self, novel_id: str, session_id: str) -> dict:

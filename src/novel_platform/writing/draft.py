@@ -46,14 +46,14 @@ _log = logging.getLogger(__name__)
 @dataclass
 class Order:
     """要写的一章。mode 是实际的写法：new 新写、continue 接着写、rewrite 重写。
-    thought、looked、skills 是停下以前已经想好的，和想的时候用上的 Skill。"""
+    thought、looked、skills_taken 是停下以前已经想好的，和想的时候用上的 Skill。"""
 
     mode: str
     chapter: dict
     idea: str = ""
     thought: str = ""
     looked: list[dict] = ()
-    skills: list[str] = ()
+    skills_taken: list[dict] = ()
 
     @property
     def chapter_id(self) -> str:
@@ -78,7 +78,8 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
         sync_outline(desk.job, desk.service, desk.card_id, order.chapter_id, desk.call, going_on=going_on)
         order.chapter = chapterstore.read_card_chapter(*desk.at, order.chapter_id)  # 那段话可能刚写出来
         draft.material, draft.offer = _think(desk, order)
-        thinking = {"thought": draft.material.thought, "looked": draft.material.looked, "skills": draft.offer.used}
+        _tell_lost(desk, draft.offer.drop_lost())
+        thinking = {"thought": draft.material.thought, "looked": draft.material.looked, **_used(draft.offer)}
         desk.job.progress("writing", target_words=TARGET_WORDS, **thinking)
         _stream(desk, order, draft, pace)
         title, body = draft.parts()
@@ -98,7 +99,7 @@ def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
     work = chapterstore.read_work(*desk.at, order.chapter_id) if order.mode == "continue" else chapterstore.NEW_WORK
     thought = order.thought or work["thought"]
     looked = order.looked if order.thought else work["looked"]
-    offer = Offer(desk.service.skills, used=order.skills if order.thought else work["skills"])
+    offer = Offer(desk.service.skills, taken=order.skills_taken if order.thought else work["skills_taken"])
     material = desk.material(order.chapter_id, idea=order.idea or work["idea"], thought=thought, looked=looked)
     if thought:
         return material, offer
@@ -202,7 +203,7 @@ class _Draft:
             "idea": material.idea,
             "thought": material.thought,
             "looked": material.looked,
-            "skills": self.offer.used,
+            **_used(self.offer),
         }
         fields = {"update_error": "", "bundle": material.snapshot(), "work": {**chapterstore.NEW_WORK, **work}}
         if self._order.mode == "rewrite":  # 换成新写的正文了，不再是跟不上剧情的那一份
@@ -249,6 +250,21 @@ def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
             saved_at = now
     if splitter:
         show(splitter.flush())
+
+
+def _used(offer: Offer) -> dict:
+    """记在活和章上的两格：给作者看的名字，和接着写时要的。"""
+    return {"skills": offer.used, "skills_taken": offer.taken}
+
+
+def _tell_lost(desk: Desk, lost: list[str]) -> None:
+    """想的时候用过、动笔时给不了的 Skill，马上写进要告诉作者的话：等写完再记，中途停了就没了。"""
+    if not lost:
+        return
+    detail = desk.service.jobs.read(desk.novel_id, desk.job.id)["detail"]
+    told = f"第 {detail['position']} 章想的时候用过的 Skill {'、'.join(lost)}，写正文时没有带上"
+    if told not in detail["notes"]:  # 接着写的，上一回已经说过
+        desk.job.progress(notes=[*detail["notes"], told])
 
 
 def _give_up(job: Job, order: Order, draft: _Draft, change: changelog.Change) -> None:

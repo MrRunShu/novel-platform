@@ -54,6 +54,7 @@ def test_a_file_is_looked_at_first_and_added_only_when_he_says_so(page):
             "body": "# 听雪\n\n一招一式都要有声音。",
             "files": [],
             "programs": [],
+            "license": "",
             "from_file": "听雪.md",
             "notes": [],
             "replaces": None,
@@ -63,6 +64,7 @@ def test_a_file_is_looked_at_first_and_added_only_when_he_says_so(page):
     made = page.add(seen, when="写刀的时候", category="玄幻")
     listed = page.call("GET")
     assert listed["skills"] == [made] and listed["categories"] == ["玄幻"]
+    assert 0 < listed["prompt_chars"] < 1000 and seen["bad"] == []
     assert listed["builtin_categories"][:3] == ["通用", "西幻", "玄幻"]
     assert (made["when"], made["on"], made["from_where"]) == ("写刀的时候", True, "听雪.md")
 
@@ -177,3 +179,29 @@ def test_the_running_app_keeps_them_beside_the_settings_and_across_a_move(tmp_pa
     moved = client.post("/api/storage/move", json={"dir": str(tmp_path / "新"), "copy_books": True})
     assert moved.status_code == 200, moved.text
     assert [x["name"] for x in client.get("/api/skills").json()["skills"]] == ["听雪"]
+
+
+def test_the_license_is_shown_before_and_after(page):
+    text = main().replace("---\n# ", "license: MIT\n---\n# ")
+    seen = page.look(("听雪.md", text.encode()))
+    assert seen["found"][0]["license"] == "MIT"
+    assert page.call("GET", f"/{page.add(seen)['id']}")["license"] == "MIT"
+
+
+def test_what_is_wrong_in_a_pack_is_listed_beside_the_good_ones(page):
+    seen = page.look(("r.zip", pack({"r/a/SKILL.md": main("听雪"), "r/b/SKILL.md": "---\nname: 空\n---\n"})))
+    assert [x["name"] for x in seen["found"]] == ["听雪"]
+    assert [x["name"] for x in seen["bad"]] == ["b"] and "没有内容" in seen["bad"][0]["why"]
+
+
+def test_half_characters_from_the_page_do_not_blow_up(page):
+    made = page.add(page.look(name="听雪", when="写打斗", body="旧的"))
+    text = '{"when": "写\\ud800刀", "body": "新\\udfff的"}'
+    got = page.client.put(f"/api/skills/{made['id']}", content=text, headers={"content-type": "application/json"})
+    assert got.status_code in (200, 422), got.text
+
+
+def test_with_none_turned_on_it_costs_nothing(page):
+    made = page.add(page.look(name="听雪", when="写打斗", body="旧的"))
+    page.call("PUT", f"/{made['id']}/on", json={"on": False})
+    assert page.call("GET")["prompt_chars"] == 0

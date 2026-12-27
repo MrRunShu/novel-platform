@@ -228,6 +228,7 @@ class Jobs:
         if skill := chosen.current():
             detail[chosen.KEY] = skill
         job, row = self._claim(novel_id, owner_id, kind, label, True, detail, accept, keep)
+        chosen.started(kind, label)
         self._launch(job, work, row)
         return row
 
