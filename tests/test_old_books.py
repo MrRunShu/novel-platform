@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from novel_platform.app import create_app
 from novel_platform.errors import BookVersionError
@@ -117,6 +118,20 @@ def test_every_version_before_this_one_is_an_old_book(tmp_path, version):
     _old_book(tmp_path, version)
     with pytest.raises(BookVersionError, match=PROBLEM):
         volumestore.list_volumes(tmp_path, OLD)
+
+
+def test_a_book_of_version_31_is_only_listed_and_a_new_one_is_version_32(tmp_path, client):
+    folder = _old_book(tmp_path, 31)
+    before = _files(folder)
+    [listed] = client.get("/api/novels").json()
+    assert (listed["title"], listed["problem"]) == ("夜行记", PROBLEM)
+    got = client.get(f"/api/novels/{OLD}")
+    assert (got.status_code, got.json()["detail"]) == (409, PROBLEM)
+    assert _files(folder) == before
+
+    made = client.post("/api/novels", json={"title": "新书"}).json()["novel_id"]
+    with db.session(tmp_path, made) as s:
+        assert s.scalar(text("SELECT version FROM schema_info")) == 32
 
 
 @pytest.mark.parametrize("content", [b"", b"garbage" * 999], ids=["empty", "broken"])

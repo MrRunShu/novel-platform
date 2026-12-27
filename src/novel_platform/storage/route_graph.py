@@ -484,8 +484,9 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
     out = {}
     for card_id in card_ids:
         route = Route(card_id, [], [], [], None, settings)
+        written = {x.id for x in chapters[card_id]}
         for stage, steps in (pair for column in columns[card_id] for pair in column.by_stage()):
-            route.stages.append(_stage_dict(stage, len(route.stages) + 1, own))
+            route.stages.append(_stage_dict(stage, len(route.stages) + 1, own, written))
             for row in steps:
                 leans = [{"ref": x.target, "auto": x.auto, "seen": x.seen} for x in parts[StepUse][row.id]]
                 refs = {x["ref"] for x in leans}
@@ -514,10 +515,12 @@ def _use(route: Route, ref: str) -> dict:
     return {"ref": ref, "name": route.name(ref), "pending": pending}
 
 
-def _stage_dict(row: Stage, n: int, steps: set[str]) -> dict:
+def _stage_dict(row: Stage, n: int, steps: set[str], chapters: set[str]) -> dict:
     cells = {cell: getattr(row, cell) for cell in route_cells.StageCells.model_fields}
     if cells["lead_in_step_id"] not in steps:
         cells["lead_in_step_id"] = ""
+    # 写它的那一章删了，这个转折点就又没写
+    cells["turns"] = [x if x["chapter_id"] in chapters else {**x, "chapter_id": None} for x in cells["turns"]]
     extra = ("describe_dirty", "unconfirmed", "touched", *(("draft_of",) if row.draft_of else ()))
     return {"id": row.id, "n": n, **cells, **{k: getattr(row, k) for k in extra}}
 

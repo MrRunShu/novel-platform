@@ -2,11 +2,12 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, model_validator
 
 from novel_platform.storage import setting_fields as fields
 
 USER, AI = "user", "ai"
+OTHERS_VIEW = "他人视角"
 KNOWS = "知道"  # 变化的第五栏：谁知道了哪件事；另四栏和人物的各项一样（setting_fields）
 
 
@@ -35,6 +36,23 @@ class StepCells(Cells):
     line_id: str | None = Field(None, title="属于哪条线")
     natural: fields.Text = Field("", title="自然后果的理由")
     natural_ok: StrictBool = Field(False, title="就这样")
+    kinds: list[Literal["成长", "关系", "麻烦", "见闻", "日常", OTHERS_VIEW]] = Field([], title="种类")
+    viewpoint: fields.Text = Field("", title="谁的视角")
+    aside: StrictBool = Field(False, title="是插曲")
+    turning: StrictBool = Field(False, title="是转折点")
+    advance: StrictBool = Field(False, title="往阶段目标走了一步")
+    noted: StrictBool = Field(False, title="写完以后记的")
+
+    @model_validator(mode="after")
+    def _says_whose_view(self) -> "StepCells":
+        if OTHERS_VIEW in self.kinds and not self.viewpoint:
+            raise ValueError("选了他人视角，要写明是谁的视角")
+        return self
+
+
+class Turn(Cells):
+    text: fields.Sentence = Field(title="转折点")
+    chapter_id: str | None = Field(None, title="写在了哪一章")
 
 
 class StageCells(Cells):
@@ -45,6 +63,15 @@ class StageCells(Cells):
     lead_in_step_id: str = Field("", title="中间的事是哪一步")
     lead_in_ask: Literal["", "asking", "noted"] = Field("", title="中间的事怎么办")
     est_chapters: int | None = Field(None, ge=1, title="预计章数")
+    goal: fields.Text = Field("", title="阶段目标")
+    situation: fields.Text = Field("", title="处境")
+    pace: Literal["", "紧凑", "平稳", "舒缓"] = Field("", title="节奏")
+    end_when: fields.Text = Field("", title="结束条件")
+    refs: list[str] = Field([], title="引用内容")
+    turns: list[Turn] = Field([], title="转折点")
+    before: fields.Text = Field("", title="主角开始什么样")
+    after: fields.Text = Field("", title="主角写完什么样")
+    ended: StrictBool = Field(False, title="写完了")
 
 
 class ChangeHead(Cells):
@@ -60,9 +87,10 @@ class ChangeHead(Cells):
 STORY = {"event", "choice", "done", "result", "situation", "situation_good"}
 
 
-def check(shape: type[Cells], changed: dict) -> dict:
-    """要改的几格 {格子: 值} 合不合格；返回整理过的，没给的不在里面。"""
+def check(shape: type[Cells], changed: dict, now: dict | None = None) -> dict:
+    """要改的几格 {格子: 值} 合不合格；返回整理过的，没给的不在里面。
+    now 是和别的格子互相牵着的几格现在的值：只改其中一格时，也要和另一格对得上。"""
     try:
-        return shape.model_validate(changed).model_dump(include=changed.keys())
+        return shape.model_validate({**(now or {}), **changed}).model_dump(include=changed.keys())
     except ValidationError as exc:
         raise fields.refusal(shape, exc) from exc

@@ -25,7 +25,7 @@ _SHELF_TABLES = ("volumes", "cards")
 # 路线图、卷纲上程序自己用的格子：谁改过、登记过没有、和前面对不对得上
 _BOOKKEEPING = {
     "touched", "unconfirmed", "describe_dirty", "registered", "follows", "seen", "based_on", "out_of_date", "story_synced",
-    "lineup", "old_names",
+    "lineup", "old_names", "noted",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
 _NOT_CONTENT = {"position", "updated_at", "state", "mine", "auto", "pending", *_BOOKKEEPING}
@@ -34,8 +34,8 @@ _SILENT = {
     "position", "updated_at", "mine", "auto", "marks", "lost_after", "lost_order", *_BOOKKEEPING,
 }  # fmt: skip
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
-# 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“干到哪了”、步对应哪几章、查出的问题
-_VIEW_ONLY = {"jobs", "deductions", "step_chapters", "issues"}
+# 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“干到哪了”、步对应哪几章、查出的问题、等作者定的建议
+_VIEW_ONLY = {"jobs", "deductions", "step_chapters", "issues", "drafts"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
 _COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果

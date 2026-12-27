@@ -93,6 +93,9 @@ class Card(Base):
     )  # 推完后 AI 写给作者看的梗概；不动作者写的卡纲
     # 推完以后：这张卡让它所在的那一卷往前走了哪一步，一句话；只给 AI 看
     forward: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 作者想看的场景 [{text, used_in 写在了哪一章的 id，空＝还没写到}]，每个只写一次
+    scenes: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
+    finished: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 作者说这张卡写完了
 
     volume: Mapped[Volume | None] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
@@ -128,6 +131,10 @@ class Chapter(Base):
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
     # 这一章是怎么写出来的：动笔前的打算、查出过什么、改了哪几处；形状见 chapterstore.NEW_WORK
     work: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
+    people: Mapped[list[str]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )  # 正文里出场的人物（引用），程序数出来的
+    ends_stage: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 写完它，这个阶段就完了
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -188,6 +195,7 @@ class Seed(_OnChapter, Base):
     # 真的收在哪一章：作者说的，或写后更新对着正文看出来的
     closed_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     closed_text: Mapped[str] = mapped_column(Text, default="", server_default="")  # 怎么收的，一句话
+    noted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 同 Step.noted
     created: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -219,10 +227,21 @@ class Stage(Base):
     describe_dirty: Mapped[bool] = mapped_column(Boolean, default=False)  # 步变了，名称和介绍还没重写
     unconfirmed: Mapped[list[str]] = mapped_column(JSON, default=list)  # AI 重写了、等作者认的格子
     touched: Mapped[list[str]] = mapped_column(JSON, default=list)  # 作者亲手改过的格子，AI 不覆盖
+    goal: Mapped[str] = mapped_column(Text, default="")  # 阶段目标
+    situation: Mapped[str] = mapped_column(Text, default="")  # 处境：眼下卡在哪
+    pace: Mapped[str] = mapped_column(Text, default="")  # 紧凑 / 平稳 / 舒缓；空＝没定
+    end_when: Mapped[str] = mapped_column(Text, default="")  # 结束条件，可空
+    refs: Mapped[list[str]] = mapped_column(JSON, default=list)  # 引用内容（引用）
+    # 转折点 [{text, chapter_id 写在了哪一章，空＝还没写}]，可以没有、可以几个
+    turns: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    before: Mapped[str] = mapped_column(Text, default="")  # 这个阶段开始时主角什么样
+    after: Mapped[str] = mapped_column(Text, default="")  # 写完时主角什么样，起草下一个阶段时才补
+    ended: Mapped[bool] = mapped_column(Boolean, default=False)  # 写完了没有
 
 
 class Step(Base):
-    """路线图上的一步：变故（可以没有）、选择、结果。最后一步可以还没有选择。"""
+    """路线图上的一步：变故（可以没有）、选择、结果。最后一步可以还没有选择。
+    一章一章写的时候，它是一章里的一个点：主要的一个，插曲是挂在同一章上的另外几个。"""
 
     __tablename__ = "steps"
     __table_args__ = (Index("ix_steps_card", "card_id"),)
@@ -250,6 +269,13 @@ class Step(Base):
     # 前一步是这几种样子（指纹）时，它都接得上：写它的时候那样，和后来对过、说没关系的。现在的不在里面就是受影响
     follows: Mapped[list[str]] = mapped_column(JSON, default=list)
     touched: Mapped[list[str]] = mapped_column(JSON, default=list)
+    kinds: Mapped[list[str]] = mapped_column(JSON, default=list)  # 哪几种，取值见 route_cells.StepCells
+    viewpoint: Mapped[str] = mapped_column(Text, default="")  # 谁的视角
+    aside: Mapped[bool] = mapped_column(Boolean, default=False)  # 是插曲
+    turning: Mapped[bool] = mapped_column(Boolean, default=False)  # 是转折点
+    advance: Mapped[bool] = mapped_column(Boolean, default=False)  # 往阶段目标走了一步
+    # 写完以后程序从正文里记下的，重写那一章时清掉重记；作者改过就变假，算他定的
+    noted: Mapped[bool] = mapped_column(Boolean, default=False)
     created: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -323,6 +349,23 @@ class ChapterPlan(Base):
     base: Mapped[dict] = mapped_column(JSON)  # 分的时候步和章是什么样，采纳前比一遍
     items: Mapped[list[dict]] = mapped_column(JSON)  # 一段段步和分出来的章，形状见 chapter_plans.begin
     notes: Mapped[list[str]] = mapped_column(JSON, default=list)  # 要告诉作者的话
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class Draft(Base):
+    """AI 给的建议，等作者定：阶段卡、这一章写什么、转折点。一张卡同时只有一份，读写在 drafts.py。
+    改动记录不记这张表：撤掉一次「定这一章」，旧草稿不会冒回来和新的撞成两份。"""
+
+    __tablename__ = "drafts"
+    __table_args__ = (Index("ix_drafts_card", "card_id", unique=True),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(Text)  # 取值见 drafts.KINDS
+    body: Mapped[dict] = mapped_column(JSON)  # 形状由起草它的那一种定
+    said: Mapped[list[str]] = mapped_column(JSON, default=list)  # 作者的意见
+    # 改的是哪个已经定下的阶段；空＝不是在改已有的
+    stage_id: Mapped[str | None] = mapped_column(ForeignKey("stages.id", ondelete="CASCADE"), default=None)
     created: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -490,6 +533,8 @@ class Character(Base):
     identity: Mapped[str] = mapped_column(Text, default="")  # 身份和经历
     stance: Mapped[str] = mapped_column(Text, default="")  # 立场
     last_resort: Mapped[str] = mapped_column(Text, default="")  # 底牌
+    # 他想要什么、还没得到 {text, chapter_id 哪一章写的}。写后更新记的，只给 AI 看，不是人物卡上的格子
+    wants: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
     secret: Mapped[str] = mapped_column(Text, default="")  # 秘密：不给写章看
     later: Mapped[str] = mapped_column(Text, default="")
     spare: Mapped[bool] = mapped_column(Boolean, default=False)

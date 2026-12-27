@@ -2,7 +2,7 @@
 
 planted 为假的只是打算埋的：推演记在步上（step_id），那一步拿掉、重推了就跟着没。写进正文以后 planted 为真，位置看章。
 收没收只看 closed_chapter_id（is_closed）；close_step_id、close_chapter_id 是打算收在哪。写进这几格的有三处：推演（set_on_step）、
-写后更新对着正文（check_off），和作者自己（add、edit、close、reopen）。
+写后更新对着正文（check_off），和作者自己（add、edit、close、reopen）。作者改过的就不再算程序记的（noted 变假）。
 
 收 Session 的函数在调用方的事务里做。
 """
@@ -262,6 +262,7 @@ def edit(s: Session, seed_id: str, **cells) -> None:
     if "chapter_id" in cells:
         row.chapter_id = _written(s, cells["chapter_id"])
         row.lost_after, row.lost_order = None, 0
+    row.noted = False
     s.flush()
 
 
@@ -271,6 +272,7 @@ def close(s: Session, seed_id: str, chapter_id: str, text: str = "") -> None:
     row.closed_text = checks.check_text(text, "怎么收的", checks.TEXT_MAX)
     row.close_chapter_id = chapter_id
     row.closed_chapter_id = chapter_id if _chapter(s, chapter_id).status == chapterstore.DONE else None
+    row.noted = False
     s.flush()
 
 
@@ -279,6 +281,7 @@ def reopen(s: Session, seed_id: str) -> None:
     row = _row(s, seed_id)
     row.closed_chapter_id = row.close_chapter_id = row.close_step_id = None
     row.closed_text = ""
+    row.noted = False
     s.flush()
 
 

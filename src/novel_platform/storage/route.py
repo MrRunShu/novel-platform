@@ -87,6 +87,7 @@ def _put(row: Stage | Step, cells: dict, by: str) -> dict:
     if by == USER:
         row.touched = list(dict.fromkeys([*row.touched, *changed]))
         if isinstance(row, Step):
+            row.noted = row.noted and not changed
             row.touched = [k for k in row.touched if getattr(row, k) not in ("", None, [])]
     return changed
 
@@ -153,8 +154,9 @@ def _join_chapter(s: Session, step: Step, previous: Step, following: Step) -> No
     _outdate(s, [step.id])
 
 
-def _check_step(s: Session, cells: dict) -> dict:
-    cells = check(StepCells, cells)
+def _check_step(s: Session, cells: dict, step: Step | None = None) -> dict:
+    """step 是要改的那一步，新加的不给。"""
+    cells = check(StepCells, cells, step and {"kinds": step.kinds, "viewpoint": step.viewpoint})
     if cells.get("line_id") and s.get(Line, cells["line_id"]) is None:
         raise NotFound("找不到这条线")
     return cells
@@ -166,7 +168,7 @@ def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: b
     只动了标点、空白不算；wording_only 是作者说只改字、意思没变，也不算。"""
     step = _step_row(s, step_id)
     before = outcome_of(step)
-    changed = _put(step, _check_step(s, cells), by)
+    changed = _put(step, _check_step(s, cells, step), by)
     if "choice" in changed and "choice_by" not in cells:
         step.choice_by = by if step.choice else ""
     if wording_only:
@@ -224,6 +226,7 @@ def choose(s: Session, step_id: str, text: str, by: str, *, why: str = "") -> No
     step.done, step.result, step.situation, step.situation_good = None, "", "", None
     step.natural, step.natural_ok, step.registered = "", False, False
     step.touched = [x for x in step.touched if x not in STORY - {"event"}] + (["choice"] if by == USER else [])
+    step.noted = step.noted and by != USER
     for part in (StepChange, StepUse):
         s.execute(delete(part).where(part.step_id == step_id))
     seeds.let_go_steps(s, [step_id])

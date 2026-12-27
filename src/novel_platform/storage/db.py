@@ -29,7 +29,7 @@ from novel_platform.storage.models import Base, SchemaInfo
 
 DB_FILE = "book.db"
 _BUSY_SECONDS = 30  # 别的线程、别的进程在写时最多等这么久
-BASE_VERSION = 31  # 低于它的是旧版软件的书，不搬过来，只在书架上列出来。之后的升级步在 upgrades.STEPS
+BASE_VERSION = 32  # 低于它的是旧版软件的书，不搬过来，只在书架上列出来。之后的升级步在 upgrades.STEPS
 
 _log = logging.getLogger(__name__)
 _engines: dict[str, Engine] = {}
