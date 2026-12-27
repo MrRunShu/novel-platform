@@ -33,6 +33,7 @@ _KINDS = {
     "写得不好": (author_notes.NO, author_notes.RAW),
     "以后用": (author_notes.KEEP, author_notes.ON),
 }
+_THIS_CARD = "这张卡"
 _NO_MORE = "不算了"
 
 
@@ -148,6 +149,35 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         card_id = ctx.card(card)
         return drafting(card_id, also, lambda wish: outline.redo(service, novel_id, card_id, wish))
 
+    @ctx.tool("没定下")
+    def settle_draft(
+        words: str,
+        picked: list[int] | None = None,
+        own: str = "",
+        turn: bool = False,
+        finish: bool = False,
+        ends_stage: bool | None = None,
+        card: str = "",
+    ):
+        """摆在他面前的阶段卡、这一章的建议、转折点，他明明白白选好了（「就第一条」「按第二种写」「就这样定」），照他说的替他定下；
+        定下这一章、转折点就会马上开写。选了哪个说得不清楚、还在商量、只是夸一句的，先问他，不要用；还想改的用 revise_draft。
+        words：他这句话里拍板的那几个字，照抄。picked：挑了第几条、第几种，从 1 数，照他说的先后；阶段卡不填。
+        own：他自己说的写法，照抄。turn：这一章他要写转折点。finish：他不再往下写，这张故事卡到此结束，只有阶段卡能用。
+        ends_stage：他说了写完这一章、这个阶段就完了填 true，说了还没完填 false，没说不填。card 同 plan_stage。"""
+        if not original(words, ctx.said):
+            raise InvalidInput("words 要从他这句话里照抄。他没有说定，就先问他")
+        card_id = ctx.card(card)
+        item = next((x for x in inbox.listing(service, novel_id, card_id) if x.get("draft")), None)
+        if item is None:
+            raise InvalidInput("现在没有摆着要他定的")
+        given = {"picked": picked, "own": own, "turn": turn, "finish": finish, "ends_stage": ends_stage}
+        body = outline.answer(item["draft"], **given)
+        done = inbox.act(service, novel_id, item["id"], inbox.Reply("yes", body=body))
+        if done.get("job"):
+            told, events = started(done["job"])
+            return f"替他定下了。{told}", events
+        return "替他定下了。", []
+
     @ctx.tool("没开始写")
     def write_chapter(chapter: str = "", wish: str = "", rest: bool = False, card: str = ""):
         """写一章正文。chapter 是哪一章（chapter:…），不填就是下一章；已经写好的会整章重写，没写完的接着写。
@@ -185,9 +215,10 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         return found
 
     @ctx.tool("没记下")
-    def note_author(kind: Literal[(*_KINDS, _NO_MORE)], words: str):
+    def note_author(kind: Literal[(*_KINDS, _THIS_CARD, _NO_MORE)], words: str):
         """记下他对这本书的要求，以后写的时候都会照着。kind：想要（这本书一定要有的）、不要（这本书不要的）、
-        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）。words 照抄他的原话。
+        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）、
+        这张卡（只管他现在看的这张故事卡，往后每一章都要照着的）。words 照抄他的原话。
         不算了：他对这张故事卡的要求里有一条不要了，words 照抄材料里的那一条。"""
         if kind == _NO_MORE:
             with novels.session(service.root, novel_id) as s:
@@ -195,6 +226,10 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
             return "去掉了，以后不照着这一条了。", []
         if not (said := original(words, ctx.said)):
             raise InvalidInput("words 要从他这句话里照抄")
+        if kind == _THIS_CARD:
+            with novels.session(service.root, novel_id) as s:
+                deduction.add_wish(s, ctx.card(""), said)
+            return "记下了，写这张故事卡时都会照着。", []
         note_kind, state = _KINDS[kind]
         scope = refs.card_ref(ctx.page.id) if kind == "以后用" and ctx.page.kind == CARD else "book"
         with novels.session(service.root, novel_id) as s:
@@ -207,6 +242,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         plan_stage,
         plan_chapter,
         revise_draft,
+        settle_draft,
         write_chapter,
         revise_text,
         blend_world,

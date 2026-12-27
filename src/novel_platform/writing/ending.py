@@ -30,13 +30,13 @@ def end_stage(service: "Service", novel_id: str, stage_id: str) -> dict:
     return _end(service, novel_id, card_id, lambda s: stage_end.end_stage(s, stage_id), summary, stage_id)
 
 
-def end_card(service: "Service", novel_id: str, card_id: str, *, last_after: str = "") -> dict:
+def end_card(service: "Service", novel_id: str, card_id: str, *, last: dict | None = None) -> dict:
     """「结束这张故事卡」。返回 {change_id, job}：job 是连读整张卡的活；一章都没有、还有章没写完的是 None。
-    last_after 是最后一个阶段写完时主角什么样。卡已经标成写完了也能调，只管连读。"""
+    last 是最后一个阶段写完以后才补的几格（写完时主角什么样、真写出来的结尾、目标的结果）。卡已经标成写完了也能调，只管连读。"""
 
     def end(s: Session) -> None:
-        if last_after:
-            route.edit_stage(s, route.look(s, card_id).stages[-1]["id"], {"after": last_after}, route.USER)
+        if last:
+            route.edit_stage(s, route.look(s, card_id).stages[-1]["id"], last, route.USER)
         stage_end.end_card(s, card_id)
 
     return _end(service, novel_id, card_id, end, "这张故事卡写完了", None)

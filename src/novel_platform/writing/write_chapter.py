@@ -124,7 +124,7 @@ def _write_one(desk: Desk, order: Order, pace: Pace) -> dict:
 def after_landing(desk: Desk, chapter_id: str) -> dict:
     """一章落笔以后的事：查和改，然后写后更新。做过的不重做，所以断掉以后再调一次就是补齐（章页的"重试"走这里）。
     返回这一章的结果，另有 error、notes。失败不抛：原因记在章的 update_error 上，都做完才清空。被叫停抛 Stopped。"""
-    proposed, error, notes = dict(_NOTHING), "", []
+    proposed, error, notes, dropped = dict(_NOTHING), "", [], []
     chapter = chapterstore.read_card_chapter(*desk.at, chapter_id)
     if chapter["update_error"]:
         try:
@@ -133,7 +133,7 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
             desk.job.progress("updating")
             with desk.job.saving(), novels.session(desk.root, desk.novel_id) as s:
                 stage_end.end_with(s, chapter_id)  # 更新时要先知道阶段写完了：变了又变回去的才不拿去问作者
-            proposed = update_chapter(desk, chapter_id)
+            proposed = update_chapter(desk, chapter_id, dropped)
         except Stopped:
             raise
         except Exception as exc:
@@ -143,9 +143,15 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
             error = str(exc) if known and str(exc) else _UNKNOWN_ERROR
             _note_error(desk, chapter_id, error)
         chapter = chapterstore.read_card_chapter(*desk.at, chapter_id)
+    position = _shown(desk.root, desk.novel_id, chapter)
+    if dropped and not error:
+        notes = [
+            *notes,
+            f"第 {position} 章有几样没记上，AI 说的和正文、名单对不上：{'、'.join(dropped)}。要紧的请自己补上",
+        ]
     return {
         "chapter_id": chapter_id,
-        "position": _shown(desk.root, desk.novel_id, chapter),
+        "position": position,
         "title": chapter["title"],
         "chars": mdsections.count_chars(chapter["body"]),
         "over_limit": han_count(chapter["body"]) > HARD_LIMIT,
@@ -217,16 +223,16 @@ def _review(desk: Desk, item: dict) -> list[str]:
                 for x in chapterstore.read_work(*desk.at, chapter["id"])["rounds"]
                 if x["scope"] == item["mode"]
             ):
-                _update_again(desk, chapter["id"])
+                notes += _update_again(desk, chapter["id"])
         return notes
 
 
-def _update_again(desk: Desk, chapter_id: str) -> None:
-    """连读改过的一章，记下的变化引的原文没有了，就照现在的正文重新更新。先标上没做完：断在哪里都补得回来。"""
+def _update_again(desk: Desk, chapter_id: str) -> list[str]:
+    """返回要告诉作者的话。连读改过的一章，记下的变化引的原文没有了，就照现在的正文重新更新。先标上没做完：断在哪里都补得回来。"""
     with desk.job.saving():
         if clear_if_gone(desk, chapter_id):
             chapterstore.update_chapter(*desk.at, chapter_id, {"update_error": UNFINISHED})
-    after_landing(desk, chapter_id)
+    return after_landing(desk, chapter_id)["notes"]
 
 
 # ---- 开始、接着来 ----

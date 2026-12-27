@@ -50,9 +50,9 @@ _SEED_CODE = "F"  # 给 AI 看的没收的伏笔编成 F1、F2……
 _log = logging.getLogger(__name__)
 
 
-def update_chapter(desk: Desk, chapter_id: str) -> dict:
+def update_chapter(desk: Desk, chapter_id: str, dropped: list[str]) -> dict:
     """更新写完的一章，返回这次提了几条 {settings, lines}。概述写进章里，「没做完」的标记同时清掉。
-    格式不合格重问最多 2 次；调用失败、落库失败向上抛。"""
+    格式不合格重问最多 2 次；最后一次还有几条对不上的，只丢那几条，是哪几条写进 dropped。整份都读不了、调用失败、落库失败向上抛。"""
     body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
     with desk.job.saving(), novels.session(desk.root, desk.novel_id) as s:
         chapter_notes.drop(s, chapter_id)  # 补做、重做时上一次记下的先拿掉：不然模型会以为都记过了
@@ -89,6 +89,7 @@ def update_chapter(desk: Desk, chapter_id: str) -> dict:
         lambda reply: parse_chapter_update(reply, body, names),
         format_retries=2,
         block=_BLOCK,
+        lenient=lambda reply: parse_chapter_update(reply, body, names, dropped),
     )
     with desk.job.saving(), novels.session_with_files(desk.root, desk.novel_id):
         counts = _store(desk, chapter_id, body, result, names, planned, facts, scenes)
@@ -185,16 +186,16 @@ def _store(
 ) -> dict:
     with novels.session(desk.root, desk.novel_id) as s:
         _solve_old(s, chapter_id)
-        missed = {}  # 打算有、正文没照着写的变化
+        told, missed = set(), {}  # 打算有的变化：正文写到了的，没照着写的。对不上丢掉了的两边都不算
         for check in result["planned"]:
-            item, span = planned[check["number"] - 1], _span(body, check["text"])
+            item, span = planned[check["number"] - 1], _span(body, check["quote"])
             if "seed" in item:
-                seeds.check_off(s, chapter_id, item["seed"], check["written"], check["text"])
+                seeds.check_off(s, chapter_id, item["seed"], check["written"], check["quote"])
             elif check["written"]:
                 _settle(s, chapter_id, item["change"], check, span)
+                told.add(_item_key(item["change"]))
             else:
                 missed[_item_key(item["change"])] = item
-        told = {_item_key(x["change"]) for x in planned if "change" in x} - missed.keys()
         said = [x for x in result["changes"] if _named_key(x, names) not in told]
         settings = sum(_record_change(s, x, chapter_id, names, _span(body, x["quote"])) for x in said)
         for x in said:
@@ -259,7 +260,7 @@ def _settle(s: Session, chapter_id: str, change: dict, check: dict, span: tuple)
     said = {cell: x for cell, x in cells.items() if x not in (None, "") and (cell, x) != ("ended", False)}
     if column in (fields.STATE, fields.ABILITY) and not {"value", "power", "ended"} & said.keys():
         said["value"] = name  # 登记时只写了是什么、有利不利
-    why = {"why": change["why"], "quote": check["text"], "span": span}
+    why = {"why": change["why"], "quote": check["quote"], "span": span}
     change_id = characters.record(
         s, person_id, column, name, chapter_id, unit=change["unit"], pending=True, **said, **why
     )

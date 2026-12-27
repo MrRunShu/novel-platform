@@ -169,7 +169,7 @@ def _card(service: "Service", novel_id: str, card_id: str) -> dict[str, str]:
     if card["finished"]:
         told.append("他说这张故事卡写完了。")
     if wishes:
-        told += ["他对这张故事卡的要求（定阶段、定这一章、写正文都照着）：", *(f"- {x['text']}" for x in wishes)]
+        told += ["他对这张故事卡的要求（定阶段、定这一章、写正文都照着）：", *(f"- {x}" for x in wishes)]
     if card["scenes"]:
         told.append("他想看的场景：")
         told += [f"- {x['text']}{'（写过了）' if x['used_in'] else ''}" for x in card["scenes"]]

@@ -177,7 +177,7 @@ NAMES = {
     "打算": 0,
 }
 SOLD = "罗兰卖掉了股份。"
-BAD = _reply(线=[{"第几步": 99, "线": "盗笔记"}])  # 没有这一步：格式错，重问用尽后失败
+BAD = "这一章写得很好。"  # 整份读不了：重问用尽后失败
 
 
 def _change(**more) -> dict:
@@ -231,7 +231,7 @@ def test_valid_update_parses_into_names_and_empty_is_fine():
     "parts, message",
     [
         ({"线": [{"第几步": 9, "线": "盗笔记"}]}, "没有第 9 步"),
-        ({"线": [{"第几步": 1, "线": "盗笔记", "有了结果": "是"}]}, "有了结果"),
+        ({"线": [{"第几步": 1, "线": "盗笔记", "有了结果": "也许"}]}, "有了结果"),
         ({"线": [{"第几步": 1, "线": "不认识的线"}]}, "没有「不认识的线」这条故事线"),
         ({"线": [{"第几步": 3, "线": "盗笔记"}]}, "第 3 步已经归「别的线」了"),
         ({"新开的线": [{"名称": "收了的线", "作用": "x"}]}, "已经在故事线里了"),
@@ -296,7 +296,7 @@ def _line(svc, nid, name) -> dict:
 def _update(svc, nid, chapter, model, *, auto=False) -> dict:
     svc.models = FakeModels(lambda: model)
     with svc.jobs.hold(nid, CA, "update", "更新") as job:
-        return update_chapter(Desk(job, svc, CA, trace.Job("更新"), auto), chapter)
+        return update_chapter(Desk(job, svc, CA, trace.Job("更新"), auto), chapter, [])
 
 
 def _propose(svc, nid, chapter, reply):

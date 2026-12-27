@@ -7,13 +7,14 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput
 from novel_platform.outline import drafting, next_chapter, stage_card, turning
 from novel_platform.outline.material import names_of
-from novel_platform.storage import drafts, novels, route
+from novel_platform.storage import chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
 from novel_platform.storage.timeline import Timeline
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
+_NAMES = {drafts.STAGE: "阶段卡", drafts.CHAPTER: "这一章的建议", drafts.TURN: "转折点"}
 _WAYS = {drafts.STAGE: stage_card, drafts.CHAPTER: next_chapter, drafts.TURN: turning}
 
 
@@ -51,6 +52,25 @@ def settle(service: "Service", novel_id: str, draft_id: str, answer: dict) -> di
     return _WAYS[found["kind"]].settle(service, novel_id, found, answer)
 
 
+def answer(
+    given: dict, *, picked: list[int] | None, own: str, turn: bool, finish: bool, ends_stage: bool | None
+) -> dict:
+    """作者嘴上选定的，换成 settle 要的 answer。given 是 shown 的那一份，picked 是第几条、第几种，从 1 数。
+    说的和摆着的对不上（在阶段卡上挑第几条、转折点挑了两种）报错，让聊天 AI 问清楚，不猜。"""
+    kind, picked = given["kind"], picked or []
+    if (picked or own or turn) if kind == drafts.STAGE else finish:
+        raise InvalidInput(f"摆着的是{_NAMES[kind]}，和他说的对不上，先问清楚他要定什么")
+    ends = {} if ends_stage is None else {"ends_stage": ends_stage}
+    if kind == drafts.STAGE:
+        return {"finish": True} if finish else {}
+    if kind == drafts.CHAPTER:
+        chosen = {"picked": [{"n": n, **ends} for n in picked], "own": own, "turn": turn}
+        return chosen | ({"own_ends_stage": ends_stage} if own and ends else {})
+    if len(picked) + bool(own) != 1:
+        raise InvalidInput("转折点只能选一种，先问清楚是哪一种")
+    return {"own": own, **ends} if own else {"pick": {"n": picked[0]}, **ends}
+
+
 def resume(service: "Service", novel_id: str, job: dict, wish: str = "") -> dict:
     """停了、出错、中断的起草再来一次，返回新的那件活。job 是原来那件活的整行；wish 是作者又说的一句，接在他原来说的后面。"""
     act, given = job["detail"]["act"], job["detail"]["given"]
@@ -68,12 +88,13 @@ def shown(s: Session, found: dict) -> dict:
     no 是第几：新的阶段卡是第几个阶段，这一章、转折点是全书第几章；给已定的阶段加转折点的，是那个阶段第几个。
     stage 是正在写的（要加转折点的）那个阶段 {id, n, name, goal}，新的阶段卡是 None；
     can_finish 是能不能选「结束这张故事卡」；names 是 body 里用到的引用叫什么 {引用: 名字}，不在了的没有。"""
-    body, stages = found["body"], route.look(s, found["card_id"]).stages
+    body, now = found["body"], route.look(s, found["card_id"])
+    stages = now.stages
     stage = next((x for x in stages if x["id"] == found["stage_id"]), None)
     if found["kind"] == drafts.STAGE:
         no = stage["n"] if stage else len(stages) + 1
     else:
-        no = Timeline(s).next_no(found["card_id"])
+        no = Timeline(s).next_no(found["card_id"], chapterstore.blank(now.chapters))
     used = [*body.get("refs", []), *(ref for x in body.get("ideas", body.get("points", [])) for ref in x["uses"])]
     return {
         **{k: found[k] for k in ("id", "kind", "body", "said")},

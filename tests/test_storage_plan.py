@@ -203,6 +203,7 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "people": [],
         "scenes": [],
         "finished": False,
+        "wishes": [],
     }
     assert cardstore.read_card(tmp_path, nid, fake_id("abc")) == card
 
@@ -291,6 +292,7 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
         "people",
         "scenes",
         "finished",
+        "wishes",
     }
 
 

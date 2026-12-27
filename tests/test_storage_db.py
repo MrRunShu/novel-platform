@@ -302,6 +302,7 @@ def test_models_have_the_documented_columns():
         "forward",
         "scenes",
         "finished",
+        "wishes",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",

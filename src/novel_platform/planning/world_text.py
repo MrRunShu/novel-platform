@@ -1,5 +1,6 @@
 """给模型看的底子：这本书到某个时候为止的世界、人物、前面的卡、没完的线。推演、想点子、写卷纲共用。"""
 
+from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,28 +57,38 @@ def world(
         section("世界的规则", settings.text([x for x in whole if x not in born])),
         section(f"主要人物（{when}的样子）", settings.text([x for x in people if x not in born])),
         section("别的人和设定，只列名单", "\n".join(roster)),
-        section("前面的故事卡", "\n".join(map(_card_line, cards))),
+        section("前面的故事卡", "\n".join([*unlisted(len(before) - len(cards), "张更早的"), *map(_card_line, cards)])),
     )
     return World(settings, text)
+
+
+def unlisted(count: int, what: str) -> list[str]:
+    """名单截短了，说一声还有多少没列：不说，模型会以为就这些。"""
+    return [f"（还有 {count} {what}没列在这里）"] if count > 0 else []
 
 
 def _card_line(card: dict) -> str:
     return f"- {card['name']}：{card['story']}" + (f" 停在：{card['endpoint']}" if card["endpoint"] else "")
 
 
-def past_text(s: Session, order: Timeline, refs: list[str]) -> str:
-    """引用里的伏笔、写过的章、写过的一件事：说清是什么、在哪一章，一样一行。人物和设定不在这里，用 settings.text 看全文。"""
+def planted_in(no: int) -> str:
+    """伏笔是第几章埋的，接在它后面说；那一章删了、说不出第几章的是空串。"""
+    return f"（第 {no} 章埋的）" if no else ""
+
+
+def refs_text(s: Session, order: Timeline, settings: Settings, refs: list[str], *, but: Container[str] = ()) -> str:
+    """作者在阶段卡上点了名的：人物和设定给全文（but 里的别处已经给过全文，不再给），伏笔、写过的章、写过的一件事说清是什么、
+    在哪一章，一样一行。已经删掉的不出现。"""
     out = []
     for kind, _, obj_id in (x.partition(":") for x in refs):
         if kind == "seed" and (seed := s.get(Seed, obj_id)):
-            no = order.number(seed.chapter_id)
-            out.append(f"- 伏笔：{seed.what}" + (f"（第 {no} 章埋的）" if no else ""))
+            out.append(f"- 伏笔：{seed.what}{planted_in(order.number(seed.chapter_id))}")
         elif kind == "chapter" and (row := s.get(Chapter, obj_id)):
             no = order.number(obj_id)
             out.append(f"- {f'第 {no} 章' if no else '写过的'}「{row.title}」：{row.summary or row.story}")
         elif kind == "step" and (step := s.get(Step, obj_id)):
             out.append(f"- 写过的事：{step.event}")
-    return "\n".join(out)
+    return joined(settings.text([x for x in refs if x not in but]), "\n".join(out))
 
 
 def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:

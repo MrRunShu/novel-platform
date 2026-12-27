@@ -335,6 +335,12 @@ def next_to_write(chapters: list[dict]) -> dict | None:
     return next((c for c in chapters if c["status"] != DONE), None)
 
 
+def blank(chapters: list[dict]) -> dict | None:
+    """下一个要写的章，要是还没定写什么（没有点，也没有章纲），就是它；定这一章时先用它，不另加。chapters 见 route.Route。"""
+    found = next_to_write(chapters)
+    return found if found and found["status"] == PLANNED and not (found["step_ids"] or found["story"]) else None
+
+
 def chapter_index(root: Path, novel_id: str, card_id: str) -> list[dict]:
     """这张卡下算数的章 [{id, status}]（含待写章），顺序和 read_card_chapters 一致，但不读正文：总览和书架对每张卡都要数章，不该为此读全部正文。"""
     with novels.session(root, novel_id) as s:

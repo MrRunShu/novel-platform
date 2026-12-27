@@ -12,6 +12,7 @@ from novel_platform.storage.timeline import Timeline
 
 ASK, AUTO = MODES = ("ask", "auto")
 PACES = ("轻松", "紧张")
+_LAST_TOLD = 3  # 前面的卡没有梗概时，讲它的最后几章
 AIMS = {"opening": "起点", "endpoint": "终点", "pace": "节奏"}
 
 
@@ -74,26 +75,28 @@ def runs(s: Session, card_id: str) -> list[Deduction]:
     return list(s.scalars(mine.order_by(Deduction.created.desc())))
 
 
-def _last(s: Session, card_id: str) -> Deduction | None:
-    mine = select(Deduction).where(Deduction.card_id == card_id)
-    return s.scalar(mine.order_by(Deduction.created.desc()).limit(1))
+def wishes(s: Session, card_id: str) -> list[str]:
+    """作者对这张卡说过、现在还算数的要求，一句一条。"""
+    return list(cardstore.card_row(s, card_id).wishes)
 
 
-def wishes(s: Session, card_id: str) -> list[dict]:
-    """作者推这张卡时说过、现在还算数的要求 [{n: 0, text}]。每开一次推演就抄进新的那一次，所以看最近一次就全了，撤掉的也算。"""
-    last = _last(s, card_id)
-    return [{"n": 0, "text": x["text"]} for x in last.said if not x.get("once")] if last else []
+def add_wish(s: Session, card_id: str, text: str) -> None:
+    """记下他对这张卡的一条要求；说过一样的不重复记。"""
+    text = checks.check_text(text, "要求", checks.TEXT_MAX)
+    if not text:
+        raise InvalidInput("还没有写要求是什么")
+    card = cardstore.card_row(s, card_id)
+    if bare(text) not in map(bare, card.wishes):
+        card.wishes = [*card.wishes, text]
 
 
 def drop_wish(s: Session, card_id: str, text: str) -> None:
     """这一条他说不要了。"""
-    last = _last(s, card_id)
-    left = [x for x in last.said if bare(x["text"]) != bare(text)] if last else []
-    if last is None or len(left) == len(last.said):
+    card = cardstore.card_row(s, card_id)
+    left = [x for x in card.wishes if bare(x) != bare(text)]
+    if len(left) == len(card.wishes):
         raise NotFound("他没有对这张故事卡说过这条要求")
-    heard = last.progress["heard"]
-    gone = sum(x not in left for x in last.said[:heard])
-    last.said, last.progress = left, {**last.progress, "heard": heard - gone}
+    card.wishes = left
 
 
 def let_go(s: Session, card_id: str) -> None:
@@ -107,10 +110,13 @@ def let_go(s: Session, card_id: str) -> None:
 
 
 def earlier_cards(s: Session, card_ids: list[str]) -> list[dict]:
-    """这几张卡讲了什么 [{name, story, endpoint}]：写过梗概的用梗概，没有的用各章的摘要，一章都没写的用卡纲。"""
+    """这几张卡讲了什么 [{name, story, endpoint}]：写过梗概的用梗概，没有的用最后几章的摘要，一章都没写的用卡纲。"""
     out = []
     for card in (s.get(Card, i) for i in card_ids):
-        told = "".join(x.summary for x in card.chapters)
+        summaries = [x.summary for x in card.chapters if x.summary]
+        told = "".join(summaries[-_LAST_TOLD:])
+        if told and len(summaries) > _LAST_TOLD:
+            told = f"（只列最后 {_LAST_TOLD} 章，前面还有 {len(summaries) - _LAST_TOLD} 章）{told}"
         story = card.recap or told or mdsections.core_text(card.body)
         out.append({"name": mdsections.card_title(card.body), "story": story, "endpoint": card.endpoint})
     return out

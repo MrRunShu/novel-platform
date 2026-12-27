@@ -111,8 +111,14 @@ def _card(service: "Service", novel_id: str, card_id: str, text: str, last_reply
     then = "带上他这句话从头想" if thinking else "照他的话重出一份"
     return (
         f"{HEAD}- {now}。他这句话要是说了想怎么改、想换成什么样的，就用 revise_draft {then}，不要只在嘴上答应。\n"
-        "- 他只是闲聊、问问题，照常聊，什么都不用动，那张卡还摆着。他像是在挑其中一条，就请他在卡上点，你不能替他点。"
+        "- 他只是闲聊、问问题，照常聊，什么都不用动，那张卡还摆着。" + ("" if thinking else _SETTLE)
     )
+
+
+_SETTLE = (
+    "\n- 他明明白白选好了（「就第一条」「按第二种写」「就这样定」），用 settle_draft 替他定下，不用他再去点。"
+    "听不准选的是哪一个、是不是真的定了，先问一句，不要替他定。"
+)
 
 
 def _asked(service: "Service", novel_id: str, job: dict, text: str, last_reply: str) -> str:

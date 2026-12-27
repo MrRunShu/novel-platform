@@ -17,9 +17,9 @@ def drop(s: Session, chapter_id: str) -> None:
     if s.get(Chapter, chapter_id) is None:
         return
     route.drop_noted(s, chapter_id)
-    for person in s.scalars(select(Character).where(Character.wants.is_not(None))):
-        if person.wants["chapter_id"] == chapter_id:
-            person.wants = None
+    for person in s.scalars(select(Character)):
+        if any(x["chapter_id"] == chapter_id for x in person.wants):
+            person.wants = [x for x in person.wants if x["chapter_id"] != chapter_id]
     card = _card(s, chapter_id)
     if any(x.get("used_in") == chapter_id for x in card.scenes):
         card.scenes = [{**x, "used_in": ""} if x.get("used_in") == chapter_id else x for x in card.scenes]
@@ -30,12 +30,17 @@ def wanted_before(s: Session, chapter_id: str) -> dict[str, str]:
     """这一章开始前，谁想要什么、还没得到 {人物引用: 那样东西}。"""
     order = Timeline(s)
     here = order.chapter(chapter_id).at
-    people = s.scalars(select(Character).where(Character.wants.is_not(None), Character.state != fields.REJECTED))
-    return {
-        fields.ref_of(x): x.wants["text"]
-        for x in people
-        if x.wants["text"] and ((place := order.chapter(x.wants["chapter_id"])) is None or place.at < here)
-    }
+    people = s.scalars(select(Character).where(Character.state != fields.REJECTED))
+    return {fields.ref_of(x): want["text"] for x in people if (want := want_at(order, x, here))}
+
+
+def want_at(order: Timeline, person: Character, until: tuple) -> dict | None:
+    """到那时候为止（until 见 Timeline.until），他想要什么、还没得到 {text, chapter_id}：看写完的章里最近写到的一次。没有是 None。"""
+    told = [
+        (place.at, x) for x in person.wants if (place := order.chapter(x["chapter_id"])) and place.at in order.written
+    ]
+    last = max((x for x in told if x[0] < until), key=lambda x: x[0], default=(None, None))[1]
+    return last if last and last["text"] else None
 
 
 def last_seen(s: Session) -> dict[str, dict]:
@@ -70,15 +75,15 @@ def keep(
             seeds.add(s, x["what"], chapter_id, noted=True, quote=x["quote"])
     for seed_id, how in closed.items():
         seeds.close(s, seed_id, chapter_id, how, noted=True)
-    _want(s, chapter_id, wants)
+    wanting = _want(s, chapter_id, wants)
     if scenes:
         card = _card(s, chapter_id)
         card.scenes = [
             {**x, "used_in": chapter_id} if x["text"] in scenes and not x.get("used_in") else x for x in card.scenes
         ]
-    s.get_one(Chapter, chapter_id).people = [
-        ids.make_ref(fields.PERSON, person_id) for person_id, _ in cardstore.people_named_in(s, body)
-    ]
+    # 看得出想要什么的，也是出了场的：一个字的名字、换了叫法的，光找名字数不出来
+    named = [ids.make_ref(fields.PERSON, person_id) for person_id, _ in cardstore.people_named_in(s, body)]
+    s.get_one(Chapter, chapter_id).people = list(dict.fromkeys([*named, *wanting]))
     s.flush()
 
 
@@ -96,13 +101,13 @@ def _known(s: Session, chapter_id: str, x: dict) -> bool:
     return False
 
 
-def _want(s: Session, chapter_id: str, wants: dict[str, str]) -> None:
-    """后面的章已经写过他想要什么的，不拿前面的章盖掉。得到了的也留着是哪一章得到的：不然重写前面的章，又会当他还想要。"""
-    order = Timeline(s)
-    here = order.chapter(chapter_id).at
+def _want(s: Session, chapter_id: str, wants: dict[str, str]) -> list[str]:
+    """一章记一条，返回记了的人。得到了的也记：不然看起来他还想要更早那一章写的。主角不记。"""
+    noted = []
     for ref, text in wants.items():
         person = s.get_one(Character, ids.id_of(ref))
-        told = person.wants and order.chapter(person.wants["chapter_id"])
-        if person.tier == fields.TIERS[-1] or (told and told.at > here) or not (text or person.wants):
-            continue
-        person.wants = {"text": text, "chapter_id": chapter_id}
+        others = [x for x in person.wants if x["chapter_id"] != chapter_id]
+        if person.tier != fields.TIERS[-1] and (text or others):
+            person.wants = [*others, {"text": text, "chapter_id": chapter_id}]
+            noted.append(ref)
+    return noted

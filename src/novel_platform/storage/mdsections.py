@@ -13,6 +13,21 @@ def bare(said):
     return "".join(ch for ch in said if ch.isalnum()) if isinstance(said, str) else said
 
 
+def spans(words: str, text: str) -> list[tuple[int, int]]:
+    """words 在 text 里的每一处 [(从, 到)]，比的时候不看标点、空白和大小写。"""
+    wanted, at = bare(words).lower(), [i for i, c in enumerate(text) if c.isalnum()]
+    if not wanted:
+        return []
+    told = "".join(text[i].lower() for i in at)
+    return [(at[m.start()], at[m.start() + len(wanted) - 1] + 1) for m in re.finditer(re.escape(wanted), told)]
+
+
+def original(words: str, text: str) -> str:
+    """words 在 text 里对应的那一段，还是 text 里原来的字；没有就是空串。"""
+    found = spans(words, text)
+    return text[slice(*found[0])] if found else ""
+
+
 def card_title(body: str) -> str:
     """正文第一个非空行去掉行首 # 和空白。标题的约定只在这一处定义，模型提示和前端列表都用它，别处不要各写一份。"""
     for line in body.split("\n"):

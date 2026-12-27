@@ -219,11 +219,11 @@ def test_what_the_text_brings_up_is_noted_on_the_chapter(b):
     assert (song["aside"], song["noted"], main["noted"]) == (True, True, False)
     mark = b.seeds()["刀柄上的字是谁刻的"]
     assert (mark["planted"], mark["chapter_id"], mark["noted"]) == (True, chapter, True)
-    assert b.cells(Character, boatman, "wants") == {"text": "找回女儿", "chapter_id": chapter}
-    assert b.cells(Character, hero, "wants") is None
+    assert b.cells(Character, boatman, "wants") == [{"text": "找回女儿", "chapter_id": chapter}]
+    assert b.cells(Character, hero, "wants") == []
     people = b.cells(Chapter, chapter, "people")
     assert people[:2] == [f"person:{boatman}", f"person:{girl}"] and len(people) == 3
-    assert b.cells(Character, people[2][7:], "name", "wants") == ("老吴", {"text": "一个伙计", "chapter_id": chapter})
+    assert b.cells(Character, people[2][7:], "name", "wants") == ("老吴", [{"text": "一个伙计", "chapter_id": chapter}])
     assert b.unmarked()
 
 
@@ -297,7 +297,7 @@ def test_rewriting_a_chapter_takes_nothing_of_his_and_marks_nothing(b):
     assert len(now) == count == 3
     assert now[MARK["一句话"]] == closed
     assert now["岸上的脚印"]["planted"] and now["谁教小满唱的歌"]["noted"]
-    assert b.cells(Character, boatman, "wants")["text"] == "找回女儿"
+    assert b.cells(Character, boatman, "wants")[-1]["text"] == "找回女儿"
     assert b.unmarked()
 
 
@@ -310,7 +310,7 @@ def test_a_rewrite_forgets_what_only_the_old_text_had(b):
     assert b.cells(Card, b.card, "scenes") == [{"text": "雪夜渡河", "used_in": first}]
     b.rewrite(first, "# x\n\n他自己游过去了。", UPDATE)
     assert "小满唱了一支歌" not in b.model.calls[1][1]
-    assert (b.events(first), b.seeds(), b.cells(Character, boatman, "wants")) == (["过河"], {}, None)
+    assert (b.events(first), b.seeds(), b.cells(Character, boatman, "wants")) == (["过河"], {}, [])
     assert b.cells(Card, b.card, "scenes") == [{"text": "雪夜渡河", "used_in": ""}]
     assert b.cells(Chapter, first, "people") == [] and b.unmarked()
 
@@ -357,8 +357,8 @@ def test_an_aside_he_changed_is_his_and_his_edit_does_not_shake_the_next_chapter
     first = b.written(update=update_reply(插曲=[SONG]))
     b.plan("上岸")
     b.do(route.edit_step, b.points(first)[1]["id"], {"event": "小满唱起渔歌"}, route.USER)
-    assert b.read().affected() == {}
-    b.rewrite(first, outline_reply("他过了河。"), TEXT, update_reply(插曲=[SONG]))
+    assert b.unmarked()  # 正文本来就写着它，不算剧情改了
+    b.rewrite(first, TEXT, update_reply(插曲=[SONG]))
     assert b.events(first) == ["过河", "小满唱起渔歌"]  # 说的是同一句原文，不再记一遍
     assert b.unmarked()
 
@@ -400,7 +400,7 @@ def test_retrying_and_updating_again_do_not_note_twice(b):
         assert builders.retry_update(b.svc, b.nid, b.card, chapter)["error"] == ""
         assert "小满唱了一支歌" not in b.model.calls[-1][1] and "以前想要的\n（无）" in b.model.calls[-1][1]
         assert b.events(chapter) == ["过河", "小满唱了一支歌"] and list(b.seeds()) == [MARK["一句话"]]
-        assert b.cells(Character, boatman, "wants")["text"] == "找回女儿"
+        assert b.cells(Character, boatman, "wants")[-1]["text"] == "找回女儿"
         chapterstore.update_chapter(*b.at, chapter, {"update_error": "再来"})
 
 
@@ -420,10 +420,14 @@ def test_a_want_is_shown_later_only_and_an_earlier_chapter_never_covers_a_later_
     assert "- 船家：找回女儿" in b.model.calls[2][1]
     b.rewrite(first, TEXT, update_reply(想要=[WANT]))
     assert "回家" not in b.model.calls[1][1]
-    assert b.cells(Character, boatman, "wants") == {"text": "回家", "chapter_id": second}
+    each = [{"text": "回家", "chapter_id": second}, {"text": "找回女儿", "chapter_id": first}]
+    assert b.cells(Character, boatman, "wants") == each
     third = b.written("进城", update=update_reply(想要=[{"谁": "船家", "想要什么": ""}]))
-    assert b.cells(Character, boatman, "wants") == {"text": "", "chapter_id": third}
+    assert "- 船家：回家" in b.model.calls[2][1]
+    assert b.cells(Character, boatman, "wants") == [*each, {"text": "", "chapter_id": third}]
     assert b.do(chapter_notes.wanted_before, b.plan("出城")) == {}
+    b.rewrite(third, TEXT, UPDATE)  # 清一章只清那一章的：又想要前面那一样了
+    assert b.do(chapter_notes.wanted_before, b.plan("回城")) == {f"person:{boatman}": "回家"}
 
 
 def test_undoing_a_chapter_takes_everything_it_noted(b):
@@ -433,7 +437,7 @@ def test_undoing_a_chapter_takes_everything_it_noted(b):
     done = b.write(outline_reply("他过了河。"), TEXT, update_reply(**NOTES))
     assert b.cells(Stage, b.stage, "ended")
     assert b.svc.undo_change(b.nid, done.done["change_id"]) == {"done": True, "lost": [], "kept": []}
-    assert (b.events(chapter), b.seeds(), b.cells(Character, boatman, "wants")) == (["过河"], {}, None)
+    assert (b.events(chapter), b.seeds(), b.cells(Character, boatman, "wants")) == (["过河"], {}, [])
     assert b.cells(Chapter, chapter, "status", "story", "people") == ("planned", "", [])
     assert not b.cells(Stage, b.stage, "ended") and b.do(lambda s: s.query(StepChapter).count()) == before
 
@@ -448,7 +452,7 @@ def test_undoing_a_chapter_whose_text_he_changed_keeps_what_was_noted_from_it(b)
     b.svc.undo_change(b.nid, done.done["change_id"])
     assert chapterstore.read_card_chapter(*b.at, chapter)["body"].endswith("我加的一段。")
     assert b.events(chapter) == ["上岸", "小满唱了一支歌"]
-    assert b.cells(Character, boatman, "wants")["text"] == "找回女儿"
+    assert b.cells(Character, boatman, "wants")[-1]["text"] == "找回女儿"
     assert b.cells(Chapter, chapter, "people") == [f"person:{boatman}"]
     assert b.seeds()[MARK["一句话"]]["closed_chapter_id"] == chapter
 
@@ -456,7 +460,7 @@ def test_undoing_a_chapter_whose_text_he_changed_keeps_what_was_noted_from_it(b)
 def test_deleting_a_chapter_takes_what_was_noted_from_it(b):
     first = b.written(update=update_reply(**{**NOTES, "想要": []}))
     b.svc.delete_chapter(b.nid, b.card, first)
-    assert [x["event"] for x in b.read().steps] == ["过河"] and b.seeds() == {}
+    assert b.read().steps == [] and b.seeds() == {}
     assert b.do(issues.unsolved, b.card) == []
 
 

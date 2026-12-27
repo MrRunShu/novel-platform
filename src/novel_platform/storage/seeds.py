@@ -250,7 +250,8 @@ def untouched(s: Session, chapter_id: str) -> list[Seed]:
 
 
 def open_until(s: Session, moment: Moment) -> list[dict]:
-    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的, label 埋在哪, closed_later}]，先埋的在前。
+    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的（那一章删了、前面也没有章是 0）, label 埋在哪,
+    closed_later, noted 是程序从正文里记的}]，先埋的在前。
     那以后才埋的不在内，那以后才收的仍算没收（closed_later）：在前面的故事卡接着写时，后面的事还没有发生。
     只打算收、还没收的也算没收。"""
     order = Timeline(s)
@@ -260,7 +261,7 @@ def open_until(s: Session, moment: Moment) -> list[dict]:
         place, end = order.place_of(seed), order.chapter(seed.closed_chapter_id)
         if place and place.at < until and not (end and end.at < until):
             told = {"chapter_no": place.chapter_no, "label": place.label(), "closed_later": is_closed(seed)}
-            out.append({"id": seed.id, "what": seed.what, **told})
+            out.append({"id": seed.id, "what": seed.what, "noted": seed.noted, **told})
     return out
 
 

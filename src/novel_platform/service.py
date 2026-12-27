@@ -23,6 +23,7 @@ from novel_platform.storage import (
     chapterstore,
     chat_sessions,
     novels,
+    route,
     shelf,
     state,
 )
@@ -156,6 +157,7 @@ class Service:
         with novels.session_with_files(self.root, novel_id) as (s, _):
             chapter_notes.drop(s, chapter_id)  # 从它的正文里记下的跟着没，不当成有事没讲到
             chapter_plans.report_untold(s, card_id, chapter_id)
+            route.let_go_chapter(s, chapter_id)
             chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:

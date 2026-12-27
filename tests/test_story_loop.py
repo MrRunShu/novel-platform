@@ -17,7 +17,7 @@ from conftest import (
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from pydantic import Field
-from test_outline import THREE, TURNING, idea, ideas_reply, said, stage_reply
+from test_outline import LAST, THREE, TURNING, idea, ideas_reply, said, stage_reply
 
 from novel_platform import inbox, outline
 from novel_platform.app import create_app
@@ -150,7 +150,7 @@ def test_a_stage_ends_and_then_the_card_ends(b):
     assert b.next()["kind"] == "stage" and b.route()["chapters"][1]["ends_stage"]
     assert (len(b.model.asked("stage_check")), b.model.asked("card_check")) == (1, [])
 
-    b.model.sides["stage_card"] = stage_reply(名字="进城", 上一阶段写完时="信了船家")
+    b.model.sides["stage_card"] = stage_reply(名字="进城", 上一阶段写完时="信了船家", **LAST)
     item = b.draft("stage")
     assert (item["draft"]["can_finish"], item["draft"]["no"]) == (True, 2)
     done = b.act(item, "yes", body={"finish": True})
@@ -345,7 +345,7 @@ def test_the_page_reads_the_new_cells(b):
     assert (chapter["people"], chapter["ends_stage"]) == ([{"ref": aunt, "name": "船家"}], False)
     assert found["names"] == {aunt: "船家"}
     assert found["last_seen"] == {aunt: {"chapter_id": chapter["id"], "no": 1}}
-    assert {"goal", "situation", "pace", "end_when", "refs", "turns", "before", "after", "ended"} <= {
+    assert {"goal", "situation", "pace", "ending", "outcome", "refs", "turns", "before", "after", "ended"} <= {
         *found["stages"][0]
     }
     assert {"kinds", "viewpoint", "aside", "turning", "advance", "noted", "recalls"} <= {*found["steps"][0]}

@@ -59,6 +59,7 @@ def card_dict(c: Card) -> dict:
         "people": list(c.people),
         "scenes": [dict(x) for x in c.scenes],  # 作者想看的场景 [{text, used_in 写在了哪一章}]
         "finished": c.finished,  # 作者说这张卡写完了
+        "wishes": list(c.wishes),  # 作者对这张卡的长期要求，一句一条
     }
 
 

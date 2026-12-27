@@ -11,6 +11,7 @@ drafting      起草的公用部分
 外面只用这几个：
 draft         起草、照一句意见重来、换一批，是一件后台活（kind 是 KIND）
 settle        作者定下一份草稿
+answer        他嘴上选定的，换成 settle 要的样子
 another_turn  只换、只提一个转折点，也是后台活
 redo          照作者在聊天里的一句话重来，正想着的也行
 resume        接着停了、出错的起草
@@ -22,12 +23,13 @@ names_of      草稿和阶段卡里的引用叫什么名字
 
 from novel_platform.outline.drafting import KIND
 from novel_platform.outline.material import names_of, stage_text
-from novel_platform.outline.run import draft, redo, resume, settle, shown, told
+from novel_platform.outline.run import answer, draft, redo, resume, settle, shown, told
 from novel_platform.outline.stage_card import another_turn
 
 __all__ = [
     "KIND",
     "another_turn",
+    "answer",
     "draft",
     "names_of",
     "redo",
