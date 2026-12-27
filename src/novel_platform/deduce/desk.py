@@ -24,7 +24,9 @@ class Desk:
     words: list[dict]  # 作者中途说的话，形状见 Deduction.said
 
     def said(self, text: str, *, once: bool = False) -> None:
-        """记下作者的一句话，后面每次想、写都带上。once 是只说这一步的，再开一次推演就不带了。"""
+        """记下作者的一句话，后面每次想、写都带上。once 是只说这一步的，再开一次推演就不带了；别的也算他对这张卡的要求。"""
+        if not once:
+            deduction.add_wish(self.s, self.route.card_id, text)
         n = self.route.step(self.p.step_id)["n"] if self.p.step_id else len(self.route.steps) + 1
         self.words.append({"n": n, "text": text} | ({"once": True} if once else {}))
 

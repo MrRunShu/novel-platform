@@ -73,7 +73,7 @@ class Material:
             self._style = book_style.text(s, novel_id)
             told = author_notes.told(s, author_notes.WANT, author_notes.NO)
             self._asked = "\n".join(f"- {label}：{x}" for label, x in told)
-            self._wishes = "\n".join(f"- {x['text']}" for x in deduction.wishes(s, card_id))
+            self._wishes = "\n".join(f"- {x}" for x in deduction.wishes(s, card_id))
             self._settings = self._read_settings(s)
 
     def _read_settings(self, s: Session) -> setting_view.Settings:

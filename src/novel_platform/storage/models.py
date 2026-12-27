@@ -96,6 +96,8 @@ class Card(Base):
     # 作者想看的场景 [{text, used_in 写在了哪一章的 id，空＝还没写到}]，每个只写一次
     scenes: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
     finished: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 作者说这张卡写完了
+    # 作者对这张卡的长期要求，一句一条：定阶段、定这一章、写正文都照着
+    wishes: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
     volume: Mapped[Volume | None] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
@@ -231,7 +233,9 @@ class Stage(Base):
     goal: Mapped[str] = mapped_column(Text, default="")  # 阶段目标
     situation: Mapped[str] = mapped_column(Text, default="")  # 处境：眼下卡在哪
     pace: Mapped[str] = mapped_column(Text, default="")  # 紧凑 / 平稳 / 舒缓；空＝没定
-    end_when: Mapped[str] = mapped_column(Text, default="")  # 结束条件，可空
+    # 结尾，一句话：没写完时是打算怎么收尾，可空；写完以后换成真写出来的，和 after 一起补
+    ending: Mapped[str] = mapped_column(Text, default="")
+    outcome: Mapped[str] = mapped_column(Text, default="")  # 目标的结果，取值见 route_cells.OUTCOMES；没写完是空
     refs: Mapped[list[str]] = mapped_column(JSON, default=list)  # 引用内容（引用）
     # 转折点 [{text, chapter_id 写在了哪一章，空＝还没写}]，可以没有、可以几个
     turns: Mapped[list[dict]] = mapped_column(JSON, default=list)
@@ -538,8 +542,9 @@ class Character(Base):
     identity: Mapped[str] = mapped_column(Text, default="")  # 身份和经历
     stance: Mapped[str] = mapped_column(Text, default="")  # 立场
     last_resort: Mapped[str] = mapped_column(Text, default="")  # 底牌
-    # 他想要什么、还没得到 {text, chapter_id 哪一章写的}。写后更新记的，只给 AI 看，不是人物卡上的格子
-    wants: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    # 他想要什么、还没得到 [{text 空＝得到了或不想要了, chapter_id 哪一章写的}]，一章最多一条。
+    # 写后更新记的，只给 AI 看，不是人物卡上的格子；那时候想要什么见 chapter_notes.want_at
+    wants: Mapped[list[dict]] = mapped_column(JSON, default=list)
     secret: Mapped[str] = mapped_column(Text, default="")  # 秘密：不给写章看
     later: Mapped[str] = mapped_column(Text, default="")
     spare: Mapped[bool] = mapped_column(Boolean, default=False)

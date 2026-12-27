@@ -17,7 +17,10 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.models import Task
 from novel_platform.outline.material import Material
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
+from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.timeline import Timeline
+from novel_platform.writing.write_chapter import KIND as WRITE
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -28,12 +31,21 @@ _RETRIES = 2
 
 
 def last_stage(s: Session, card_id: str) -> dict | None:
-    """这张卡的最后一个阶段；一个都没有是 None。卡写完了、还有没写完的章，就还不能往下定，报错说清。"""
+    """这张卡的最后一个阶段；一个都没有是 None。卡写完了、还有没写完的章、有一章的变化没记上，就还不能往下定，报错说清。"""
     if cardstore.card_row(s, card_id).finished:
         raise InvalidInput("这张故事卡已经结束了")
     found = route.look(s, card_id)
-    if any(x["status"] != chapterstore.DONE for x in found.chapters):
+    if chapterstore.next_to_write(found.chapters) and not chapterstore.blank(found.chapters):
         raise InvalidInput("还有一章定好了没写完，先把它写完，再往下定")
+    order = Timeline(s)
+    if chapter_id := order.unrecorded(card_id):
+        broken = job_store.broken(s, card_id, WRITE)
+        if broken and broken["detail"].get("chapter_id") == chapter_id:  # 待处理里摆的是那件活，见 inbox
+            how = "先在待处理里点「从中断处继续」；不想记了，点「不用了」，再点「不记了，接着往下」"
+        else:
+            how = "先在待处理里点「重试」；实在记不上，点「不记了，接着往下」"
+        no = order.number(chapter_id)
+        raise InvalidInput(f"第 {no} 章的变化还没记上，接着定会不知道那一章发生了什么。{how}")
     return found.stages[-1] if found.stages else None
 
 
@@ -50,28 +62,38 @@ def next_turn(stage: dict) -> dict | None:
     return next((x for x in stage["turns"] if not x["chapter_id"]), None)
 
 
+def turn_of(stage: dict, text: str) -> dict:
+    """阶段卡上写着这一句、还没写的那个转折点。作者看着它定的，后来改掉了就报错，不拿别的顶上。"""
+    found = next((x for x in stage["turns"] if x["text"] == text and not x["chapter_id"]), None)
+    if found is None:
+        raise InvalidInput("阶段卡上的这个转折点后来改掉了，这一份对不上了，请重来一次")
+    return found
+
+
 def start(
     service: "Service",
     novel_id: str,
     card_id: str,
     kind: str,
     label: str,
-    think: Callable[[BaseChatModel], dict],
+    think: Callable[[BaseChatModel, list[str]], dict],
     *,
     said: list[str],
     stage_id: str | None,
     again: dict,
 ) -> dict:
-    """在后台起草，马上返回这件活。think 问模型、返回草稿的 body；存好以后 detail.draft_id 是它的 id。
+    """在后台起草，马上返回这件活。think 问模型、返回草稿的 body，模型写得不对、没留下的几样加进给它的那个清单；
+    存好以后 detail.draft_id 是草稿的 id，detail.dropped 是那几样，由对话里的交代告诉作者（chat/reports.py）。
     again 是 {act 是哪一种起草, given 它的参数}：停了、出错了照它再来一次，见 run.resume。"""
     model = service.model_for(novel_id, Task.PLOT, label)
 
     def work(job: Job) -> None:
-        body = think(model)
-        with job.saving() as detail, novels.session(service.root, novel_id) as s:
+        dropped = []
+        body = think(model, dropped)
+        with job.saving(dropped=dropped) as detail, novels.session(service.root, novel_id) as s:
             detail["draft_id"] = drafts.put(s, card_id, kind, body, said=said, stage_id=stage_id)
 
-    return service.jobs.start(novel_id, card_id, KIND, label, work, {"draft": kind, **again})
+    return service.jobs.start(novel_id, card_id, KIND, label, work, {"draft": kind, **again}, keep=WRITE)
 
 
 def question(
@@ -79,12 +101,12 @@ def question(
     role: str,
     m: Material,
     text: str,
-    parse: Callable[[str], Any],
+    parse: Callable[[str, list[str] | None], Any],
+    dropped: list[str],
     *,
     system: str | None = None,
-    lenient: Callable[[str], Any] | None = None,
 ):
-    """问一次。回答以前能点名看一轮全文。"""
+    """问一次。回答以前能点名看一轮全文。parse 收 (回复, 最后一次才有的 dropped)，见 parsing.read_loose。"""
 
     @tool
     def look_up(names: list[str]) -> str:
@@ -92,7 +114,17 @@ def question(
         return m.look_up(names)
 
     look_up.handle_validation_error = True
-    return ask(model, role, text, parse, _RETRIES, block=_BLOCK, system=system, tool=look_up, lenient=lenient)
+    return ask(
+        model,
+        role,
+        text,
+        lambda reply: parse(reply, None),
+        _RETRIES,
+        block=_BLOCK,
+        system=system,
+        tool=look_up,
+        lenient=lambda reply: parse(reply, dropped),
+    )
 
 
 def opinions(said: list[str], wish: str) -> list[str]:

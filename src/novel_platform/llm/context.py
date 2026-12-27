@@ -40,6 +40,11 @@ def seed_lines(seeds: list[dict]) -> str:
     return "\n".join(rows)
 
 
+def unlisted(count: int, what: str) -> list[str]:
+    """名单截短了，说一声还有多少没列：不说，模型会以为就这些。"""
+    return [f"（还有 {count} {what}没列在这里）"] if count > 0 else []
+
+
 def chapter_update_input(
     *,
     body: str,
@@ -49,12 +54,16 @@ def chapter_update_input(
     settings: str,
     others: list[str],
     seeds: dict[str, dict],
+    unlisted_seeds: int,
     wants: dict[str, str],
     scenes: list[str],
 ) -> str:
     """写后更新的用户消息。body 是本章正文；planned 是打算写在这一章的事，一句一条，编上号给模型对照；steps 是这一章写的几步，
     写明归哪条线；lines 是没完的线和候选 [{name, role, state}]；settings 是这一章提到的人物和设定在这一章开始前的全文，others 是其余的名字；
-    seeds 是没收的伏笔 {编号: {what, label 埋在哪}}；wants 是正文里提到的人以前想要什么 {名字: 那样东西}；scenes 是还没写到的场景，编上号。"""
+    seeds 是没收的伏笔 {编号: {what, label 埋在哪}}，unlisted_seeds 是还有几个更早的没列；wants 是正文里提到的人以前想要什么 {名字: 那样东西}；scenes 是还没写到的场景，编上号。"""
+    seed_rows = unlisted(unlisted_seeds, "个更早的") + [
+        f"- {k}：{x['what']}（{x['label'] or '没记位置'}）" for k, x in seeds.items()
+    ]
     parts = [
         ("本章正文", body.strip()),
         ("打算写在这一章的事", "\n".join(f"{n}. {x}" for n, x in enumerate(planned, 1))),
@@ -62,7 +71,7 @@ def chapter_update_input(
         ("其他名字", "、".join(others)),
         ("这一章写的步", "\n".join(steps)),
         ("没完的故事线", "\n".join(map(_open_line, lines))),
-        ("没收的伏笔", "\n".join(f"- {k}：{x['what']}（{x['label'] or '没记位置'}）" for k, x in seeds.items())),
+        ("没收的伏笔", "\n".join(seed_rows)),
         ("以前想要的", "\n".join(f"- {name}：{what}" for name, what in wants.items())),
         ("想看的场景", "\n".join(f"{n}. {x}" for n, x in enumerate(scenes, 1))),
     ]

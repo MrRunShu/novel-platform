@@ -15,6 +15,14 @@ KNOWS = "知道"  # 变化的第五栏：谁知道了哪件事；另四栏和人
 
 
 PointKind = Literal[POINT_KINDS]
+# 一个阶段写完，它的目标怎么样了
+OUTCOMES = ("办成了，还多得了别的", "办成了，但有代价", "没办成，而且更糟", "没办成，却得了别的")
+
+
+def check_view(kinds: list[str], viewpoint: str) -> None:
+    """选了他人视角，要写明是谁的。"""
+    if OTHERS_VIEW in kinds and not viewpoint:
+        raise ValueError("选了他人视角，要写明是谁的视角")
 
 
 class Cells(BaseModel):
@@ -52,8 +60,7 @@ class StepCells(Cells):
 
     @model_validator(mode="after")
     def _says_whose_view(self) -> "StepCells":
-        if OTHERS_VIEW in self.kinds and not self.viewpoint:
-            raise ValueError("选了他人视角，要写明是谁的视角")
+        check_view(self.kinds, self.viewpoint)
         return self
 
 
@@ -73,7 +80,8 @@ class StageCells(Cells):
     goal: fields.Text = Field("", title="阶段目标")
     situation: fields.Text = Field("", title="处境")
     pace: Literal[("", *STAGE_PACES)] = Field("", title="节奏")
-    end_when: fields.Text = Field("", title="结束条件")
+    ending: fields.Text = Field("", title="结尾")
+    outcome: Literal[("", *OUTCOMES)] = Field("", title="目标的结果")
     refs: list[str] = Field([], title="引用内容")
     turns: list[Turn] = Field([], title="转折点")
     before: fields.Text = Field("", title="主角开始什么样")

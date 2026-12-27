@@ -17,7 +17,7 @@ from conftest import (
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from pydantic import Field
-from test_outline import THREE, TURNING, idea, ideas_reply, said, stage_reply
+from test_outline import LAST, THREE, TURNING, idea, ideas_reply, said, stage_reply
 
 from novel_platform import inbox, outline
 from novel_platform.app import create_app
@@ -150,7 +150,7 @@ def test_a_stage_ends_and_then_the_card_ends(b):
     assert b.next()["kind"] == "stage" and b.route()["chapters"][1]["ends_stage"]
     assert (len(b.model.asked("stage_check")), b.model.asked("card_check")) == (1, [])
 
-    b.model.sides["stage_card"] = stage_reply(名字="进城", 上一阶段写完时="信了船家")
+    b.model.sides["stage_card"] = stage_reply(名字="进城", 上一阶段写完时="信了船家", **LAST)
     item = b.draft("stage")
     assert (item["draft"]["can_finish"], item["draft"]["no"]) == (True, 2)
     done = b.act(item, "yes", body={"finish": True})
@@ -345,7 +345,7 @@ def test_the_page_reads_the_new_cells(b):
     assert (chapter["people"], chapter["ends_stage"]) == ([{"ref": aunt, "name": "船家"}], False)
     assert found["names"] == {aunt: "船家"}
     assert found["last_seen"] == {aunt: {"chapter_id": chapter["id"], "no": 1}}
-    assert {"goal", "situation", "pace", "end_when", "refs", "turns", "before", "after", "ended"} <= {
+    assert {"goal", "situation", "pace", "ending", "outcome", "refs", "turns", "before", "after", "ended"} <= {
         *found["stages"][0]
     }
     assert {"kinds", "viewpoint", "aside", "turning", "advance", "noted", "recalls"} <= {*found["steps"][0]}
@@ -437,7 +437,7 @@ def test_the_chat_sees_the_card_on_the_table_and_the_route(b):
     b.write_next()
     b.draft("chapter")
     told = page.material(b.svc, b.nid, page.parse(_page(b)), inbox.listing(b.svc, b.nid))
-    assert "2. （麻烦）和船家喝酒" in told["facing"] and "定下，开写" in told["facing"]
+    assert "2. （麻烦）和船家喝酒" in told["draft"] and "定下，开写" in told["draft"]
     steps = told[f"steps:{b.card}"]
     assert "还没写完" in steps and "处境：桥断了" in steps and "引用内容：柳三娘" in steps and "去找船" in steps
 

@@ -49,7 +49,7 @@ from novel_platform.storage.models import Character
 _ONE_CARD = f"{NOT_DONE}没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
 _PERSON_KIND, _NEW_KIND, _BOOK, _NEW_VOLUME = "人物", "种类", "书", "新"
 _MOST_OPTIONS = 6
-_STAGE_CELLS = {"name", "situation", "goal", "pace", "end_when"}
+_STAGE_CELLS = {"name", "situation", "goal", "pace", "ending"}
 _IDEA_SAVED = "已存成待确认的，作者点头才算数：告诉他你提了什么，不要说已经改了。"
 
 
@@ -300,7 +300,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
     @ctx.tool("没存成")
     def save_stage(stage: str, cells: dict, summary: str):
         """改一张已经定下的阶段卡；还摆着等他定的用 revise_draft，要新的一张用 plan_stage。stage：哪个阶段（stage:…）。
-        cells 只写要变的：name（名字）、situation（处境）、goal（阶段目标）、pace（节奏：紧凑、平稳、舒缓）、end_when（写到什么算完）。"""
+        cells 只写要变的：name（名字）、situation（处境）、goal（阶段目标）、pace（节奏：紧凑、平稳、舒缓）、ending（结尾：打算怎么收尾）。"""
         if unknown := cells.keys() - _STAGE_CELLS:
             raise InvalidInput(f"阶段卡上不能这样改这几格：{'、'.join(sorted(unknown))}")
         if not cells:

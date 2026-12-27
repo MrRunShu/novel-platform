@@ -250,7 +250,8 @@ def untouched(s: Session, chapter_id: str) -> list[Seed]:
 
 
 def open_until(s: Session, moment: Moment) -> list[dict]:
-    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的, label 埋在哪, closed_later}]，先埋的在前。
+    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的（那一章删了、前面也没有章是 0）, label 埋在哪,
+    closed_later, noted 是程序从正文里记的}]，先埋的在前。
     那以后才埋的不在内，那以后才收的仍算没收（closed_later）：在前面的故事卡接着写时，后面的事还没有发生。
     只打算收、还没收的也算没收。"""
     order = Timeline(s)
@@ -260,8 +261,23 @@ def open_until(s: Session, moment: Moment) -> list[dict]:
         place, end = order.place_of(seed), order.chapter(seed.closed_chapter_id)
         if place and place.at < until and not (end and end.at < until):
             told = {"chapter_no": place.chapter_no, "label": place.label(), "closed_later": is_closed(seed)}
-            out.append({"id": seed.id, "what": seed.what, **told})
+            out.append({"id": seed.id, "what": seed.what, "noted": seed.noted, **told})
     return out
+
+
+_TOLD = 30  # 程序记的，最多列最近的这么多个
+
+
+def shortened(every: list[dict], keep: set[str]) -> list[dict]:
+    """every 是 open_until 的结果，截短了给 AI 看：作者手记的、keep 里的（伏笔 id）都留；程序从正文里记的一章就有几个，只留最近的。"""
+    first = {x["id"] for x in every if not x["noted"] or x["id"] in keep}
+    told = first | {x["id"] for x in [x for x in every if x["id"] not in first][-_TOLD:]}
+    return [x for x in every if x["id"] in told]
+
+
+def referred(refs: list[str]) -> set[str]:
+    """引用里的伏笔的 id。"""
+    return {ids.id_of(x) for x in refs if x.startswith("seed:")}
 
 
 def _check_what(what) -> str:

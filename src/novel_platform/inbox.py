@@ -245,12 +245,9 @@ def _grouped(things: list[dict]) -> list[dict]:
 # ---- 出错、中断，能接着来的 ----
 
 
-_BROKE = (job_store.FAILED, job_store.INTERRUPTED)
-
-
 def _broken(now: _Now) -> Iterator[dict]:
     for job in now.jobs:
-        if job["state"] not in _BROKE or job["kind"] == write_chapter.UPDATE:  # 补更新断了的，见 _not_recorded
+        if job["state"] not in job_store.BROKE or job["kind"] == write_chapter.UPDATE:  # 补更新断了的，见 _not_recorded
             continue
         card_id, link = _whose(now, job)
         more = {
@@ -282,7 +279,9 @@ def _mend(now: _Now, item: dict, reply: Reply) -> dict:
 def _not_recorded(now: _Now) -> Iterator[dict]:
     """写完了、可是人物和设定的变化没记上的章。"""
     resumable = {
-        x["detail"].get("chapter_id") for x in now.jobs if x["kind"] == write_chapter.KIND and x["state"] in _BROKE
+        x["detail"].get("chapter_id")
+        for x in now.jobs
+        if x["kind"] == write_chapter.KIND and x["state"] in job_store.BROKE
     }
     busy = {x["owner_id"] for x in now.jobs if x["state"] in (job_store.RUNNING, job_store.WAITING)}
     with now.session() as s:
@@ -295,16 +294,24 @@ def _not_recorded(now: _Now) -> Iterator[dict]:
             no = order.shown({"id": x.id, "position": x.position})
             more = {
                 "body": _lines(
-                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。", x.update_error
+                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。",
+                    x.update_error,
+                    "重试一直不成，也可以不记：正文不动，只是后面的章不知道这一章变了什么，要紧的得你自己补上。",
                 ),
                 "link": refs.chapter_ref(x.id),
                 "yes": "重试",
+                "no": "不记了，接着往下",
             }
             title = f"第 {no} 章的变化没记上"
             yield _item(f"update:{x.id}", "error", "error", "没做完", title, card_id=x.card_id, **more)
 
 
 def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
+    """yes 再记一次；no 是不记了：去掉没做完的标记，好接着往下定。"""
+    if reply.key == "no":
+        return {"change_id": write_chapter.skip_update(now.service, now.novel_id, item["card_id"], _own_id(item))}
+    if reply.key != "yes":
+        raise InvalidInput("这一件只能重试，或不记了")
     return {"job": now.service.retry_chapter_update(now.novel_id, item["card_id"], _own_id(item))}
 
 
@@ -464,22 +471,21 @@ def _idea_title(draft: dict) -> str:
 
 
 def _tell_idea(now: _Now, item: dict, reply: Reply) -> dict:
-    """yes 定下（body 是他改过的格子、挑的几条，形状见 outline.settle）；redo 照 text 重来，keep 是留着的几条；
-    turn 只换阶段卡上的转折点；end 是这个阶段到这里结束；no 是丢掉。"""
+    """yes 定下（body 是他改过的格子、挑的几条，形状见 outline.settle）；redo 照 text 重来，keep 是留着的几条；redo、turn 的 body 是他改过、还没提交的；
+    turn 只换阶段卡上的转折点；end 是这个阶段到这里结束；no 是丢掉，转折点的退回到前面那几条建议。"""
     service, novel_id, card_id, draft = now.service, now.novel_id, item["card_id"], item["draft"]
     service.ensure_card_free(novel_id, card_id)
     if reply.key == "yes":
         return outline.settle(service, novel_id, draft["id"], reply.body)
     if reply.key == "redo":
-        return {"job": outline.draft(service, novel_id, card_id, draft["kind"], reply.text, reply.keep)}
+        return {"job": outline.draft(service, novel_id, card_id, draft["kind"], reply.text, reply.keep, reply.body)}
     if reply.key == "turn" and draft["kind"] == drafts.STAGE:
-        return {"job": outline.another_turn(service, novel_id, draft_id=draft["id"], wish=reply.text)}
+        return {"job": outline.another_turn(service, novel_id, draft_id=draft["id"], wish=reply.text, edits=reply.body)}
     if reply.key == "end" and draft["stage"]:
         return ending.end_stage(service, novel_id, draft["stage"]["id"])
     if reply.key != "no":
         raise InvalidInput("这张卡上没有这个选项")
-    with now.session() as s:
-        drafts.drop(s, draft["id"])
+    outline.drop(service, novel_id, draft["id"])
     return {}
 
 

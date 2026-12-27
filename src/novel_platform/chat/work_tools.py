@@ -13,13 +13,15 @@ from pydantic import BaseModel
 
 from novel_platform import inbox, outline
 from novel_platform.asking.quote import original
-from novel_platform.chat import todo
+from novel_platform.chat import spoken, todo
 from novel_platform.chat.page import CARD, VOLUME, Page
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
-from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, drafts, ids, novels, refs
+from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, drafts, ids, novels, refs, route
+from novel_platform.storage.models import Chapter
+from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
-from novel_platform.writing import rework
-from novel_platform.writing.write_chapter import start_writing
+from novel_platform.writing import ending, rework
+from novel_platform.writing.write_chapter import skip_update, start_writing
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -33,6 +35,7 @@ _KINDS = {
     "写得不好": (author_notes.NO, author_notes.RAW),
     "以后用": (author_notes.KEEP, author_notes.ON),
 }
+_THIS_CARD = "这张卡"
 _NO_MORE = "不算了"
 
 
@@ -45,6 +48,7 @@ class ToolContext:
     page: Page
     said: str = ""
     quoted: str = ""
+    seen: frozenset[str] | None = None  # 他发话时摆着的几份草稿的 id，None 是不知道、不查
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
     def tool(self, not_done: str) -> Callable[[Callable], BaseTool]:
@@ -91,6 +95,11 @@ class ToolContext:
         raise InvalidInput("他现在不在卷纲页，要写明是哪一卷（volume:…）")
 
 
+class Choice(BaseModel):
+    n: int  # 第几条、第几种，从 1 数
+    text: str = ""  # 他要改这一条才填：改好以后完整的一句
+
+
 class Remark(BaseModel):
     chapter: str  # 哪一章（chapter:…）
     sentence: str  # 照抄那一段里的一句
@@ -128,6 +137,14 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         gone = [event("asked", title=x["title"], answer="没有填") for x in waiting]
         return f"{text}他这句话已经带上了。做好以后卡自己会摆出来，你说一句开始了就行。", [*gone, *events]
 
+    def waiting_draft(card_id: str) -> dict | None:
+        return next((x for x in inbox.listing(service, novel_id, card_id) if x.get("draft")), None)
+
+    def check_seen(item: dict) -> None:
+        """他说的「第一条」是他看着的那一份里的：发话以后换过的，不照新的定。"""
+        if ctx.seen is not None and item["draft"]["id"] not in ctx.seen:
+            raise InvalidInput("他说这句话以后，摆着的已经换成新的一份了，他还没看过。请他看一眼新的再定")
+
     @ctx.tool("没开始起草")
     def plan_stage(also: str = "", card: str = ""):
         """起草下一张阶段卡：这一段主角的处境、要办成什么、节奏、转折点。故事卡刚建好，或上一个阶段写完了时用；做好给他看，他点头才算。
@@ -142,11 +159,88 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         return drafting(card_id, also, lambda wish: outline.draft(service, novel_id, card_id, drafts.CHAPTER, wish))
 
     @ctx.tool("没重来")
-    def revise_draft(also: str = "", card: str = ""):
+    def revise_draft(also: str = "", keep: list[Choice] | None = None, card: str = ""):
         """摆在他面前的阶段卡、这一章的建议、转折点，他说了想怎么改、想换成什么样的，照他的话重出一份；正在想的也能带上他这句话从头想。
-        他只是问问题、闲聊，不要用。also、card 同 plan_stage。"""
+        他只是问问题、闲聊，不要用。keep：他说要留着的几条（「第一条留着，另外两条换掉」），只有这一章的建议能留，没说就不填。
+        also、card 同 plan_stage。"""
+        card_id, kept = ctx.card(card), [_choice(x) for x in keep or []]
+        if kept and (item := waiting_draft(card_id)):
+            check_seen(item)
+        return drafting(card_id, also, lambda wish: outline.redo(service, novel_id, card_id, wish, kept))
+
+    @ctx.tool("没定下")
+    def settle_draft(
+        words: str,
+        changed: Literal["没有", "都填了", "填不进去"],
+        picked: list[Choice] | None = None,
+        own: str = "",
+        cells: dict[str, str] | None = None,
+        turn: bool = False,
+        finish: bool = False,
+        ends_stage: bool | None = None,
+        card: str = "",
+    ):
+        """摆在他面前的阶段卡、这一章的建议、转折点，他明明白白选好了（「就第一条」「按第二种写」「就这样定」），照他说的替他定下；
+        定下这一章、转折点就会马上开写。选了哪个说得不清楚、还在商量、只是夸一句的，先问他，不要用；还想改的用 revise_draft。
+        words：他这句话里拍板的那几个字，照抄。
+        changed：他定的同时还说要改哪里（「就第一条，不过船家换成他师父」）——没有；都填了（改进了 picked 的 text 或 cells）；填不进去。
+        picked：挑了第几条、第几种，照他说的先后，他要改的把 text 写成改好以后完整的一句；阶段卡不填。
+        own：他自己另说的一种写法，照抄，不拿它写改动。
+        cells：他要改的格子。阶段卡：name 名字、situation 处境、goal 阶段目标、pace 节奏、ending 结尾、turn 转折点；
+        上一个阶段的 last_after 写完时、last_ending 结尾、last_outcome 目标。这一章：goal 阶段目标。转折点：what 出了什么事。
+        turn：这一章他要写转折点。finish：他不再往下写，这张故事卡到此结束，只有阶段卡能用。
+        ends_stage：他说了写完这一章、这个阶段就完了填 true，说了还没完填 false，没说不填。card 同 plan_stage。"""
+        spoken.check(words, ctx.said, spoken.SETTLED, "定下")
+        chosen, cells = [_choice(x) for x in picked or []], cells or {}
+        filled = bool(cells) or any("text" in x for x in chosen)
+        if changed == "填不进去":
+            raise InvalidInput(
+                "他说要改的填不进去，先不定。跟他说清哪一处改不了，问他是照原样定，还是用 revise_draft 重出一份"
+            )
+        if (changed == "都填了") != filled:
+            raise InvalidInput("他要改的没有填进 picked 的 text 或 cells，或填了却说没有改。改好 changed 和要改的再来")
+        if (item := waiting_draft(ctx.card(card))) is None:
+            raise InvalidInput("现在没有摆着要他定的")
+        check_seen(item)
+        given = {"picked": chosen, "own": own, "cells": cells, "turn": turn, "finish": finish, "ends_stage": ends_stage}
+        body = outline.answer(item["draft"], **given)
+        done = inbox.act(service, novel_id, item["id"], inbox.Reply("yes", body=body))
+        told, events = started(done["job"]) if done.get("job") else ("", [])
+        if done.get("chapter_id") and _ends_stage(done["chapter_id"]):
+            told += "写完这一章，这个阶段就完了，跟他说一声。"
+        return f"替他定下了。{told}", events
+
+    def _ends_stage(chapter_id: str) -> bool:
+        with novels.session(service.root, novel_id) as s:
+            return s.get_one(Chapter, chapter_id).ends_stage
+
+    @ctx.tool("没结束")
+    def end_stage(words: str, card: str = ""):
+        """他说这一段、这个阶段就写到这里了，用它结束现在这个阶段，接着就能定下一张阶段卡；写好的几章会在后台连起来读一遍。
+        整张故事卡都不写了，用 plan_stage 起一张，再用 settle_draft 的 finish。他只是说一章写完了的，不要用。words、card 同 settle_draft。"""
+        spoken.check(words, ctx.said, spoken.ENDED, "结束这个阶段")
+        with novels.session(service.root, novel_id) as s:
+            stages = route.look(s, ctx.card(card)).stages
+        if not stages:
+            raise InvalidInput("还没有定过阶段卡，没有可以结束的")
+        done = ending.end_stage(service, novel_id, stages[-1]["id"])
+        told, events = started(done["job"]) if done["job"] else ("", [])
+        return f"「{stages[-1]['name'] or '这个阶段'}」写到这里结束了，这一次能撤。{told}", events
+
+    @ctx.tool("没去掉")
+    def skip_record(words: str, card: str = ""):
+        """写完的一章变化没记上，挡着不能往下定，他明明白白说不记了、直接往下时用。先跟他说清：后面的章会不知道那一章变了什么。
+        他只是问怎么回事、想再试一次的，不要用，请他在待处理里点「重试」或「从中断处继续」。words：他这句话里拍板的那几个字，照抄。card 同 plan_stage。"""
+        spoken.check(words, ctx.said, spoken.SKIPPED, "不记了")
         card_id = ctx.card(card)
-        return drafting(card_id, also, lambda wish: outline.redo(service, novel_id, card_id, wish))
+        with novels.session(service.root, novel_id) as s:
+            order = Timeline(s)
+            chapter_id = order.unrecorded(card_id)
+            no = order.number(chapter_id)
+        if not chapter_id:
+            raise InvalidInput("没有哪一章的变化没记上")
+        skip_update(service, novel_id, card_id, chapter_id)
+        return f"第 {no} 章的变化照他说的不记了，可以接着往下定。这一次能撤。", []
 
     @ctx.tool("没开始写")
     def write_chapter(chapter: str = "", wish: str = "", rest: bool = False, card: str = ""):
@@ -185,9 +279,10 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         return found
 
     @ctx.tool("没记下")
-    def note_author(kind: Literal[(*_KINDS, _NO_MORE)], words: str):
+    def note_author(kind: Literal[(*_KINDS, _THIS_CARD, _NO_MORE)], words: str):
         """记下他对这本书的要求，以后写的时候都会照着。kind：想要（这本书一定要有的）、不要（这本书不要的）、
-        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）。words 照抄他的原话。
+        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）、
+        这张卡（只管他现在看的这张故事卡，往后每一章都要照着的）。words 照抄他的原话。
         不算了：他对这张故事卡的要求里有一条不要了，words 照抄材料里的那一条。"""
         if kind == _NO_MORE:
             with novels.session(service.root, novel_id) as s:
@@ -195,6 +290,10 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
             return "去掉了，以后不照着这一条了。", []
         if not (said := original(words, ctx.said)):
             raise InvalidInput("words 要从他这句话里照抄")
+        if kind == _THIS_CARD:
+            with novels.session(service.root, novel_id) as s:
+                deduction.add_wish(s, ctx.card(""), said)
+            return "记下了，写这张故事卡时都会照着。", []
         note_kind, state = _KINDS[kind]
         scope = refs.card_ref(ctx.page.id) if kind == "以后用" and ctx.page.kind == CARD else "book"
         with novels.session(service.root, novel_id) as s:
@@ -207,11 +306,18 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         plan_stage,
         plan_chapter,
         revise_draft,
+        settle_draft,
+        end_stage,
+        skip_record,
         write_chapter,
         revise_text,
         blend_world,
         note_author,
     ]
+
+
+def _choice(x: Choice) -> dict:
+    return x.model_dump(exclude_defaults=True) | {"n": x.n}
 
 
 _WRITE_MODES = {chapterstore.PLANNED: "new", chapterstore.PARTIAL: "continue", chapterstore.DONE: "rewrite"}

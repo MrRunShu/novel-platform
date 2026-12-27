@@ -149,6 +149,12 @@ def needs_story(service: "Service", novel_id: str, card_id: str, chapter_id: str
     return True
 
 
+def _planned(found: route.Route) -> route.Route:
+    """只看定好要写的：写完以后才从正文里记的影响去掉，不然会被当成要写到的事。"""
+    steps = [{**x, "result": ""} if route.noted_result(x) else x for x in found.steps]
+    return replace(found, steps=steps)
+
+
 def _decided(found: route.Route, chapter: dict) -> list[str]:
     """这一章定好要写的步。上一稿里自己冒出来、写完才记下的不算：再写一遍时不必又写到。"""
     return [x for x in chapter["step_ids"] if not found.step(x)["noted"]]
@@ -169,7 +175,7 @@ def check_rewrites(service: "Service", novel_id: str, card_id: str, items: list[
 def _rewrite_story(job: Job, service: "Service", card_id: str, chapter_id: str, call: trace.Job) -> None:
     novel_id = job.novel_id
     with novels.session(service.root, novel_id) as s:
-        found = route.look(s, card_id)
+        found = _planned(route.look(s, card_id))
         at = next(n for n, x in enumerate(found.chapters) if x["id"] == chapter_id)
         mine = {"step_ids": _decided(found, found.chapters[at]), "about": "照现在的剧情写这一章"}
         extra = {*found.chapters[at]["step_ids"]} - {*mine["step_ids"]}
@@ -202,7 +208,7 @@ def sync_outline(
     if old["story_synced"] or not old["story"]:
         return
     with novels.session(service.root, novel_id) as s:
-        found = route.look(s, card_id)
+        found = _planned(route.look(s, card_id))
     chapter = {**old, "step_ids": _decided(found, next(x for x in found.chapters if x["id"] == chapter_id))}
     try:
         end_state, dropped = chapter_ai.sync(service.model_for(novel_id, Task.PLOT, call), found, chapter)

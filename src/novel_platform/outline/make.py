@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from novel_platform.outline import drafting
 from novel_platform.outline.material import SEED, names_of
 from novel_platform.storage import changes, chapterstore, drafts, ids, novels, refs, route
+from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import write_chapter
 
@@ -18,19 +19,24 @@ def make_chapter(
     service: "Service", novel_id: str, found: dict, points: list[dict], *, goal: str | None = None
 ) -> dict:
     """found 是定下的那份草稿，goal 是他顺手改过的阶段目标。points 头一个是这一章主要写的，其余是插曲；每个是 next_chapter 的 Idea，
-    转折点另有 turning、choice 选了什么、effect 会怎样、options 没选的。
-    建章和点算一次改动，返回 {change_id, chapter_id, job 写这一章的活}。"""
+    转折点另有 turning、turn 阶段卡上写的那一句、choice 选了什么、effect 会怎样、options 没选的。
+    ends_stage 只要有一条是真，写完这一章阶段就完了。有空着的一章就用它，没有才加。建章和点算一次改动，返回 {change_id, chapter_id, job 写这一章的活}。"""
     root, card_id = service.root, found["card_id"]
     record = changes.recording(root, novel_id, who="user", kind=changes.PLAN, target=refs.card_ref(card_id))
     with record as change, novels.session(root, novel_id) as s:
         drafts.drop(s, found["id"])
         stage = drafting.open_stage(s, card_id)
         ends_stage = any(x["ends_stage"] for x in points)
-        chapter_id = chapterstore.plan_chapter(s, card_id, source="ai", ends_stage=ends_stage)
+        if blank := chapterstore.blank(route.look(s, card_id).chapters):
+            chapter_id = blank["id"]
+            s.get_one(Chapter, chapter_id).ends_stage = ends_stage
+        else:
+            chapter_id = chapterstore.plan_chapter(s, card_id, source="ai", ends_stage=ends_stage)
         steps = [_add_point(s, stage["id"], x, aside=n > 0) for n, x in enumerate(points)]
         route.set_chapters(s, card_id, {chapter_id: steps})
         cells = {"goal": goal} if goal else {}
-        if points[0].get("turning") and (turn := drafting.next_turn(stage)):
+        if points[0].get("turning"):
+            turn = drafting.turn_of(stage, points[0]["turn"])
             cells["turns"] = [{**x, "chapter_id": chapter_id} if x is turn else x for x in stage["turns"]]
         route.edit_stage(s, stage["id"], cells, route.USER)
         no = Timeline(s).number(chapter_id)  # 还没采纳的卡，章还没有号

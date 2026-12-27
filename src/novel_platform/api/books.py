@@ -194,6 +194,8 @@ def create_card(novel_id: str, body: NewCardIn, svc: Svc):
             scenes=body.scenes,
         )
         authors.mark(svc.root, novel_id, ref, card["body"], "user")
+    told = {"title": "新故事卡", "answer": f"建好了「{card['title'] or '没起名的一张'}」", "link": ref}
+    svc.chat.tell(novel_id, "done", {**told, "change_id": change.id})
     return {"id": card_id, "change_id": change.id}
 
 

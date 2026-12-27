@@ -87,7 +87,7 @@ def test_what_he_asks_for_while_the_push_waits_is_kept_on_the_card(tale):
     assert words in t.teller.heard("deduce_result", 1) and words in t.teller.heard("deduce_think", 2)
     deduce.say(t.svc, t.nid, t.card, "结尾热闹一点")  # 推完了说的也算
     with t.session() as s:
-        assert [x["text"] for x in deduction.wishes(s, t.card)] == [words, "结尾热闹一点"]
+        assert deduction.wishes(s, t.card) == [words, "结尾热闹一点"]
 
 
 # ---- 查出来的毛病 ----

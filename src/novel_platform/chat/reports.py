@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from novel_platform import deduce
+from novel_platform import deduce, outline
 from novel_platform.planning import chapters, promote, volume_plan
 from novel_platform.storage import card_names, refs
 from novel_platform.world import blend, opening
@@ -17,6 +17,7 @@ def report_of(service: "Service", novel_id: str, job: dict) -> dict | None:
     没有要说的（还等着作者定、只是中间一步）是 None。"""
     make = {
         deduce.KIND: _push,
+        outline.KIND: _outline,
         chapters.KIND: _plan,
         write_chapter.KIND: _write,
         write_chapter.UPDATE: _update,
@@ -51,6 +52,14 @@ def _push(service: "Service", novel_id: str, job: dict) -> dict:
             *_section("added", [{"text": x} for x in account["kept"]]),
         ],
     }
+
+
+def _outline(service: "Service", novel_id: str, job: dict) -> dict | None:
+    """起草好的在待处理里摆着；有几样没留下才在这里说一声。"""
+    if not (dropped := job["detail"].get("dropped")):
+        return None
+    body = f"AI 起草时有几样写得不对，问了几次都没改好，没有留下：{'、'.join(dropped)}。别的都在卡上，想要就让它重来。"
+    return {"title": f"{job['label']}，少了几样", "body": body, "link": refs.card_ref(job["owner_id"])}
 
 
 def _plan(service: "Service", novel_id: str, job: dict) -> dict | None:
@@ -88,7 +97,7 @@ def _update(service: "Service", novel_id: str, job: dict) -> dict | None:
         return None
     return {
         "title": f"第 {done['position']} 章的变化记上了",
-        "body": done["summary"],
+        "body": "\n".join([done["summary"], *done["notes"]]),
         "link": refs.chapter_ref(done["chapter_id"]),
     }
 

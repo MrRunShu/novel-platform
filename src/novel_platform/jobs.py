@@ -172,7 +172,7 @@ class Jobs:
 
     def latest(self, novel_id: str, owner_id: str) -> dict | None:
         """owner_id 上现在的、没有就是上一次的活，和 snapshot 里的一样；没有是 None。"""
-        return next((x for x in self.snapshot(novel_id)["jobs"] if x["owner_id"] == owner_id), None)
+        return next((x for x in reversed(self.snapshot(novel_id)["jobs"]) if x["owner_id"] == owner_id), None)
 
     def feed(self, novel_id: str) -> Feed:
         return self._book(novel_id).feed
@@ -195,13 +195,15 @@ class Jobs:
             book.feed.publish("job", row)
         return job, row
 
-    def _claim(self, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict, accept=None):
+    def _claim(
+        self, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict, accept=None, keep=""
+    ):
         def take() -> dict:
             with novels.session_with_files(self.root, novel_id):
                 self._refuse_if_busy(novel_id, owner_id)
                 if accept:
                     accept()
-                return store.claim(self.root, novel_id, owner_id, kind, label, can_stop, detail)
+                return store.claim(self.root, novel_id, owner_id, kind, label, can_stop, detail, keep)
 
         return self._occupy(novel_id, take)
 
@@ -215,10 +217,12 @@ class Jobs:
         detail: dict | None = None,
         *,
         accept: Callable[[], None] | None = None,
+        keep: str = "",
     ) -> dict:
         """占住 owner_id，在后台线程里跑 work(job)，马上返回这件活。已经有活占着就拒绝（Conflict，说清它在干什么）。
-        accept 是开始前要写进业务表的，和占位同一个事务：没占到就不写，它抛异常就不开始。"""
-        job, row = self._claim(novel_id, owner_id, kind, label, True, detail or {}, accept)
+        accept 是开始前要写进业务表的，和占位同一个事务：没占到就不写，它抛异常就不开始。
+        这个对象上以前的活到这时清掉，只有 keep 这一种没做完的留着。"""
+        job, row = self._claim(novel_id, owner_id, kind, label, True, detail or {}, accept, keep)
         self._launch(job, work)
         return row
 

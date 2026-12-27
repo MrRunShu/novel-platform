@@ -32,7 +32,8 @@ class CardNow:
     busy: str = ""  # 占着它的活叫什么
     asking: bool = False  # 那件活停着等作者
     draft: str = ""  # 等他定的那份草稿是哪一种（drafts.KINDS），没有是空串
-    to_write: int = 0  # 下一个要写的是第几章；没有是 0
+    unrecorded: int = 0  # 写完了、变化没记上的是第几章；没有是 0
+    to_write: int = 0  # 下一个要写的是第几章；没有、还没定写什么都是 0
     finished: bool = False  # 他说这张卡写完了
     in_stage: bool = False  # 有一个阶段正写着
     next_no: int = 1  # 再定一章，是第几章
@@ -52,6 +53,8 @@ def decide(card: CardNow | None, *, world: World = "done", notes: bool = False) 
         return _step("busy", "", f"正在{card.busy}", here)
     if notes:
         return _step("notes", "照意见修改", "先照你写的意见改", here)
+    if card.unrecorded:
+        return _step("answer", "去看看", f"第 {card.unrecorded} 章的变化还没记上，先处理好再往下", here)
     if card.draft:
         return _step("answer", "去定", f"{name}的{_DRAFTS[card.draft]}等你定", here)
     if card.to_write:
@@ -100,9 +103,13 @@ def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str
         card_id, title, finished = card.id, card_names.name_of(s, card.id), card.finished
         order, found, draft = Timeline(s), route.look(s, card_id), drafts.of_card(s, card_id)
         positions = {x["id"]: n for n, x in enumerate(found.chapters, 1)}
-        following = chapterstore.next_to_write(found.chapters)
-        to_write = order.shown({"id": following["id"], "position": positions[following["id"]]}) if following else 0
-        next_no = order.next_no(card_id)
+        following, blank = chapterstore.next_to_write(found.chapters), chapterstore.blank(found.chapters)
+        to_write = (
+            order.shown({"id": following["id"], "position": positions[following["id"]]})
+            if following and not blank
+            else 0
+        )
+        next_no, unrecorded = order.next_no(card_id, blank), order.number(order.unrecorded(card_id))
     held = service.jobs.holder(novel_id, card_id)
     if held and held["id"] == but:
         held = None
@@ -112,6 +119,7 @@ def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str
         busy=held["label"] if held else "",
         asking=bool(held) and held["state"] == WAITING,
         draft=draft["kind"] if draft else "",
+        unrecorded=unrecorded,
         to_write=to_write,
         finished=finished,
         in_stage=bool(found.stages) and not found.stages[-1]["ended"],

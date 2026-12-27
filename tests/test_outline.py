@@ -38,7 +38,8 @@ STAGE = {
     "goal": "把货送到对岸",
     "situation": "桥断了",
     "pace": "紧凑",
-    "end_when": "货到了",
+    "ending": "货到了",
+    "outcome": "办成了，但有代价",
     "refs": ["person:aaaaaaaaaaaa"],
     "turns": [{"text": "货是假的", "chapter_id": None}],
     "before": "谁也不信",
@@ -105,7 +106,8 @@ def test_what_nobody_filled_in_is_empty(b):
         "goal": "",
         "situation": "",
         "pace": "",
-        "end_when": "",
+        "ending": "",
+        "outcome": "",
         "refs": [],
         "turns": [],
         "before": "",
@@ -117,7 +119,7 @@ def test_what_nobody_filled_in_is_empty(b):
     with novels.session(b.root, b.nid) as s:
         card, row = s.get(Card, b.card), s.get(Chapter, chapter)
         assert (card.scenes, card.finished, row.people, row.ends_stage) == ([], False, [], False)
-        assert s.get(Character, person).wants is None
+        assert s.get(Character, person).wants == []
 
 
 @pytest.mark.parametrize(
@@ -292,6 +294,9 @@ def said(**cells) -> str:
     return json.dumps(cells, ensure_ascii=False)
 
 
+LAST = {"上一阶段的结尾": "货进了水", "上一阶段的目标": "没办成，而且更糟"}
+
+
 def stage_reply(**more) -> str:
     cells = {"名字": "过江", "处境": "桥断了", "阶段目标": "把货送到对岸", "节奏": "紧凑", "转折点": "货是假的"}
     return said(**{**cells, **more})
@@ -363,7 +368,7 @@ class Desk(Book):
         row.summary, row.people = summary, people
 
     def wants(self, person: str, text: str, chapter: str) -> None:
-        cells = {"text": text, "chapter_id": chapter}
+        cells = [{"text": text, "chapter_id": chapter}]
         self.do(lambda s: setattr(s.get(Character, person.partition(":")[2]), "wants", cells))
 
 
@@ -375,7 +380,7 @@ def d(tmp_path, monkeypatch):
 def test_a_stage_card_is_drafted_changed_by_the_author_and_settled(d):
     chapter = d.written("出发")
     d.do(lambda s: seeds.add(s, "刀柄上的字", chapter))
-    d.model.sides["stage_card"] = stage_reply(引用=["F1", "Z1"], 结束条件="货到了", 上一阶段写完时="不该有")
+    d.model.sides["stage_card"] = stage_reply(引用=["F1", "Z1"], 结尾="货到了", 上一阶段写完时="不该有")
     body = d.ask("stage")
     seed = builders.all_seeds(d.root, d.nid)[0]["id"]
     assert body == {
@@ -383,11 +388,13 @@ def test_a_stage_card_is_drafted_changed_by_the_author_and_settled(d):
         "situation": "桥断了",
         "goal": "把货送到对岸",
         "pace": "紧凑",
-        "end_when": "货到了",
+        "ending": "货到了",
         "refs": [f"seed:{seed}", f"chapter:{chapter}"],
         "turns": [{"text": "货是假的", "chapter_id": None}],
         "before": "桥断了",
         "last_after": "",
+        "last_ending": "",
+        "last_outcome": "",
         "given": [],
     }
     d.settle(goal="把人送到对岸", situation="船沉了")
@@ -417,7 +424,7 @@ def test_a_slow_stage_has_no_turning_point_whoever_makes_it_slow(d):
 def test_the_next_stage_card_closes_the_last_one_or_ends_the_card(d):
     first = d.begin(before="谁也不信")
     d.do(route.edit_stage, first, {"ended": True}, route.USER)
-    d.model.sides["stage_card"] = stage_reply(名字="上岸", 上一阶段写完时="信了船家")
+    d.model.sides["stage_card"] = stage_reply(名字="上岸", 上一阶段写完时="信了船家", **LAST)
     body = d.ask("stage")
     assert "上一个阶段（写完了）" in d.model.asked("stage_card")[-1]
     assert (body["last_after"], body["before"]) == ("信了船家", "信了船家")
@@ -587,7 +594,7 @@ def test_a_wrong_code_or_kind_is_asked_again_and_fails_with_a_reason(d, wrong, w
     d.ask("chapter")
     assert why in d.model.asked("chapter_ideas")[-1].partition("上次输出不合格")[2]
     old = d.draft()["id"]
-    d.model.sides["chapter_ideas"] = ideas_reply(wrong, "乙", "丙")
+    d.model.sides["chapter_ideas"] = ideas_reply({**wrong, "写什么": ""})
     job = d.finish(outline.draft(d.svc, d.nid, d.card, "chapter", wish="轻松点", keep=[{"n": 1}, {"n": 2}]))
     assert (job["state"], bool(job["error"]), d.draft()["id"]) == ("failed", True, old)
 
@@ -624,14 +631,11 @@ def test_kept_ideas_stay_where_they_are_with_the_authors_words(d):
         outline.draft(d.svc, d.nid, d.card, "chapter", keep=[{"n": 1}, {"n": 2}, {"n": 3}])
 
 
-def test_asking_for_one_kind_only_leaves_out_how_to_think_about_the_others(d):
+def test_how_to_think_about_all_six_kinds_is_given_whatever_he_says(d):
     d.begin()
-    d.model = FakeToolChat(script=[ai_message(THREE), ai_message(ideas_reply("甲", "乙", "丙"))])
-    d.ask("chapter", wish="不要打架，麻烦少一点")
-    d.ask("chapter", wish="这次只要日常的")
-    every, one = (load[0].content for load in d.model.seen)
-    assert every == load_prompt("chapter_ideas").strip() + "\n\n" + load_prompt("chapter_kinds").strip()
-    assert [x[:3] for x in one.partition("## 六种怎么想\n")[2].splitlines()[2:]] == ["日常："]
+    d.model = FakeToolChat(script=[ai_message(THREE)])
+    d.ask("chapter", wish="别只写日常")
+    assert d.model.seen[0][0].content == "\n\n".join(load_prompt(x).strip() for x in ("chapter_ideas", "chapter_kinds"))
 
 
 # ---- 转折点先问 ----
@@ -649,7 +653,9 @@ def test_a_turning_point_is_asked_about_before_there_is_a_chapter(d):
         d.settle(what="改过的事")
 
     d.ask("turn", wish="别那么惨")  # 重来，一起勾的几条还在
-    assert "别那么惨" in d.model.asked("turning_point")[-1] and "- 照送：保住名声" in d.model.asked("turning_point")[-1]
+    assert (
+        "别那么惨" in d.model.asked("turning_point")[-1] and "1. 照送：保住名声" in d.model.asked("turning_point")[-1]
+    )
     made = d.settle(what="箱子里全是石头", pick={"n": 2, "text": "掉头回去"})
     found = d.read()
     point, aside = found.steps
@@ -761,7 +767,7 @@ def test_the_material_has_the_card_the_stage_and_what_it_refers_to(d):
     d.written("前情", summary="他丢了船。")
     d.card = builders.card(d.root, d.nid, body="# 过江记\n\n一个人过江")
     d.do(lambda s: setattr(s.get(Card, d.card), "scenes", [{"text": "雪夜对饮", "used_in": None}]))
-    d.do(lambda s: deduction.create(s, "a" * 12, d.card, "ask", {}, [{"n": 0, "text": "少写打斗"}]))
+    d.do(lambda s: deduction.add_wish(s, d.card, "少写打斗"))
     d.begin(refs=[place], situation="桥断了")
     d.ask("chapter")
     sent = d.model.asked("chapter_ideas")[-1]

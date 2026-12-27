@@ -13,7 +13,7 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.context import joined, section
 from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.planning.step_text import change_text, step_text
-from novel_platform.planning.world_text import past_text
+from novel_platform.planning.world_text import refs_text
 from novel_platform.storage import chapter_plans, chapterstore, checks, kinds, setting_text, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.route import Route
@@ -193,7 +193,7 @@ def outline_material(
         section("这几章各写什么", "\n".join(asked)),
         section("这几步里发生的事", "\n".join(_step_whole(found, x, after) for x in step_ids)),
         section("这几步在讲", _stage_text(stage)),
-        section("这个阶段一定用得上的", _refs_text(s, settings, [x for x in stage["refs"] if x not in used])),
+        section("这个阶段一定用得上的", refs_text(s, timeline.Timeline(s), settings, stage["refs"], but=used)),
         section("这几步里的伏笔", _seeds_text(found, step_ids)),
         section("前一章", before_text),
         section("后面接着的事", step_text(found.steps[last]) if last < len(found.steps) else ""),
@@ -207,11 +207,6 @@ def outline_material(
 def _stage_text(stage: dict) -> str:
     cells = (("lead_in", "起头的事"), ("situation", "处境"), ("goal", "阶段目标"), ("pace", "节奏"))
     return "\n".join(filter(None, [stage["intro"], *(f"{label}：{stage[k]}" for k, label in cells if stage[k])]))
-
-
-def _refs_text(s: Session, settings: setting_view.Settings, refs: list[str]) -> str:
-    """作者在阶段卡上点了名的：设定和人物给全文，伏笔、写过的事各一行。已经删掉的不出现。"""
-    return joined(settings.text(refs), past_text(s, timeline.Timeline(s), refs))
 
 
 def _seeds_text(found: Route, step_ids: list[str]) -> str:

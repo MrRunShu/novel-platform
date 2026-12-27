@@ -17,6 +17,8 @@ from novel_platform.storage.models import Job
 RUNNING, WAITING, DONE = "running", "waiting", "done"
 STOPPED, FAILED, INTERRUPTED = "stopped", "failed", "interrupted"
 _OCCUPYING = (RUNNING, WAITING)
+BROKE = (FAILED, INTERRUPTED)  # 出错、中断的：作者没有叫停，摆出来请他接着来
+UNFINISHED = (*BROKE, STOPPED)
 _COLUMNS = ("id", "owner_id", "kind", "label", "can_stop", "state", "step", "detail", "error", "rev")
 
 
@@ -25,10 +27,14 @@ def _as_dict(s: Session, row: Job) -> dict:
     return told | {"label": card_names.shown(s, row.label)}
 
 
-def claim(root: Path, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict) -> dict:
-    """占住 owner_id 干一件活，返回这件活。调用方先查没有活占着；这个对象上一次留下的结果到这里才清掉。"""
+def claim(
+    root: Path, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict, keep: str = ""
+) -> dict:
+    """占住 owner_id 干一件活，返回这件活。调用方先查没有活占着；这个对象上一次留下的结果到这里才清掉。
+    keep 是哪一种活：它没做完的留着，还能接着来。"""
     with novels.session(root, novel_id) as s:
-        s.execute(delete(Job).where(Job.owner_id == owner_id, Job.state.not_in(_OCCUPYING)))
+        old = Job.owner_id == owner_id, Job.state.not_in(_OCCUPYING)
+        s.execute(delete(Job).where(*old, ~((Job.kind == keep) & Job.state.in_(UNFINISHED))))
         row = Job(
             id=uuid.uuid4().hex,
             owner_id=owner_id,
@@ -89,6 +95,13 @@ def holder(root: Path, novel_id: str, owner_id: str) -> dict | None:
     with novels.session(root, novel_id) as s:
         row = s.scalar(select(Job).where(Job.owner_id == owner_id, Job.state.in_(_OCCUPYING)))
         return None if row is None else _as_dict(s, row)
+
+
+def broken(s: Session, owner_id: str, kind: str) -> dict | None:
+    """owner_id 上这一种活，最近一件出错、中断了的；没有是 None。"""
+    mine = select(Job).where(Job.owner_id == owner_id, Job.kind == kind, Job.state.in_(BROKE))
+    row = s.scalar(mine.order_by(Job.created.desc()).limit(1))
+    return None if row is None else _as_dict(s, row)
 
 
 def list_jobs(root: Path, novel_id: str) -> list[dict]:

@@ -99,10 +99,13 @@ class Timeline:
         cards = list(s.execute(select(Card.id, Card.volume_id, Card.position, Card.pending, Card.body)))
         cards.sort(key=lambda c: (volumes[c.volume_id].position, c.position) if c.volume_id else (c.position, 0))
         chapters: dict[str, list[tuple[str, str]]] = {c.id: [] for c in cards}
-        for chapter_id, card_id, status in s.execute(
-            select(Chapter.id, Chapter.card_id, Chapter.status).order_by(Chapter.position)
+        self._unrecorded: dict[str, str] = {}  # 卡 id -> 头一个写完了、变化没记上的章
+        for chapter_id, card_id, status, error in s.execute(
+            select(Chapter.id, Chapter.card_id, Chapter.status, Chapter.update_error).order_by(Chapter.position)
         ):
             chapters[card_id].append((chapter_id, status))
+            if status == chapterstore.DONE and error:
+                self._unrecorded.setdefault(card_id, chapter_id)
         self.card_ids: list[str] = [c.id for c in cards]  # 全部的卡，按先后（含待采纳、被拒绝的）
         self.approved: list[str] = [c.id for c in cards if c.pending == cardstore.NO_PENDING]
         self.chapters: list[tuple[str, str]] = []  # 占章号的章 (卡 id, 章 id)，下标加 1 就是全书章号
@@ -137,10 +140,17 @@ class Timeline:
         place = self._chapters.get(chapter_id)
         return place.chapter_no if place else 0
 
-    def next_no(self, card_id: str) -> int:
-        """在这张卡最后再加一章，是全书第几章。还没采纳的卡开写就算采纳，所以也照全书的号。"""
+    def next_no(self, card_id: str, blank: dict | None = None) -> int:
+        """在这张卡里定下一章，是全书第几章：有空着的一章（chapterstore.blank）就是它，没有就加在最后。
+        还没采纳的卡开写就算采纳，所以也照全书的号。"""
+        if blank and (no := self.number(blank["id"])):
+            return no
         until = {*self.card_ids[: self.card_ids.index(card_id) + 1]}
         return sum(card in until for card, _ in self.chapters) + 1
+
+    def unrecorded(self, card_id: str) -> str:
+        """这张卡里写完了、人物和设定的变化却没记上的头一章的 id；没有是空串。"""
+        return self._unrecorded.get(card_id, "")
 
     def shown(self, chapter: dict) -> int:
         """给作者看时说它是第几章：全书的号；还不能给号的，说是这张卡的第几章。chapter 要有 id、position。"""

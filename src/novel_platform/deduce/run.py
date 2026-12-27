@@ -197,7 +197,7 @@ def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, 
                 p = prepare(s)
                 for run in before:
                     _take_over(s, p, run)
-                said = deduction.wishes(s, card_id)
+                said = [{"n": 0, "text": x} for x in deduction.wishes(s, card_id)]
                 p.heard = len(said)
                 deduction.create(s, change.id, card_id, mode, p.model_dump(), said)
 

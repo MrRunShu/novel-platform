@@ -77,9 +77,10 @@ def test_card_progress_has_three_states_decided_only_here(tmp_path):
     assert progress_of(tmp_path, nid, cid) == "working"
     for c in chapterstore.read_card_chapters(tmp_path, nid, cid, statuses=(chapterstore.PLANNED, chapterstore.PARTIAL)):
         chapterstore.delete_chapter(tmp_path, nid, cid, c["id"])
-    assert progress_of(tmp_path, nid, cid) == "done"  # 剩下的章全写完了
-    builders.planned_chapter(tmp_path, nid, cid, story="再加")
-    assert progress_of(tmp_path, nid, cid) == "working"
+    assert progress_of(tmp_path, nid, cid) == "working"  # 有的章都写完了，也不算整张卡写完
+    with novels.session(tmp_path, nid) as s:
+        s.get(Card, cid).finished = True
+    assert progress_of(tmp_path, nid, cid) == "done"  # 他说写完了才算
 
 
 def test_rejected_cards_are_hidden_and_waiting_ones_say_so(tmp_path):

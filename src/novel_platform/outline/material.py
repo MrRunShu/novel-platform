@@ -11,11 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.llm.context import joined, section
+from novel_platform.llm.context import joined, section, unlisted
+from novel_platform.llm.loose import tell
 from novel_platform.planning import volume_text
-from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, past_text, world
+from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, planted_in, refs_text, world
 from novel_platform.storage import (
     cardstore,
+    chapter_notes,
     chapterstore,
     deduction,
     ids,
@@ -34,6 +36,7 @@ from novel_platform.storage.timeline import Timeline
 SEED, CHAPTER, STEP = "seed", "chapter", "step"
 _AWAY = 5  # 最近这么多章里没有他，算好久没出场
 _AWAY_TOLD = 8
+_CHAPTERS_TOLD = 20  # 这张卡最近的这么多章讲写了什么，更早的只列章名
 
 
 @dataclass
@@ -45,13 +48,15 @@ class Material:
     _settings: Settings
     _looked: str = field(default="", init=False)
 
-    def refs(self, said: list[str], *, chapters: bool = False) -> list[str]:
-        """回复里的编号 -> 引用。chapters 是能不能写章的编号。认不出的抛 AgentOutputError。"""
+    def refs(self, said: list[str], dropped: list[str] | None = None, *, chapters: bool = False) -> list[str]:
+        """回复里的编号 -> 引用。chapters 是能不能写章的编号。认不出的抛 AgentOutputError；dropped 见 parsing.read_loose。"""
         known = {code: ref for code, ref in self.codes.items() if chapters or not ref.startswith(f"{CHAPTER}:")}
-        said = [x.strip() for x in said]
-        if unknown := [x for x in said if x not in known]:
+        unknown = [x for x in said if x not in known]
+        if unknown and dropped is None:
             raise AgentOutputError(f"这里不能写「{'、'.join(unknown)}」，编号要照抄材料里的，没有就空着")
-        return list(dict.fromkeys(known[x] for x in said))
+        for x in unknown:
+            tell(dropped, "引用的编号", x, "材料里没有")
+        return list(dict.fromkeys(known[x] for x in said if x in known))
 
     def look_up(self, names: list[str]) -> str:
         """名单上这几样的全文，只给一轮；再点名，给的还是那一轮的。"""
@@ -86,7 +91,8 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
     stages = route.look(s, card_id).stages
     stage = stages[-1] if stages else None
 
-    open_seeds, away = seeds.open_until(s, moment), _away(s, order, order.until(moment), settings)
+    every_seed, away = seeds.open_until(s, moment), _away(s, order, order.until(moment), settings)
+    open_seeds = seeds.shortened(every_seed, seeds.referred(stage["refs"]) if stage else set())
     factions = [x for x in settings.entries if x["kind_id"] == kinds.FACTION]
     numbered = {
         "F": [ids.make_ref(SEED, x["id"]) for x in open_seeds],
@@ -100,26 +106,35 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
         return f"- {code_of[ref]} {text}"
 
     told = [
-        coded(ids.make_ref(CHAPTER, x["id"]), f"第 {order.shown(x)} 章「{x['title']}」：{x['summary'] or x['story']}")
-        for x in written
+        coded(
+            ids.make_ref(CHAPTER, x["id"]),
+            f"第 {order.shown(x)} 章「{x['title']}」" + ("" if older else f"：{x['summary'] or x['story']}"),
+        )
+        for older, x in ((n < len(written) - _CHAPTERS_TOLD, x) for n, x in enumerate(written))
     ]
+    if len(written) > _CHAPTERS_TOLD:
+        told.insert(0, f"（更早的 {len(written) - _CHAPTERS_TOLD} 章只列章名）")
     text = joined(
         base.text,
         section("作者不要的东西，别再提", "、".join(x["name"] for x in setting_edit.rejected(s))),
         section("这一卷", volume_text.for_cards(s, card.volume_id)),
         section("这张故事卡", card.body),
-        section("作者对这张故事卡的要求", "\n".join(f"- {x['text']}" for x in deduction.wishes(s, card_id))),
+        section("作者对这张故事卡的要求", "\n".join(f"- {x}" for x in deduction.wishes(s, card_id))),
         section("想看的场景（还没写过的，每个只写一次）", "\n".join(f"- {x}" for x in _unseen(s, card))),
         section("这张卡写过的章", "\n".join(told)),
         section(
             "最近写完的一章，全文",
             f"第 {order.shown(last)} 章「{last['title']}」\n\n{last['body'].strip()}" if last else "",
         ),
+        section("更早的一个阶段（写完了）", _ended_text(stages[-2]) if len(stages) > 1 else ""),
         _stage_section(s, order, settings, stage),
         section(
             "没收的伏笔",
             "\n".join(
-                coded(ids.make_ref(SEED, x["id"]), f"{x['what']}（第 {x['chapter_no']} 章埋的）") for x in open_seeds
+                [
+                    *unlisted(len(every_seed) - len(open_seeds), "个更早的"),
+                    *(coded(ids.make_ref(SEED, x["id"]), x["what"] + planted_in(x["chapter_no"])) for x in open_seeds),
+                ]
             ),
         ),
         section(
@@ -142,7 +157,8 @@ def _unseen(s: Session, card: Card) -> list[str]:
 
 def _away(s: Session, order: Timeline, until: tuple, settings: Settings) -> list[dict]:
     """想要的东西还没得到、最近几章没出场的人 [{ref, name, wants, no 最后在全书第几章}]，出场晚的在前。那时以后写的不算。"""
-    wants = {fields.ref_of(x): x.wants for x in s.scalars(select(Character).where(Character.wants.is_not(None)))}
+    people = s.scalars(select(Character))
+    wants = {fields.ref_of(x): want for x in people if (want := chapter_notes.want_at(order, x, until))}
     if not wants:
         return []
     done = [c for _, c in order.chapters if (at := order.chapter(c).at) < until and at in order.written]
@@ -151,7 +167,7 @@ def _away(s: Session, order: Timeline, until: tuple, settings: Settings) -> list
     out = []
     for x in settings.people:
         want = wants.get(x["ref"])
-        if not want or not want["text"] or x["ref"] in lately or want["chapter_id"] not in present:
+        if not want or x["ref"] in lately or want["chapter_id"] not in present:
             continue
         seen = [c for c in done if x["ref"] in present[c]] or [want["chapter_id"]]
         out.append({"ref": x["ref"], "name": x["name"], "wants": want["text"], "no": order.number(seen[-1])})
@@ -184,18 +200,36 @@ _STAGE_CELLS = {
     "situation": "处境",
     "goal": "阶段目标",
     "pace": "节奏",
-    "end_when": "结束条件",
     "before": "主角开始时",
+    "after": "主角写完时",
+    "last_ending": "上一个阶段的结尾",
+    "last_outcome": "上一个阶段的目标",
 }
 
 
 def stage_text(stage: dict, names: dict[str, str]) -> str:
     """一张阶段卡写给模型看，定下的、还没定的都行。names 见 names_of。"""
-    told = [f"{title}：{stage[cell]}" for cell, title in _STAGE_CELLS.items() if stage[cell]]
+    told = [f"{title}：{stage[cell]}" for cell, title in _STAGE_CELLS.items() if stage.get(cell)]
+    told += _ending_text(stage)
     told += [f"转折点（{'写过了' if x['chapter_id'] else '还没写'}）：{x['text']}" for x in stage["turns"]]
     if names:
         told.append(f"引用内容：{'、'.join(names.values())}")
     return "\n".join(told)
+
+
+def _ending_text(stage: dict) -> list[str]:
+    """结尾这一格写完以后才换成真写出来的；没换以前说清只是打算，不当成已经发生。"""
+    outcome = stage.get("outcome")
+    title = "结尾" if outcome or stage.get("after") else "打算怎么收尾"
+    told = ((title, stage["ending"]), ("目标的结果", outcome))
+    return [f"{label}：{text}" for label, text in told if text]
+
+
+def _ended_text(stage: dict) -> str:
+    """写完了、怎么收的尾已经记下的一个阶段：后面的不能当它没发生过。"""
+    head = [f"名字：{stage['name']}", f"阶段目标：{stage['goal']}"]
+    after = [f"主角写完时：{stage['after']}"] if stage["after"] else []
+    return "\n".join([*head, *_ending_text(stage), *after])
 
 
 def _stage_section(s: Session, order: Timeline, settings: Settings, stage: dict | None) -> str:
@@ -204,11 +238,9 @@ def _stage_section(s: Session, order: Timeline, settings: Settings, stage: dict 
     names = names_of(s, stage["refs"])
     in_full = {x["ref"] for x in settings.people if x["tier"] in MAIN_TIERS}
     in_full |= {x["ref"] for x in settings.entries if x["kind_id"] in WHOLE_KINDS}
-    whole = settings.text([ref for ref in names if ref not in in_full])
-    past = past_text(s, order, list(names))
+    if stage["ended"]:
+        return section("上一个阶段（写完了）", stage_text(stage, names))
     return joined(
-        section("上一个阶段（写完了）" if stage["ended"] else "眼下的阶段", stage_text(stage, names)),
-        section(
-            "" if stage["ended"] else "这个阶段的引用内容，一定要用到", "" if stage["ended"] else joined(whole, past)
-        ),
+        section("眼下的阶段", stage_text(stage, names)),
+        section("这个阶段的引用内容，一定要用到", refs_text(s, order, settings, list(names), but=in_full)),
     )

@@ -270,6 +270,8 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             columns = _CARD_WITH_BODY
         elif table == "characters" and _wanted_in(e) & {chapter for who, chapter in wrote if who == change}:
             columns = ("wants",)
+        elif table == "steps" and any(who == change for who, _ in wrote):
+            columns = ("result",)
         elif table == "stages" and any(who == change for who, _ in wrote):
             columns = ("ended",)
         elif table == "seeds" and e["op"] == "u" and _closed_in(e) & {c for who, c in wrote if who == change}:
@@ -281,13 +283,12 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
 
 
 def _wanted_in(e: dict) -> set[str]:
-    """这一笔里，这个人想要什么是哪几章写的（字面量）。"""
-    said = [
-        json.loads(row["wants"][1:-1].replace("''", "'"))
+    """这一笔改了哪几章写的「他想要什么」（字面量）。"""
+    before, after = (
+        {(x["chapter_id"], x["text"]) for x in json.loads((row or {}).get("wants", "'[]'")[1:-1].replace("''", "'"))}
         for row in (e["old"], e["new"])
-        if row and row.get("wants", "NULL") != "NULL"
-    ]
-    return {f"'{x['chapter_id']}'" for x in said}
+    )
+    return {f"'{chapter_id}'" for chapter_id, _ in before ^ after}
 
 
 def _closed_in(e: dict) -> set[str]:

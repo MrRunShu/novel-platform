@@ -24,6 +24,7 @@ from novel_platform.storage import (
     card_names,
     change_names,
     changelog,
+    drafts,
     novels,
     refs,
     restore,
@@ -196,7 +197,7 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
                 if taken_back:
                     changelog.ensure_row(conn)
                 tables = {e["tbl"] for e in entries}
-                with timeline.anchored(s, tables), route.steady(s, tables) as notes:
+                with drafts.restoring(s, entries), timeline.anchored(s, tables), route.steady(s, tables) as notes:
                     kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
                 kept += notes
             kept = restore.named(conn, files, kept, entries)
