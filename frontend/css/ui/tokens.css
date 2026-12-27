@@ -65,12 +65,42 @@
   --ui-unnamed-side: #A39E91;  /* 侧栏里没起名的灰字 */
   --ui-veil: rgba(31, 42, 36, 0.28);
 
+  /* 故事卡页的剧情路线图（js/route/StageRoute.js）。值照画布 StoryFull */
+  --ui-map-road: #9AA59C;      /* 不属于任何故事线的路 */
+  --ui-map-border: #CFCBBF;    /* 图上小按钮的描边 */
+  --ui-map-rule: #ECEAE3;      /* 标题行下面的细线 */
+  --ui-map-seg: #EEF4EF;       /* 三档大小的底、还没定的圆点 */
+  --ui-map-seg-line: #DCE6DF;
+  --ui-map-zone: #E9F0EA;      /* 阶段名那一条，一张绿一张米色 */
+  --ui-map-zone-2: #EFEBE0;
+  --ui-map-todo: #7FA08A;      /* 还没到的终点、虚框 */
+  --ui-map-chip: #F3EEE3;      /* 插曲停上去、人物胶囊 */
+  --ui-map-chip-hover: #E9E1CF;
+  --ui-map-turn: #96492A;      /* 转折点 */
+  --ui-map-turn-ink: #5E2C17;
+  --ui-map-turn-text: #7A3A20;
+  --ui-map-now: #FBF3D2;       /* 正在写的一章 */
+  --ui-map-now-line: #B8962E;
+  --ui-map-now-ink: #7A5E12;
+  --ui-map-grow: #5F6F14;      /* 插曲的六种 */
+  --ui-map-bond: #B24A6B;
+  --ui-map-mess: #A8500F;
+  --ui-map-see: #6F6228;
+  --ui-map-daily: #8A5A32;
+  --ui-map-away: #1E7C74;
+  --ui-map-away-bg: #EEF6F4;
+  --ui-map-away-hover: #DFF0EC;
+  --ui-map-away-line: #9CCAC4;
+
   /* 字 */
   --ui-font: 'Noto Sans SC', system-ui, sans-serif;       /* 界面 */
   --ui-font-work: 'Noto Serif SC', serif;                 /* 作品文字：书名、卡名、线名、步 */
   --ui-font-num: 'Space Grotesk', 'Noto Sans SC', sans-serif;
   --ui-fs-11: 11px;
+  --ui-fs-10-5: 10.5px;        /* 带 -5 的三个只给路线图上密密的小字 */
+  --ui-fs-11-5: 11.5px;
   --ui-fs-12: 12px;
+  --ui-fs-12-5: 12.5px;
   --ui-fs-13: 13px;
   --ui-fs-14: 14px;
   --ui-fs-15: 15px;

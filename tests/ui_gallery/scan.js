@@ -62,7 +62,7 @@
     // 图是故意比窗口宽的（靠左右移动看），可以滚的列表里的东西也本来就会伸出去
     const c = clipper(e);
     const scrolls = c && /auto|scroll/.test(getComputedStyle(c).overflowX + getComputedStyle(c).overflowY);
-    if (c && !scrolls && !c.classList.contains("rt-view") && !clamped) {
+    if (c && !scrolls && !c.matches(".rt-view, .sr-map") && !clamped) {
       const cr = c.getBoundingClientRect();
       const cut = Math.max(t.right - cr.right, t.bottom - cr.bottom, cr.left - t.left, cr.top - t.top);
       if (cut >= TOLERANCE) add("被裁掉", e, cut);
