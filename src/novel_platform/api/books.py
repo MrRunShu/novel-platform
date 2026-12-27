@@ -5,13 +5,14 @@
 """
 
 from contextlib import contextmanager
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
 from novel_platform import overview
-from novel_platform.api.common import Body, NonBlank, Place, Svc
+from novel_platform.api.common import TEXT_MAX, Body, NonBlank, Place, Svc
 from novel_platform.storage import (
     authors,
     booktext,
@@ -41,6 +42,8 @@ class CardIn(BaseModel):
 class NewCardIn(CardIn):
     volume_id: str | None = None  # 建在哪一卷里；不给就不属于任何卷
     before_id: str | None = None  # 排在那一列的哪一项前面；不给排最后
+    # 想看的场景，一句一个，每个只写一次
+    scenes: list[Annotated[NonBlank, Field(max_length=TEXT_MAX)]] = Field([], max_length=50)
 
 
 class MoveIn(BaseModel):
@@ -181,7 +184,14 @@ def create_card(novel_id: str, body: NewCardIn, svc: Svc):
     ref = refs.card_ref(card_id)
     with changes.recording(svc.root, novel_id, who="user", summary=f"新建了 {ref}", target=ref) as change:
         card = shelf.add_card(
-            svc.root, novel_id, card_id, body.body, volume_id=body.volume_id, before_id=body.before_id, source="self"
+            svc.root,
+            novel_id,
+            card_id,
+            body.body,
+            volume_id=body.volume_id,
+            before_id=body.before_id,
+            source="self",
+            scenes=body.scenes,
         )
         authors.mark(svc.root, novel_id, ref, card["body"], "user")
     return {"id": card_id, "change_id": change.id}

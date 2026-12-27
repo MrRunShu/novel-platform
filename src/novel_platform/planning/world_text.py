@@ -34,8 +34,15 @@ def open_lines(listed: list[dict], proposed: list[str] = (), *, candidates: bool
     return section("还没完的故事线", "\n".join(told))
 
 
-def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = frozenset()) -> World:
-    """before 是排在前面的卡；born 是这张卡自己带出来的设定，不放进这里：它们一步步冒出来，放进来开头就不是每次都一样了。"""
+def world(
+    s: Session,
+    moment: Moment,
+    *,
+    before: list[str],
+    born: set[str] = frozenset(),
+    when: str = "故事卡开头时",
+) -> World:
+    """when 是 moment 说给模型听是什么时候。before 是排在前面的卡；born 是这张卡自己带出来的设定，不放进这里：它们一步步冒出来，放进来开头就不是每次都一样了。"""
     settings = setting_view.read(s, setting_view.PLAN, moment)
     whole = [x["ref"] for x in settings.entries if x["kind_id"] in WHOLE_KINDS] + [x["ref"] for x in settings.systems]
     people = [x["ref"] for x in settings.people if x["tier"] in MAIN_TIERS]
@@ -46,11 +53,15 @@ def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = fro
         section("作者不想要的", "\n".join(f"- {x.rule or x.words}" for x in author_notes.alive(s, author_notes.NO))),
         section("作者想要的", "\n".join(f"- {x}" for _, x in author_notes.told(s, author_notes.WANT))),
         section("世界的规则", settings.text([x for x in whole if x not in born])),
-        section("主要人物（故事卡开头时的样子）", settings.text([x for x in people if x not in born])),
+        section(f"主要人物（{when}的样子）", settings.text([x for x in people if x not in born])),
         section("别的人和设定，只列名单", "\n".join(roster)),
-        section("前面的故事卡", "\n".join(f"- {c['name']}：{c['story']} 停在：{c['endpoint']}" for c in cards)),
+        section("前面的故事卡", "\n".join(map(_card_line, cards))),
     )
     return World(settings, text)
+
+
+def _card_line(card: dict) -> str:
+    return f"- {card['name']}：{card['story']}" + (f" 停在：{card['endpoint']}" if card["endpoint"] else "")
 
 
 def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:

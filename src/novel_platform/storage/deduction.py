@@ -107,9 +107,10 @@ def let_go(s: Session, card_id: str) -> None:
 
 
 def earlier_cards(s: Session, card_ids: list[str]) -> list[dict]:
-    """这几张卡讲了什么 [{name, story, endpoint}]：推完写过梗概的用梗概，没有的用卡纲。"""
+    """这几张卡讲了什么 [{name, story, endpoint}]：写过梗概的用梗概，没有的用各章的摘要，一章都没写的用卡纲。"""
     out = []
     for card in (s.get(Card, i) for i in card_ids):
-        story = card.recap or mdsections.core_text(card.body)
+        told = "".join(x.summary for x in card.chapters)
+        story = card.recap or told or mdsections.core_text(card.body)
         out.append({"name": mdsections.card_title(card.body), "story": story, "endpoint": card.endpoint})
     return out

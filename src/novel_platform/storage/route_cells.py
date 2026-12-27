@@ -8,6 +8,9 @@ from novel_platform.storage import setting_fields as fields
 
 USER, AI = "user", "ai"
 OTHERS_VIEW = "他人视角"
+POINT_KINDS = ("成长", "关系", "麻烦", "见闻", "日常", OTHERS_VIEW)  # 一章里的一个点是哪几种
+SLOW = "舒缓"
+STAGE_PACES = ("紧凑", "平稳", SLOW)
 KNOWS = "知道"  # 变化的第五栏：谁知道了哪件事；另四栏和人物的各项一样（setting_fields）
 
 
@@ -36,7 +39,7 @@ class StepCells(Cells):
     line_id: str | None = Field(None, title="属于哪条线")
     natural: fields.Text = Field("", title="自然后果的理由")
     natural_ok: StrictBool = Field(False, title="就这样")
-    kinds: list[Literal["成长", "关系", "麻烦", "见闻", "日常", OTHERS_VIEW]] = Field([], title="种类")
+    kinds: list[Literal[POINT_KINDS]] = Field([], title="种类")
     viewpoint: fields.Text = Field("", title="谁的视角")
     aside: StrictBool = Field(False, title="是插曲")
     turning: StrictBool = Field(False, title="是转折点")
@@ -65,7 +68,7 @@ class StageCells(Cells):
     est_chapters: int | None = Field(None, ge=1, title="预计章数")
     goal: fields.Text = Field("", title="阶段目标")
     situation: fields.Text = Field("", title="处境")
-    pace: Literal["", "紧凑", "平稳", "舒缓"] = Field("", title="节奏")
+    pace: Literal[("", *STAGE_PACES)] = Field("", title="节奏")
     end_when: fields.Text = Field("", title="结束条件")
     refs: list[str] = Field([], title="引用内容")
     turns: list[Turn] = Field([], title="转折点")

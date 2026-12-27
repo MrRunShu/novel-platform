@@ -16,7 +16,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import chapterstore, checks, ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Line, Seed, Step, StepChapter
-from novel_platform.storage.timeline import Timeline
+from novel_platform.storage.timeline import Moment, Timeline
 
 CODE_PREFIX = "S"  # 给 AI 看的没收伏笔清单里的短编号 S1、S2……
 _NOT_WRITTEN = "这一章还没写。伏笔要写进正文才算埋下，等写完再记"
@@ -288,3 +288,19 @@ def reopen(s: Session, seed_id: str) -> None:
 def remove(s: Session, seed_id: str) -> None:
     s.delete(_row(s, seed_id))
     s.flush()
+
+
+# ---- 一章一章往下定 ----
+
+
+def open_until(s: Session, moment: Moment) -> list[dict]:
+    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的}]，先埋的在前。那以后才埋的不在内，那以后才收的仍算没收：
+    在前面的故事卡接着写时，后面的事还没有发生。只打算收、还没收的也算没收。"""
+    order = Timeline(s)
+    until = order.until(moment)
+    out = []
+    for seed in _sorted(s, order, s.scalars(select(Seed).where(Seed.planted.is_(True)))):
+        place, end = order.place_of(seed), order.chapter(seed.closed_chapter_id)
+        if place and place.at < until and not (end and end.at < until):
+            out.append({"id": seed.id, "what": seed.what, "chapter_no": place.chapter_no})
+    return out

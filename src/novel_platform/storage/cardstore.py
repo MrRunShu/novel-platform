@@ -123,6 +123,11 @@ def reject_card(root: Path, novel_id: str, card_id: str) -> None:
         card.pending = PENDING_REJECTED
 
 
+def finish_card(s: Session, card_id: str) -> None:
+    """作者说这张卡写完了。"""
+    card_row(s, card_id).finished = True
+
+
 def add_people_named_in(root: Path, novel_id: str, card_id: str, text: str) -> list[str]:
     """把名字在 text 里出现过的人物并进这张卡的 people，返回这次新加的人物名字。只加不减；
     不碰"作者改过"的标记，因为这是写章后的自动更新，不是作者亲手填的。同名的两个人物都算出场。"""

@@ -100,8 +100,10 @@ def add_card(
     before_id: str | None = None,
     source: str = checks.AUTHOR_SOURCE,
     pending: str = cardstore.NO_PENDING,
+    scenes: list[str] = (),
 ) -> dict:
-    """建一张故事卡，返回这张卡。volume_id 不给就不属于任何卷，直接排在书下；默认排在那一列的最后。"""
+    """建一张故事卡，返回这张卡。volume_id 不给就不属于任何卷，直接排在书下；默认排在那一列的最后。
+    scenes 是作者想看的场景，一句一个。"""
     cardstore.check_card_id(card_id)
     body = cardstore.check_body(body)
     checks.check_source(source)
@@ -119,6 +121,7 @@ def add_card(
             created=today(),
             body=body,
             updated_at=stamp(),
+            scenes=[{"text": x, "used_in": None} for x in dict.fromkeys(scenes)],
         )
         s.add(card)
         _insert(s, card, volume_id, before_id)

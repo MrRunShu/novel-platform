@@ -364,7 +364,7 @@ class Draft(Base):
     kind: Mapped[str] = mapped_column(Text)  # 取值见 drafts.KINDS
     body: Mapped[dict] = mapped_column(JSON)  # 形状由起草它的那一种定
     said: Mapped[list[str]] = mapped_column(JSON, default=list)  # 作者的意见
-    # 改的是哪个已经定下的阶段；空＝不是在改已有的
+    # 已经定下的哪个阶段：阶段卡的是要改的那一个（空＝新的一张），别的是这一章写在哪一个
     stage_id: Mapped[str | None] = mapped_column(ForeignKey("stages.id", ondelete="CASCADE"), default=None)
     created: Mapped[str] = mapped_column(Text, default="")
 

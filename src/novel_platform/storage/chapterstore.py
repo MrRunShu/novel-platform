@@ -211,10 +211,15 @@ def drop_chapters(s: Session, files: FileWrites, card_id: str, chapter_ids: list
 def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, title: str = "", story: str = "") -> dict:
     """作者在这张卡末尾加一个待写章（没有正文文件）。"""
     with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        row = _add_row(s, card_id, ids.new_id(s), status=PLANNED, source=checks.AUTHOR_SOURCE)
+        row = chapter_row(s, card_id, plan_chapter(s, card_id, source=checks.AUTHOR_SOURCE))
         _put_outline(row, title, story)
         return _chapter_dict(novels.files(root, novel_id), _row_dict(row), row.position)
+
+
+def plan_chapter(s: Session, card_id: str, *, source: str, ends_stage: bool = False) -> str:
+    """在调用方的事务里，在这张卡末尾加一个待写章，返回它的 id。source 是谁加的，ends_stage 是写完它这个阶段就完了。"""
+    cardstore.card_row(s, card_id)
+    return _add_row(s, card_id, ids.new_id(s), status=PLANNED, source=source, ends_stage=ends_stage).id
 
 
 def edit_outline(
