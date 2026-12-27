@@ -1,6 +1,8 @@
 """这一章写什么：给三条建议，作者挑、改、自己写。
 
-草稿的 body：{ideas: [Idea], turn: 阶段卡上头一个还没写的转折点，没有是空串, given: [前几批提过、没要的那几句]}
+草稿的 body：{ideas: [Idea], turn: 阶段卡上头一个还没写的转折点，没有是空串, given: [前几批提过、没要的那几句],
+             picked: [{n, text?, ends_stage?}], own, own_ends_stage, goal}。
+             后四格平时是空的；从转折点那里退回来的、换过一批的，是他先前挑的、写的、改过还没存的阶段目标
 Idea：{text, kinds, viewpoint, why, uses: [引用], advance, ends_stage}。第几条从 1 数。
 """
 
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _COUNT = 3
+_LEFT = {"picked", "own", "own_ends_stage"}
 
 
 class _Idea(Point):
@@ -60,36 +63,56 @@ class _Chosen(Answer):
     own: fields.Text = Field("", title="自己写的")
     own_ends_stage: StrictBool = Field(False, title="写完自己写的这一章，阶段就完了")
     turn: StrictBool = Field(False, title="这一章写转折点")
+    turn_ends_stage: StrictBool | None = Field(None, title="写完转折点这一章，阶段就完了")
     goal: fields.Sentence | None = Field(None, title="阶段目标")
 
 
 # ---- 起草 ----
 
 
-def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", keep: list[dict] = ()) -> dict:
-    """提三条建议，返回这件活。摆着一份就是换一批：keep 是作者勾上留着的几条 [{n, text 改过才给}]，只换别的。"""
+def draft(
+    service: "Service", novel_id: str, card_id: str, wish: str = "", keep: list[dict] = (), edits: dict | None = None
+) -> dict:
+    """提三条建议，返回这件活。摆着一份就是换一批：keep 是作者勾上留着的几条 [{n, text 改过才给}]，只换别的。
+    edits 是他在卡上改过、还没提交的（形状同 settle 的 answer）：给模型看；他自己写的、改过的目标、留着的几条怎么勾的，新的一批上还在。"""
     with novels.session(service.root, novel_id) as s:
         stage = drafting.open_stage(s, card_id)
         old = drafts.of_card(s, card_id)
         old = old if old and old["kind"] == drafts.CHAPTER else None
+    if old is None:  # 接着没做成的那一次，那一份他后来丢掉了
+        keep, edits = (), None
     batch = old["body"]["ideas"] if old else []
     kept = _pick(batch, read_answer(_Keep, {"keep": list(keep)}).keep)
     if len(kept) == _COUNT:
         raise InvalidInput("三条都留着了，没有要换的")
+    his = read_answer(_Chosen, edits or {})
+    changed = _pick(batch, his.picked)
     given = [*(old["body"]["given"] if old else []), *(x["text"] for n, x in enumerate(batch, 1) if n not in kept)]
     said, turn = opinions(old["said"] if old else [], wish), drafting.next_turn(stage)
 
     def think(model: BaseChatModel, dropped: list[str]) -> dict:
         m = material.read(service.root, novel_id, card_id)
-        new = iter(_ask(model, m, list(kept.values()), given, said, dropped))
-        ideas = [x for n in range(1, _COUNT + 1) if (x := kept.get(n) or next(new, None))]
-        return {"ideas": ideas, "turn": turn["text"] if turn else "", "given": given}
+        new = iter(_ask(model, m, list(kept.values()), given, said, dropped, _shown(his, changed, batch)))
+        placed = [(n, x) for n in range(1, _COUNT + 1) if (x := kept.get(n) or next(new, None))]
+        still = {n: i for i, (n, _) in enumerate(placed, 1) if n in kept}  # 有几条没补上时，后面的往前挪
+        picked = [
+            x.model_dump(exclude={"text"}, exclude_none=True) | {"n": still[x.n]} for x in his.picked if x.n in still
+        ]
+        left = {"picked": picked, "own": his.own, "own_ends_stage": his.own_ends_stage, "goal": his.goal or ""}
+        return {"ideas": [x for _, x in placed], "turn": turn["text"] if turn else "", "given": given, **left}
 
-    again = {"act": drafts.CHAPTER, "given": {"wish": wish, "keep": list(keep)}}
+    again = {"act": drafts.CHAPTER, "given": {"wish": wish, "keep": list(keep), "edits": edits}}
     label = "想这一章写什么"
     return drafting.start(
         service, novel_id, card_id, drafts.CHAPTER, label, think, said=said, stage_id=stage["id"], again=again
     )
+
+
+def _shown(his: "_Chosen", changed: dict[int, dict], batch: list[dict]) -> str:
+    """他在卡上改过、自己写的，说给模型听。"""
+    rows = [f"- 第 {n} 条改成了：{x['text']}" for n, x in changed.items() if x["text"] != batch[n - 1]["text"]]
+    rows += [f"- 自己写了一条：{his.own}"] if his.own else []
+    return "\n".join([*rows, *([f"- 阶段目标改成了：{his.goal}"] if his.goal else [])])
 
 
 def _pick(ideas: list[dict], picked: list[_Kept]) -> dict[int, dict]:
@@ -100,7 +123,13 @@ def _pick(ideas: list[dict], picked: list[_Kept]) -> dict[int, dict]:
 
 
 def _ask(
-    model: BaseChatModel, m: material.Material, kept: list[dict], given: list[str], said: list[str], dropped: list[str]
+    model: BaseChatModel,
+    m: material.Material,
+    kept: list[dict],
+    given: list[str],
+    said: list[str],
+    dropped: list[str],
+    his: str,
 ) -> list[dict]:
     """要补的几条。最后一次还不够数的，有几条算几条。"""
     count, taken = _COUNT - len(kept), {bare(x) for x in [*given, *(x["text"] for x in kept)]}
@@ -111,6 +140,7 @@ def _ask(
         section("已经提过的", "\n".join(f"- {x}" for x in given)),
         section("已经定了的", "\n".join(f"- {x['text']}" for x in kept)),
         section("这次要几条", f"「已经定了的」留着，只补 {count} 条。" if kept else ""),
+        section("作者在卡上改的，看得出他想要什么样的", his),
         section("作者的意见", "\n".join(f"- {x}" for x in said)),
     )
 
@@ -144,7 +174,7 @@ def _ask(
 
 def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict:
     """作者挑好了。answer 是 {picked: [{n, text 改过才给, ends_stage 勾过、去掉过才给}], own 自己写的, own_ends_stage,
-    turn 这一章写转折点, goal 改过的阶段目标}，都能不给。
+    turn 这一章写转折点, turn_ends_stage 说的是整章，带到转折点那一份上, goal 改过的阶段目标}，都能不给。
     写转折点的，先去问他怎么选，返回 {job}；不写的，建好这一章、马上写，返回见 make.make_chapter。"""
     x = read_answer(_Chosen, answer)
     points = list(_pick(found["body"]["ideas"], x.picked).values())
@@ -161,7 +191,15 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         target = refs.card_ref(found["card_id"])
         with changes.editing(service.root, novel_id, by_author=True, summary="改了阶段目标", target=target) as (s, _):
             route.edit_stage(s, found["stage_id"], {"goal": x.goal}, route.USER)
-    job = turning.draft(service, novel_id, found["card_id"], points=points, turn=found["body"]["turn"])
+    job = turning.draft(
+        service,
+        novel_id,
+        found["card_id"],
+        points=points,
+        turn=found["body"]["turn"],
+        ends_stage=x.turn_ends_stage,
+        picked=x.model_dump(include=_LEFT, exclude_none=True),
+    )
     return {"job": job, "said": "；".join(filter(None, ["写转折点", _texts(points)]))}
 
 
@@ -174,5 +212,9 @@ def told(body: dict, names: dict[str, str]) -> str:
     lines = []
     for n, x in enumerate(body["ideas"], 1):
         uses = "、".join(names[ref] for ref in x["uses"] if ref in names)
-        lines.append(f"{n}. （{'、'.join(x['kinds'])}）{x['text']}" + (f"（用上：{uses}）" if uses else ""))
+        lines.append(
+            f"{n}. （{'、'.join(x['kinds'])}）{x['text']}"
+            + (f"（用上：{uses}）" if uses else "")
+            + ("（写完它，这个阶段就完了）" if x["ends_stage"] else "")
+        )
     return "\n".join([*lines, *([f"也可以写转折点：{body['turn']}"] if body["turn"] else [])])

@@ -60,10 +60,48 @@ from novel_platform.storage.route_graph import (
 from novel_platform.storage.route_order import column_of, columns, keep_stage_order
 
 __all__ = [
-    "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "assign_line", "choose", "confirm_stage", "cut", "delete_stage",
-    "drop_noted", "edit_stage", "edit_step", "end_stage", "group", "hold_ref", "let_go", "let_go_chapter", "link_lead_in", "look", "merge", "note_aside", "noted_quotes", "numbered", "outcome_of", "read",
+    "AI",
+    "HOLD",
+    "KNOWS",
+    "USER",
+    "Route",
+    "add_stage",
+    "add_step",
+    "assign_line",
+    "choose",
+    "closed_by",
+    "confirm_stage",
+    "cut",
+    "delete_stage",
+    "drop_noted",
+    "edit_stage",
+    "edit_step",
+    "end_stage",
+    "group",
+    "hold_ref",
+    "let_go",
+    "let_go_chapter",
+    "link_lead_in",
+    "look",
+    "merge",
+    "note_aside",
+    "note_result",
+    "noted_quotes",
+    "noted_result",
+    "numbered",
+    "outcome_of",
+    "read",
     "read_drafts",
-    "register", "rename_hold", "set_chapters", "set_range", "settle", "split", "stage_card", "steady", "step_card",
+    "register",
+    "rename_hold",
+    "reopen_stage",
+    "set_chapters",
+    "set_range",
+    "settle",
+    "split",
+    "stage_card",
+    "steady",
+    "step_card",
     "step_numbers",
     "tell_what_stays",
     "volume_routes",
@@ -491,14 +529,32 @@ def note_aside(s: Session, chapter_id: str, cells: dict, quote: str) -> None:
     s.flush()
 
 
+def noted_result(step: dict) -> bool:
+    """这一步的结果是写完以后从正文里记的，不是定好要写的：办成没有还空着，作者也没写过。step 见 Route.steps。"""
+    return bool(step["result"]) and step["done"] is None and "result" not in step["touched"]
+
+
+def note_result(s: Session, chapter_id: str, result: str) -> None:
+    """这一章主要的那个点写出来以后带来了什么，空串是拿掉。作者写过、推演推出来的不动。
+    剧情没有因此改：章不标跟不上，后面的步也不算受影响。"""
+    found = look(s, _row(s, Chapter, chapter_id, "一章").card_id)
+    main = next((x for x in found.steps if chapter_id in x["chapter_ids"] and not x["aside"]), None)
+    if main and main["done"] is None and (not main["result"] or noted_result(main)) and main["result"] != result:
+        registered = _step_row(s, main["id"]).registered
+        edit_step(s, main["id"], {"result": result}, AI, wording_only=True)
+        _step_row(s, main["id"]).registered = registered
+        s.flush()
+
+
 def drop_noted(s: Session, chapter_id: str) -> None:
-    """这一章要重写、重新记：上一次从正文里记下的插曲、伏笔拿掉，作者动过的、归了线的留着。
+    """这一章要重写、重新记：上一次从正文里记下的插曲、伏笔、影响拿掉，作者动过的、归了线的留着。
     不走 cut：剧情没有改，章不能因此标成跟不上。"""
     gone = _untouched(s, chapter_id)
     seeds.let_go_steps(s, [x.id for x in gone])
     for step in gone:
         s.delete(step)
     seeds.drop_noted(s, chapter_id)
+    note_result(s, chapter_id, "")
     s.flush()
 
 
@@ -562,18 +618,34 @@ def end_stage(s: Session, stage_id: str, by: str) -> None:
     s.flush()
 
 
+def reopen_stage(s: Session, stage_id: str) -> None:
+    """收尾的那一章没了，这个阶段又算没写完。作者自己说结束的、后面已经有阶段的不退：没有别的办法再让它写完。"""
+    stage = s.get(Stage, stage_id)
+    if stage and look(s, stage.card_id).stages[-1]["id"] == stage_id:
+        _put(stage, {"ended": False}, AI)
+        s.flush()
+
+
+def closed_by(s: Session, chapter_ids: list[str]) -> dict[str, str]:
+    """这几章里，写完它阶段就完了的 {章 id: 阶段 id}。"""
+    ending = s.scalars(select(Chapter).where(Chapter.id.in_(chapter_ids), Chapter.ends_stage)).all()
+    out = {}
+    for chapter in ending:
+        found = look(s, chapter.card_id)
+        out[chapter.id] = next(x["stage_id"] for x in found.chapters if x["id"] == chapter.id)
+    return {chapter_id: stage_id for chapter_id, stage_id in out.items() if stage_id}
+
+
 def let_go_chapter(s: Session, chapter_id: str) -> None:
-    """这一章马上要被删：只写在它里面的点跟着没。写完它阶段就完了的，那个阶段又算没写完；
-    作者自己说结束的、后面已经有阶段的不退：没有别的办法再让它写完。"""
+    """这一章马上要被删：只写在它里面的点跟着没。写完它阶段就完了的，见 reopen_stage。"""
     chapter = _row(s, Chapter, chapter_id, "一章")
-    found = look(s, chapter.card_id)
-    stage_id = next(x["stage_id"] for x in found.chapters if x["id"] == chapter_id)
+    found, closed = look(s, chapter.card_id), closed_by(s, [chapter_id])
     gone = [x["id"] for x in found.steps if x["chapter_ids"] == [chapter_id]]
     seeds.let_go_steps(s, gone)
     for step_id in gone:
         s.delete(_step_row(s, step_id))
-    if chapter.ends_stage and found.stages and stage_id == found.stages[-1]["id"]:
-        _put(_stage_row(s, stage_id), {"ended": False}, AI)
+    for stage_id in closed.values():
+        reopen_stage(s, stage_id)
     s.flush()
     setting_edit.drop_unused(s)
     s.flush()

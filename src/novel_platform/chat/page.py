@@ -75,12 +75,18 @@ def where(service: "Service", novel_id: str, page: Page, waiting: list[dict]) ->
     told = [f"他在{_name(service, novel_id, page)}。"]
     if running:
         told.append(f"后台正在做：{'、'.join(running)}。")
-    if waiting:
-        titles = "、".join(f"「{x['title']}」" for x in waiting[:_WAITING_MOST])
-        told.append(f"摆在他面前、等他自己点的：{titles}。")
+    drafts, others = [x for x in waiting if "draft" in x], [x for x in waiting if "draft" not in x]
+    if others:
+        told.append(f"摆在他面前、等他自己点的：{_titles(others)}。")
+    if drafts:
+        told.append(f"摆着等他定的建议：{_titles(drafts)}。点卡上的、嘴上跟你说定都行。")
     if step["kind"] not in ("busy", "answer"):
         told.append(f"他让你接着往下做时，下一步是：{step['text']}。")
     return "\n".join(told)
+
+
+def _titles(waiting: list[dict]) -> str:
+    return "、".join(f"「{x['title']}」" for x in waiting[:_WAITING_MOST])
 
 
 def _name(service: "Service", novel_id: str, page: Page) -> str:
@@ -99,14 +105,13 @@ def _volume_name(service: "Service", novel_id: str, volume_id: str) -> str:
 
 
 def _facing(waiting: list[dict], page: Page) -> str:
-    """摆在他面前的那一件写全：这一页的那件，没有就最要紧的那件。别的只在 where 里报个名字。"""
+    """摆在他面前的那一件写全：这一页的那件，没有就最要紧的那件。别的只在 where 里报个名字；AI 起草的建议另写，见 _draft。"""
+    waiting = [x for x in waiting if "draft" not in x]
     here = [x for x in waiting if page.id and page.id in (x["card_id"], ids.id_of(x.get("link", "")))]
     x = next(iter(here or waiting), None)
     if x is None:
         return ""
     rows = [f"{x['label']}：{x['title']}", x.get("body", "")]
-    if "draft" in x:
-        rows.append(outline.told(x["draft"]))
     rows += [f"- {o['text']}" + (f"：{o['effect']}" if o["effect"] else "") for o in x.get("options", [])]
     rows += [f"- {d['label']}：{d['text']}" for d in x.get("details", [])]
     rows += [f"- {d['name']}\n  改前：{d['before']}\n  改后：{d['after'] or '（删掉）'}" for d in x.get("diff", [])]
@@ -118,6 +123,19 @@ def _facing(waiting: list[dict], page: Page) -> str:
     if any(buttons):
         rows.append(f"他还可以点：{'、'.join(filter(None, buttons))}")
     return "\n".join(filter(None, rows))
+
+
+def _draft(waiting: list[dict], page: Page) -> str:
+    """AI 起草、等他定的那一份，写全：这张卡上的；不在故事卡页时是头一份。别的事排在它前面也照样写。"""
+    found = [x for x in waiting if "draft" in x and (page.kind != CARD or x["card_id"] == page.id)]
+    if not found:
+        return ""
+    x = found[0]
+    where = "" if page.kind == CARD else f"（故事卡 {refs.card_ref(x['card_id'])}）"
+    buttons = [x["yes"], x["no"], *(["结束这张故事卡"] if x["draft"]["can_finish"] else [])]
+    return "\n".join(
+        [f"{x['label']}：{x['title']}{where}", outline.told(x["draft"]), f"卡上的按钮：{'、'.join(buttons)}"]
+    )
 
 
 # ---- 材料 ----
@@ -138,6 +156,7 @@ def material(service: "Service", novel_id: str, page: Page, waiting: list[dict])
         "seeds": context.titled("没收的伏笔", context.seed_lines(seeds.unclosed_seeds(root, novel_id))),
         "wishes": context.titled("作者说过的要求", wishes),
         "facing": context.titled("摆在他面前、等他点的那一件", _facing(waiting, page)),
+        "draft": context.titled("摆着等他定的建议（点卡上的、嘴上说定都行）", _draft(waiting, page)),
     }
     more = {CARD: _card, VOLUME: _volume}.get(page.kind)
     return blocks | (more(service, novel_id, page.id) if more else {})

@@ -437,7 +437,7 @@ def test_the_chat_sees_the_card_on_the_table_and_the_route(b):
     b.write_next()
     b.draft("chapter")
     told = page.material(b.svc, b.nid, page.parse(_page(b)), inbox.listing(b.svc, b.nid))
-    assert "2. （麻烦）和船家喝酒" in told["facing"] and "定下，开写" in told["facing"]
+    assert "2. （麻烦）和船家喝酒" in told["draft"] and "定下，开写" in told["draft"]
     steps = told[f"steps:{b.card}"]
     assert "还没写完" in steps and "处境：桥断了" in steps and "引用内容：柳三娘" in steps and "去找船" in steps
 

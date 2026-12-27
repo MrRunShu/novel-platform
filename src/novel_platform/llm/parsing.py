@@ -135,9 +135,10 @@ _Said = Annotated[_Text, Field(min_length=1)]
 
 
 class _Aside(Point):
-    """正文里真写出来的一件有趣的小事。"""
+    """正文里真写出来的一件有趣的小事。result 是它带来了什么、谁变了。"""
 
     event: _Said = Field(alias="一句话")
+    result: _Text = Field("", alias="影响")
     quote: _Said = Field(alias="原文")
 
 
@@ -219,6 +220,7 @@ class _ChangeCandidate(BaseModel):
 
 class ChapterUpdate(BaseModel):
     summary: NonEmptyStr = Field(alias="概述")
+    result: _Text = Field("", alias="影响")
     planned: Many[_PlannedCheck] = Field([], alias="打算对照")
     changes: Many[_ChangeCandidate] = Field([], alias="变化")
     arrived: Many[_Arrival] = Field([], alias="新出场")
@@ -320,9 +322,9 @@ def _sift(update: ChapterUpdate, body: str, names: dict) -> list[tuple[str, str,
 
 
 def parse_chapter_update(reply: str, body: str, names: dict, dropped: list[str] | None = None) -> dict:
-    """写后更新的回复 -> {summary, planned: [{number, written, quote}], changes: [{who, column, name, to, delta, good, ended, why, quote}],
+    """写后更新的回复 -> {summary, result 主要写的那件事带来了什么, planned: [{number, written, quote}], changes: [{who, column, name, to, delta, good, ended, why, quote}],
     arrived: [{name, kind, tier, intro}], on_lines: [{number, line, ended}], new_lines: [{name, role}],
-    asides: [{kinds, viewpoint, event, quote}], planted: [{what, quote}], closed: [{code, how, quote}], wants: [{who, what}], scenes: [第几个]}；
+    asides: [{kinds, viewpoint, event, result, quote}], planted: [{what, quote}], closed: [{code, how, quote}], wants: [{who, what}], scenes: [第几个]}；
     线、人物仍是名字，落库时才对成 id；原文都换成了正文里的原句。body 是本章正文，names 见 _sift。
     不合格（原文不在正文里、人物不在名单、线名不认识……）抛 AgentOutputError，原因写全；dropped 见 read_loose，
     丢掉的打算不在 planned 里：写没写出来说不准。"""

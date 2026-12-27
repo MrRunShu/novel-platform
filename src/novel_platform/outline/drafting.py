@@ -17,8 +17,10 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.models import Task
 from novel_platform.outline.material import Material
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
+from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.timeline import Timeline
+from novel_platform.writing.write_chapter import KIND as WRITE
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -35,10 +37,15 @@ def last_stage(s: Session, card_id: str) -> dict | None:
     found = route.look(s, card_id)
     if chapterstore.next_to_write(found.chapters) and not chapterstore.blank(found.chapters):
         raise InvalidInput("还有一章定好了没写完，先把它写完，再往下定")
-    if no := Timeline(s).unrecorded(card_id):
-        raise InvalidInput(
-            f"第 {no} 章的变化还没记上，接着定会不知道那一章发生了什么。先在待处理里点「重试」；实在记不上，点「不记了，接着往下」"
-        )
+    order = Timeline(s)
+    if chapter_id := order.unrecorded(card_id):
+        broken = job_store.broken(s, card_id, WRITE)
+        if broken and broken["detail"].get("chapter_id") == chapter_id:  # 待处理里摆的是那件活，见 inbox
+            how = "先在待处理里点「从中断处继续」；不想记了，点「不用了」，再点「不记了，接着往下」"
+        else:
+            how = "先在待处理里点「重试」；实在记不上，点「不记了，接着往下」"
+        no = order.number(chapter_id)
+        raise InvalidInput(f"第 {no} 章的变化还没记上，接着定会不知道那一章发生了什么。{how}")
     return found.stages[-1] if found.stages else None
 
 
@@ -86,7 +93,7 @@ def start(
         with job.saving(dropped=dropped) as detail, novels.session(service.root, novel_id) as s:
             detail["draft_id"] = drafts.put(s, card_id, kind, body, said=said, stage_id=stage_id)
 
-    return service.jobs.start(novel_id, card_id, KIND, label, work, {"draft": kind, **again})
+    return service.jobs.start(novel_id, card_id, KIND, label, work, {"draft": kind, **again}, keep=WRITE)
 
 
 def question(

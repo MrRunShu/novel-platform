@@ -36,14 +36,14 @@ def lines_block(root: Path, novel_id: str) -> dict:
     }
 
 
-def _progress(statuses: list[str]) -> str:
-    """卡的进度三态，按各章的状态现算，规则只在这一处：
-    done         有章，而且全写完了；
+def _progress(statuses: list[str], finished: bool) -> str:
+    """卡的进度三态，规则只在这一处：
+    done         作者说这张卡写完了。一章一章写的时候，有的章随时都是写完的，不能从章推算；
     not_started  没有任何写完或在写的章（只有待写章也算）；
     working      其余。"""
-    if not any(status in chapterstore.WRITTEN for status in statuses):
-        return "not_started"
-    return "done" if all(status == chapterstore.DONE for status in statuses) else "working"
+    if finished:
+        return "done"
+    return "working" if any(status in chapterstore.WRITTEN for status in statuses) else "not_started"
 
 
 def _counted(card: dict, statuses: list[str]) -> dict:
@@ -53,7 +53,7 @@ def _counted(card: dict, statuses: list[str]) -> dict:
         "chapters": statuses.count(chapterstore.DONE),
         "partial_chapters": statuses.count(chapterstore.PARTIAL),
         "planned_chapters": statuses.count(chapterstore.PLANNED),
-        "progress": _progress(statuses),
+        "progress": _progress(statuses, card["finished"]),
     }
 
 

@@ -219,6 +219,7 @@ def _store(
             s,
             chapter_id,
             body,
+            result=result["result"],
             asides=result["asides"],
             planted=result["planted"],
             closed={names["伏笔"][x["code"]]: x["how"] for x in result["closed"]},

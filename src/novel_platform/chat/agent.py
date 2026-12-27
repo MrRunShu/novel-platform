@@ -52,7 +52,7 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.stopping import Stopped, stop_on
-from novel_platform.storage import activity, card_names, changes, chat_sessions, novels, refs, transcript, turns
+from novel_platform.storage import activity, card_names, changes, chat_sessions, drafts, novels, refs, transcript, turns
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -371,6 +371,7 @@ class ChatManager:
 
         model, budget = self._service.models.get(Task.CHAT), self._budget()
         usage, tracer = self._service.callbacks_for(novel_id, model)
+        seen = self._drafts(novel_id)  # 他发话时摆着的；以后换过的那一份他没看过
         config = {
             "tags": [block_tag(_BLOCK)],
             "metadata": {trace.SESSION_KEY: session_id, **trace.labels(_PROMPT, [block_tag(_BLOCK)])},
@@ -397,7 +398,7 @@ class ChatManager:
         return (
             yield from loop.run(
                 model,
-                build_tools(ToolContext(self._service, novel_id, page, *said, may_act=reply.start_tool)),
+                build_tools(ToolContext(self._service, novel_id, page, *said, may_act=reply.start_tool, seen=seen)),
                 load_prompt(_PROMPT),
                 history=history,
                 window=self._window(novel_id, session_id, model, budget, reply, config),
@@ -406,6 +407,10 @@ class ChatManager:
                 config=config,
             )
         )
+
+    def _drafts(self, novel_id: str) -> frozenset[str]:
+        with novels.session(self._service.root, novel_id) as s:
+            return frozenset(x["id"] for x in drafts.waiting(s))
 
     def _record_stop(self, novel_id: str, thread_id: str, reply: RunningReply) -> None:
         """把停止记进记忆：补上还没来得及记下的作者的话和对卡的回答，最后一条标明在这里停了。"""

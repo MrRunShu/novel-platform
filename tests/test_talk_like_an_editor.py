@@ -250,7 +250,9 @@ def _planning(talk):
     assert "下一步是：定「加油站的枪」的第 1 章写什么" in heard
     talk.say("那就定第一章吧", "想几条给你挑。", ("plan_chapter", {}))
     [ideas] = talk.inbox("idea:")
-    heard = talk.say("就第一个吧", "行，开写了。", ("settle_draft", {"words": "就第一个", "picked": [1]}))
+    heard = talk.say(
+        "就第一个吧", "行，开写了。", ("settle_draft", {"words": "就第一个", "changed": "没有", "picked": [{"n": 1}]})
+    )
     assert "用 settle_draft 替他定下" in _to_do(heard) and talk.inbox("idea:") == []
     assert all(x["text"] in heard for x in ideas["draft"]["body"]["ideas"])
 

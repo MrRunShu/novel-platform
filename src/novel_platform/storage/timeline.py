@@ -148,10 +148,9 @@ class Timeline:
         until = {*self.card_ids[: self.card_ids.index(card_id) + 1]}
         return sum(card in until for card, _ in self.chapters) + 1
 
-    def unrecorded(self, card_id: str) -> int:
-        """这张卡里写完了、人物和设定的变化却没记上的，头一个是第几章；没有是 0。"""
-        chapter_id = self._unrecorded.get(card_id)
-        return self.number(chapter_id) if chapter_id else 0
+    def unrecorded(self, card_id: str) -> str:
+        """这张卡里写完了、人物和设定的变化却没记上的头一章的 id；没有是空串。"""
+        return self._unrecorded.get(card_id, "")
 
     def shown(self, chapter: dict) -> int:
         """给作者看时说它是第几章：全书的号；还不能给号的，说是这张卡的第几章。chapter 要有 id、position。"""

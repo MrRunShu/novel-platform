@@ -270,6 +270,8 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             columns = _CARD_WITH_BODY
         elif table == "characters" and _wanted_in(e) & {chapter for who, chapter in wrote if who == change}:
             columns = ("wants",)
+        elif table == "steps" and any(who == change for who, _ in wrote):
+            columns = ("result",)
         elif table == "stages" and any(who == change for who, _ in wrote):
             columns = ("ended",)
         elif table == "seeds" and e["op"] == "u" and _closed_in(e) & {c for who, c in wrote if who == change}:

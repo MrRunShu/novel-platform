@@ -1,12 +1,15 @@
 """AI 给的建议，作者定下以前只存在这里：阶段卡、这一章写什么、转折点。一张卡同时只有一份，不占住这张卡。"""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardstore, ids, route
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Draft
+from novel_platform.storage.models import Card, Chapter, Draft
 
 STAGE, CHAPTER, TURN = KINDS = ("stage", "chapter", "turn")
 
@@ -42,6 +45,28 @@ def waiting(s: Session) -> list[dict]:
 def read(s: Session, draft_id: str) -> dict:
     """同 of_card，按它自己的 id 找；已经定过、换过的报 NotFound。"""
     return _dict(_row(s, draft_id))
+
+
+def drop_outdated(s: Session) -> None:
+    """阶段写完没写完变了（删章、撤销）以后，丢掉已经轮不到定的：阶段又没写完，下一张阶段卡就不该摆着；阶段写完了，就不再定下一章。"""
+    for row in s.scalars(select(Draft)).all():
+        stages = route.look(s, row.card_id).stages
+        if stages and not (row.kind == STAGE and row.stage_id) and stages[-1]["ended"] != (row.kind == STAGE):
+            s.delete(row)
+    s.flush()
+
+
+@contextmanager
+def restoring(s: Session, entries: list[dict]) -> Iterator[None]:
+    """倒着还原改动时包在外面，entries 见 restore.put_back：收尾的那一章因此没了，它的阶段又算没写完，和删章一样；过时的草稿丢掉。"""
+    made = [e["key"]["id"].strip("'") for e in entries if e["tbl"] == "chapters" and e["op"] == "i"]
+    closed = route.closed_by(s, made)
+    yield
+    s.expire_all()
+    for chapter_id, stage_id in closed.items():
+        if s.get(Chapter, chapter_id) is None:
+            route.reopen_stage(s, stage_id)
+    drop_outdated(s)
 
 
 def _dict(row: Draft) -> dict:

@@ -103,7 +103,7 @@ def test_a_chapter_whose_changes_are_not_recorded_comes_before_the_next_one(loop
     assert b.next() == {
         "kind": "answer",
         "label": "去看看",
-        "text": "第 1 章的变化还没记上，先重试",
+        "text": "第 1 章的变化还没记上，先处理好再往下",
         "target": f"card:{b.card}",
     }
     for kind in ("chapter", "stage"):
@@ -143,9 +143,9 @@ def test_saying_so_in_chat_skips_it_too(loop):
     b = loop
     _stuck(b)
     skip = chat_tools(b.svc, b.nid, f"card:{b.card}", said="算了，不记了，往下写吧")["skip_record"].func
-    assert "他没有说不记了" in skip(words="别管它")[0] and b.items("update:")
+    assert "重抄一次" in skip(words="别管它")[0] and b.items("update:")
     assert "不记了" in skip(words="不记了")[0] and b.items() == []
-    assert "没有变化没记上的章" in skip(words="不记了")[0]
+    assert "没有哪一章的变化没记上" in skip(words="不记了")[0]
 
 
 def test_a_draft_made_before_a_rewrite_cannot_be_settled_over_a_failed_update(b):
@@ -405,8 +405,16 @@ def test_making_a_settled_stage_slow_in_chat_takes_its_unwritten_turning_points(
 # ---- 他嘴上选定 ----
 
 
-def _settle(b, said: str, **given):
-    return chat_tools(b.svc, b.nid, f"card:{b.card}", said=said)["settle_draft"].func(**given)
+def _use(b, name: str, said: str, seen=None, **given) -> tuple[str, list]:
+    """和真的一样，参数从模型那里来。"""
+    tool = chat_tools(b.svc, b.nid, f"card:{b.card}", said=said, seen=seen)[name]
+    done = tool.invoke({"type": "tool_call", "id": "x", "name": name, "args": given})
+    return done.content, done.artifact
+
+
+def _settle(b, said: str, picked=(), changed: str = "没有", **given):
+    picked = [x if isinstance(x, dict) else {"n": x} for x in picked]
+    return _use(b, "settle_draft", said, picked=picked, changed=changed, **given)
 
 
 def test_what_he_picks_out_loud_is_settled_for_him(loop):
@@ -435,10 +443,10 @@ def test_what_he_picks_out_loud_is_settled_for_him(loop):
 @pytest.mark.parametrize(
     ("said", "given", "why"),
     [
-        ("第一条不错", {"words": "就第一条", "picked": [1]}, "他没有说定"),
+        ("第一条不错", {"words": "第一条", "picked": [1]}, "还没说定"),
         ("就第一条", {"words": "就第一条", "picked": [7]}, "没有这一条"),
         ("就这样定", {"words": "就这样定"}, "先挑一条"),
-        ("不写了", {"words": "不写了", "finish": True}, "对不上"),
+        ("结束了，不写了", {"words": "结束了", "finish": True}, "对不上"),
     ],
     ids=str,
 )
@@ -464,7 +472,7 @@ def test_settling_in_a_real_turn_leaves_one_line_and_can_be_taken_back(loop):
     b = loop
     b.begin()
     b.draft("chapter")
-    pick = ("settle_draft", {"words": "就第一条", "picked": [1]})
+    pick = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     chat = FakeToolChat(script=[ai_message("", pick), ai_message("好，开写了。")])
 
     class Both(FakeChat):

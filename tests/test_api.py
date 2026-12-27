@@ -459,7 +459,7 @@ def test_put_card_keeps_source_and_chapters(tmp_path):
     builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
     client.put(card_url(client, nid, cid), json={"body": "# 改了\n新正文"})
     [card] = loose_cards(client, nid)
-    assert card["progress"] == "done" and card["source"] == "self" and card["created"] and card["chapters"] == 1
+    assert card["progress"] == "working" and card["source"] == "self" and card["created"] and card["chapters"] == 1
 
 
 def test_put_card_errors_leave_card_untouched(tmp_path):
@@ -779,7 +779,7 @@ def test_shelf_lists_loose_cards_and_volumes_in_story_order_with_card_counts(tmp
 
     assert [(x["kind"], x["id"]) for x in got] == [("card", first), ("volume", vol)]
     assert (got[0]["title"], got[0]["chapters"], got[0]["progress"]) == ("甲", 0, "not_started")
-    assert [(c["id"], c["chapters"], c["progress"]) for c in got[1]["cards"]] == [(inner, 1, "done")]
+    assert [(c["id"], c["chapters"], c["progress"]) for c in got[1]["cards"]] == [(inner, 1, "working")]
     assert client.get(f"/api/novels/{'0' * 32}/shelf").status_code == 404
 
 

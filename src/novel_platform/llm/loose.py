@@ -19,19 +19,27 @@ _T = TypeVar("_T")
 
 # ---- 整份回复 ----
 
-_BLANK = {"", "无", "没有", "暂无", "null", "none"}  # 去掉标点以后是这几种的，当没写
+# 去掉标点和后面括号里补的话以后，整句是这几种的，当没写
+_BLANK = re.compile(
+    r"(暂时|目前|这里)?(无|没有?|暂无|不需要|不适用|没有?(合适|像样|特别)的?|(没有?)?想不?出来?(合适|像样)?的?|null|none|空)?(转折点)?"
+)
+_QUOTE = "原文"  # 抄的是正文：正文里正好就是「没有。」的，不能当没写
 
 
 def tidy(data: Any) -> Any:
     """没写的格子去掉：null、空的、写成「无」的，和整项都空着的。整个都没写是 None。"""
     if isinstance(data, str):
-        return None if bare(data).lower() in _BLANK else data
+        return None if _BLANK.fullmatch(bare(_ASIDE.sub("", _unwrap(data))).lower()) else data
     if isinstance(data, list):
         return [x for x in map(tidy, data) if x is not None]
     if isinstance(data, dict):
-        kept = {k: x for k, v in data.items() if (x := tidy(v)) is not None}
-        return kept if any(x is not False and x != [] for x in kept.values()) else None
+        kept = {k: x for k, v in data.items() if (x := _quote(v) if k == _QUOTE else tidy(v)) is not None}
+        return kept if any(x is not False and x != [] for k, x in kept.items() if k != _QUOTE) else None
     return data
+
+
+def _quote(said: Any) -> Any:
+    return None if isinstance(said, str) and not said.strip() else said
 
 
 def fit(model: type[BaseModel], data: dict, what: str, dropped: list[str] | None = None) -> Any:
@@ -85,6 +93,9 @@ _YES = {"true": True, "是": True, "对": True, "yes": True, "1": True}
 _YES |= {"false": False, "否": False, "不是": False, "不对": False, "no": False, "0": False}
 _NUMBER = re.compile(r"第?\s*(\d+)\s*[步条个章]?")
 _ASIDE = re.compile(r"[（(\[【][^（）()\[\]【】]*[）)\]】]?")  # 括号里补的话
+_WRAPPED = re.compile(
+    r"(^|[、，,/／;；|])\s*[（(\[【]([^（）()\[\]【】]+)[）)\]】]\s*(?=$|[、，,/／;；|。.])"
+)  # 整个括起来的
 _BETWEEN = re.compile(r"[、，,/／;；|\s]+")
 _OPEN = r"[\s（(\[【「]*"
 # 编号后面跟着「-F3」「～F3」的是一段范围，说不清是哪几个，不认
@@ -104,8 +115,12 @@ def _number(said: Any) -> Any:
     return int(said) if isinstance(said, float) and said.is_integer() else said
 
 
+def _unwrap(said: str) -> str:
+    return _WRAPPED.sub(r"\1\2", said.strip())
+
+
 def _plain(said: Any) -> Any:
-    return _ASIDE.sub("", said).strip(" \n。.") if isinstance(said, str) else said
+    return _ASIDE.sub("", _unwrap(said)).strip(" \n。.") if isinstance(said, str) else said
 
 
 def _code(said: Any) -> Any:
@@ -126,7 +141,7 @@ def _each(split):
 
 
 def _words(said: str) -> list[str]:
-    return [x for x in _BETWEEN.split(_ASIDE.sub("", said).strip(" \n。.")) if x]
+    return [x for x in _BETWEEN.split(_ASIDE.sub("", _unwrap(said)).strip(" \n。.")) if x]
 
 
 def _codes(said: str) -> list[str]:

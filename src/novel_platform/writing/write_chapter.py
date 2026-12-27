@@ -28,6 +28,7 @@ from novel_platform.planning.chapters import needs_story
 from novel_platform.stopping import Stopped
 from novel_platform.storage import cardstore, changelog, changes, chapterstore, mdsections, novels, refs, stage_end
 from novel_platform.storage import jobs as store
+from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import polish, review
 from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
@@ -176,6 +177,23 @@ def start_update(service: "Service", novel_id: str, card_id: str, chapter_id: st
 
     detail = {"chapter_id": chapter_id, "position": position, "result": None}
     return service.jobs.start(novel_id, card_id, UPDATE, f"更新第 {position} 章的记录", work, detail)
+
+
+def skip_update(service: "Service", novel_id: str, card_id: str, chapter_id: str) -> str:
+    """作者说这一章的变化不记了，接着往下：去掉没做完的标记，返回这次改动的 id，能撤。他说过写完这一章阶段就完了的，照样算完。
+    只差这一步的那件写章活也就没有什么可接着做的了，拿掉；后面还有别的章、连读要做的留着。"""
+    service.ensure_card_free(novel_id, card_id)
+    no = _shown(service.root, novel_id, chapterstore.read_card_chapter(service.root, novel_id, card_id, chapter_id))
+    summary, target = f"第 {no} 章的变化没记上，不记了", refs.chapter_ref(chapter_id)
+    with changes.editing(service.root, novel_id, by_author=True, summary=summary, target=target) as (s, change):
+        s.get_one(Chapter, chapter_id).update_error = ""
+        stage_end.end_with(s, chapter_id)
+        stage_end.let_pass(s, card_id)
+        left = store.broken(s, card_id, KIND)
+    detail = left["detail"] if left else {}
+    if detail.get("chapter_id") == chapter_id and len(detail["todo"]) <= 1 and not detail["rest"]:
+        service.jobs.dismiss(novel_id, left["id"])
+    return change.id
 
 
 def _note_error(desk: Desk, chapter_id: str, error: str) -> None:

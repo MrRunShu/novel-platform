@@ -214,6 +214,7 @@ def test_valid_update_parses_into_names_and_empty_is_fine():
     assert ok["new_lines"] == [{"name": "新线", "role": "到哪里"}]
     assert _parse() == {
         "summary": "概述",
+        "result": "",
         "planned": [],
         "changes": [],
         "arrived": [],

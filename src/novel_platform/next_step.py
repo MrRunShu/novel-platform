@@ -54,7 +54,7 @@ def decide(card: CardNow | None, *, world: World = "done", notes: bool = False) 
     if notes:
         return _step("notes", "照意见修改", "先照你写的意见改", here)
     if card.unrecorded:
-        return _step("answer", "去看看", f"第 {card.unrecorded} 章的变化还没记上，先重试", here)
+        return _step("answer", "去看看", f"第 {card.unrecorded} 章的变化还没记上，先处理好再往下", here)
     if card.draft:
         return _step("answer", "去定", f"{name}的{_DRAFTS[card.draft]}等你定", here)
     if card.to_write:
@@ -109,7 +109,7 @@ def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str
             if following and not blank
             else 0
         )
-        next_no, unrecorded = order.next_no(card_id, blank), order.unrecorded(card_id)
+        next_no, unrecorded = order.next_no(card_id, blank), order.number(order.unrecorded(card_id))
     held = service.jobs.holder(novel_id, card_id)
     if held and held["id"] == but:
         held = None

@@ -107,7 +107,7 @@ def _card(service: "Service", novel_id: str, card_id: str, text: str, last_reply
     waiting = [x["title"] for x in inbox.listing(service, novel_id, card_id) if x.get("draft")]
     if not (thinking or waiting):
         return ""
-    now = f"正在后台{job['label']}" if thinking else f"摆在他面前、等他定的是「{waiting[0]}」"
+    now = f"正在后台{job['label']}" if thinking else f"摆在他面前、等他定的是「{waiting[0]}」，点卡上的、嘴上说定都算"
     then = "带上他这句话从头想" if thinking else "照他的话重出一份"
     return (
         f"{HEAD}- {now}。他这句话要是说了想怎么改、想换成什么样的，就用 revise_draft {then}，不要只在嘴上答应。\n"
@@ -117,6 +117,7 @@ def _card(service: "Service", novel_id: str, card_id: str, text: str, last_reply
 
 _SETTLE = (
     "\n- 他明明白白选好了（「就第一条」「按第二种写」「就这样定」），用 settle_draft 替他定下，不用他再去点。"
+    "他说「你定」「随便」，你就挑一个定下，说清挑了哪个、为什么。"
     "听不准选的是哪一个、是不是真的定了，先问一句，不要替他定。"
 )
 

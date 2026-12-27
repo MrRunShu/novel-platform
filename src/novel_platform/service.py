@@ -22,6 +22,7 @@ from novel_platform.storage import (
     chapter_plans,
     chapterstore,
     chat_sessions,
+    drafts,
     novels,
     route,
     shelf,
@@ -159,6 +160,7 @@ class Service:
             chapter_plans.report_untold(s, card_id, chapter_id)
             route.let_go_chapter(s, chapter_id)
             chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
+            drafts.drop_outdated(s)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
         """写完的章，落笔之后的事没做完或失败了：在后台补齐，返回这件活。只有作者点才做，见 write_chapter.start_update。"""

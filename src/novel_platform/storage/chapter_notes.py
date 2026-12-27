@@ -60,14 +60,16 @@ def keep(
     chapter_id: str,
     body: str,
     *,
+    result: str,
     asides: list[dict],
     planted: list[dict],
     closed: dict[str, str],
     wants: dict[str, str],
     scenes: list[str],
 ) -> None:
-    """asides 每项 {quote 正文原句, 加 route_cells.StepCells 的几格}；planted 每项 {what, quote}；
+    """result 是这一章主要写的那件事带来了什么；asides 每项 {quote 正文原句, 加 route_cells.StepCells 的几格}；planted 每项 {what, quote}；
     closed 是 {伏笔 id: 怎么收的}；wants 是 {人物引用: 想要的，空串是得到了或不想要了}；scenes 是写到了的场景的原话。"""
+    route.note_result(s, chapter_id, result)
     for x in asides:
         route.note_aside(s, chapter_id, {k: v for k, v in x.items() if k != "quote"}, x["quote"])
     for x in planted:
