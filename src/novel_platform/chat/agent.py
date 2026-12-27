@@ -661,14 +661,13 @@ class ChatManager:
         return {**found, "unreadable_lines": recorded.unreadable} if recorded.unreadable else found
 
     def _named(self, novel_id: str, rows: list[dict]) -> list[dict]:
-        """程序放进对话的几行，标题里的故事卡写成现在的名字。"""
+        """程序放进对话的几行，标题和他的回答里的故事卡写成现在的名字。"""
         with novels.session(self._service.root, novel_id) as s:
-            return [
-                {**x, "data": {**x["data"], "title": card_names.shown(s, x["data"]["title"])}}
-                if x.get("event") in ("report", "done")
-                else x
-                for x in rows
-            ]
+
+            def shown(data: dict) -> dict:
+                return data | {k: card_names.shown(s, data[k]) for k in ("title", "answer") if k in data}
+
+            return [{**x, "data": shown(x["data"])} if x.get("event") in ("report", "done") else x for x in rows]
 
     def _used(self, messages: list, cache: Optional[dict]) -> int:
         """这个对话占着多少上下文；还没说过话是 0。"""

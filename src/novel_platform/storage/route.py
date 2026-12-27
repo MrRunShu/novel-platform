@@ -835,8 +835,8 @@ def tell_what_stays(s: Session, kept: list[dict], before: dict[str, dict[str, tu
         kept[:] = [
             x for x in kept if x["table"] != "stages" or x["column"] is not None
         ]  # 「阶段下面还挂着东西」他看不懂
-        which = f"第 {min(left)}～{max(left)} 步" if len(left) > 1 else f"第 {left[0]} 步"
-        told = {"label": "剧情路线图", "name": "", "reason": f"{which}是接着这几步推的，会留在图上"}
+        which = f"第 {min(left)}～{max(left)} 件事" if len(left) > 1 else f"第 {left[0]} 件事"
+        told = {"label": f"路线图上的{which}", "name": "", "reason": "接着这几件写的，会留在图上"}
         kept.append({"table": "stages", "key": {"id": stage_id}, "column": None, **told})
 
 

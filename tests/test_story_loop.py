@@ -214,7 +214,8 @@ def test_a_settled_chapter_is_taken_back_after_the_writing_is_stopped(b, role):
         assert not asked["done"] and [x["label"] for x in asked["lost"]] == ["章"]
         asked = b.call("POST", undo, {"confirm": True})
     assert asked["done"]
-    assert b.route() == before and b.next()["kind"] == "chapter"
+    assert b.route() == before
+    assert b.next()["kind"] == ("chapter" if role == "chapter_write" else "answer")  # 一个字没写的，建议放回来
 
 
 def test_stopping_the_writing_and_going_on_from_the_inbox(b):
@@ -303,6 +304,18 @@ def test_a_settled_stage_gets_a_turning_point_or_is_ended_from_the_page(b):
     assert "先定完" in b.call("POST", f"/stages/{stage}/turn", {}, status=409)["detail"]
     assert b.call("POST", f"/stages/{stage}/end")["change_id"]
     assert b.items() == [] and b.next()["kind"] == "stage"
+
+
+def test_every_cell_of_a_settled_stage_can_be_edited_from_the_map(b):
+    b.begin()
+    stage = b.route()["stages"][0]
+    cells = {"situation": "船沉了", "goal": "先上岸", "pace": "平稳", "ending": "上了岸", "outcome": "办成了，但有代价"}
+    b.call("PUT", f"/stages/{stage['id']}", cells | {"turns": [{"text": "船家认得他", "chapter_id": None}]})
+    now = b.route()["stages"][0]
+    assert {k: now[k] for k in cells} == cells and [x["text"] for x in now["turns"]] == ["船家认得他"]
+    b.call("PUT", f"/stages/{stage['id']}", {"pace": "舒缓"})
+    assert b.route()["stages"][0]["turns"] == []
+    b.call("PUT", f"/stages/{stage['id']}", {"outcome": "还行"}, status=400)
 
 
 def test_a_broken_or_interrupted_draft_is_taken_up_again_from_the_inbox(b):

@@ -123,6 +123,16 @@ def test_pending_settings_wait_until_the_opening_asks_for_all_of_them(book):
     assert book.only("pending")
 
 
+@pytest.mark.parametrize(("state", "shown"), [("running", 0), ("done", 0), ("stopped", 1), ("failed", 1)])
+def test_between_two_jobs_of_the_opening_the_settings_stay_out_of_sight(book, monkeypatch, state, shown):
+    """一件刚做完、下一件还没接上：谁也没占着这本书，也没在问。"""
+    with book.session() as s:
+        entries.create(s, kinds.PLACE, "补给站", pending=True)
+    now = {**book.svc.opening.look(book.nid), "fresh": False, "step": "hero", "question": None, "job": {"state": state}}
+    monkeypatch.setattr(book.svc.opening, "look", lambda novel_id: now)
+    assert len([x for x in book.inbox() if x["id"].startswith("pending:")]) == shown
+
+
 # ---- 推演 ----
 
 
@@ -386,6 +396,7 @@ def test_what_no_longer_fits_the_text_goes_away_by_itself(book):
     again = book.only("rework")  # 撤了采用，改好的那几段又等他定，不用重新花钱改
     assert again["diff"][0]["before"] == "灯灭了。"
     declined = book.act(again, "no")["change_id"]
+    assert book.said("done")[-1]["answer"] == again["no"] == "保留原文"
     assert book.inbox(card) == []
     changes.undo(book.root, book.nid, declined)
     assert book.only("rework")["id"] == again["id"]

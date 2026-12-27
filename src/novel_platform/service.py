@@ -24,6 +24,7 @@ from novel_platform.storage import (
     chat_sessions,
     drafts,
     novels,
+    refs,
     route,
     shelf,
     state,
@@ -170,7 +171,12 @@ class Service:
         for card_id in changes.touched_cards(self.root, novel_id, change_id):
             self.ensure_card_free(novel_id, card_id)
         act = changes.redo if back else changes.undo
-        return act(self.root, novel_id, change_id, confirm=confirm)
+        done = act(self.root, novel_id, change_id, confirm=confirm)
+        for card_id in done.pop("draft_left", ()):
+            body = "这张故事卡上已经摆着一份新的建议，原来那一份没有放回来。"
+            told = {"kind": "undo", "title": "撤销了", "body": body, "link": refs.card_ref(card_id)}
+            self.chat.tell(novel_id, "report", told)
+        return done
 
     def delete_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""

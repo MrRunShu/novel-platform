@@ -1,7 +1,7 @@
-// 卷纲页里不碰页面的纯函数：进度、下一步、整卷接成一条路、一排格子。
+// 卷纲页里不碰页面的纯函数：进度、整卷接成一条路、一排格子。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countCards, describeCards, joinRoute, layoutVolume, nextStep, stripCells } from "../../frontend/js/volumepage/volumeModel.js";
+import { countCards, describeCards, joinRoute, layoutVolume, stripCells } from "../../frontend/js/volumepage/volumeModel.js";
 import { VOLUMES } from "../ui_gallery_worldvolume/volumeData.js";
 
 const cardsOf = (name) => describeCards(VOLUMES[name]());
@@ -10,14 +10,6 @@ test("进度和三种状态", () => {
   assert.deepEqual(countCards(cardsOf("volume")), { cards: 4, done: 1, blank: 2, pushed: 2, lastChapter: 41, state: "writing" });
   assert.equal(countCards(cardsOf("volume-empty")).state, "new");
   assert.equal(countCards(cardsOf("volume-done")).state, "done");
-});
-
-test("下一步的四种情况", () => {
-  const next = (name) => [nextStep(cardsOf(name)).kind, nextStep(cardsOf(name)).card?.no];
-  assert.deepEqual(next("volume-empty"), ["empty", undefined]);
-  assert.deepEqual(next("volume"), ["write", "②"]);
-  assert.deepEqual(next("volume-blank"), ["push", "①"]);
-  assert.deepEqual(next("volume-done"), ["done", undefined]);
 });
 
 test("整卷的路：步号写卡内第几步；没推演的卡夹在中间也占一格；没有变故的步不报错", () => {

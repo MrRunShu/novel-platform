@@ -9,13 +9,14 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from novel_platform import overview
 from novel_platform.api.common import TEXT_MAX, Body, NonBlank, Place, Svc
 from novel_platform.storage import (
     authors,
     booktext,
+    card_names,
     cardstore,
     changes,
     chapter_plans,
@@ -35,15 +36,27 @@ class TitleIn(BaseModel):
     title: str = ""  # 书名只是显示名，可为空、可重复；strip 在 storage 里做
 
 
+Scenes = Annotated[list[Annotated[NonBlank, Field(max_length=TEXT_MAX)]], Field(max_length=50)]  # 想看的场景，一句一个
+
+
 class CardIn(BaseModel):
+    """没给的不动。scenes 是改好以后的整串，写过的几个要原样带上，见 cardstore.set_scenes。"""
+
+    body: NonBlank | None = None
+    scenes: Scenes | None = None
+
+    @model_validator(mode="after")
+    def _says_something(self) -> "CardIn":
+        if self.body is None and self.scenes is None:
+            raise ValueError("没写要改什么")
+        return self
+
+
+class NewCardIn(BaseModel):
     body: NonBlank
-
-
-class NewCardIn(CardIn):
     volume_id: str | None = None  # 建在哪一卷里；不给就不属于任何卷
     before_id: str | None = None  # 排在那一列的哪一项前面；不给排最后
-    # 想看的场景，一句一个，每个只写一次
-    scenes: list[Annotated[NonBlank, Field(max_length=TEXT_MAX)]] = Field([], max_length=50)
+    scenes: Scenes = []  # 每个只写一次
 
 
 class MoveIn(BaseModel):
@@ -194,7 +207,7 @@ def create_card(novel_id: str, body: NewCardIn, svc: Svc):
             scenes=body.scenes,
         )
         authors.mark(svc.root, novel_id, ref, card["body"], "user")
-    told = {"title": "新故事卡", "answer": f"建好了「{card['title'] or '没起名的一张'}」", "link": ref}
+    told = {"title": "新故事卡", "answer": f"建好了{card_names.mark(card_id)}", "link": ref}
     svc.chat.tell(novel_id, "done", {**told, "change_id": change.id})
     return {"id": card_id, "change_id": change.id}
 
@@ -206,9 +219,18 @@ def get_card(novel_id: str, card_id: str, svc: Svc):
 
 @router.put(_CARDS + "/{card_id}", dependencies=UserEdit)
 def put_card(novel_id: str, card_id: str, body: CardIn, svc: Svc):
-    """正文走写入口（记改动、能撤销）。"""
+    """改卡纲、想看的场景，一起改算一次改动，能撤。正文走写入口。"""
     cardstore.read_card(svc.root, novel_id, card_id)  # 卡不存在是 404：写入口只认已有的对象
-    return _user_write(svc, novel_id, refs.card_ref(card_id), body.body)
+    ref = refs.card_ref(card_id)
+    if body.scenes is None:
+        return _user_write(svc, novel_id, ref, body.body)
+    summary = "改了想看的场景" if body.body is None else "改了卡纲和想看的场景"
+    with changes.recording(svc.root, novel_id, who="user", summary=summary, target=ref) as change:
+        with changes.editing(svc.root, novel_id, by_author=True) as (s, _):
+            cardstore.set_scenes(s, card_id, body.scenes)
+        if body.body is not None:
+            changes.apply_write(svc.root, novel_id, ref, body.body, "user")
+    return {"ok": True, "change_id": change.id}
 
 
 @router.delete(_CARDS + "/{card_id}")

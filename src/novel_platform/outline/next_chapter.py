@@ -186,7 +186,8 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
     if not x.turn:
         if not points:
             raise InvalidInput("先挑一条，或者自己写一句")
-        return make.make_chapter(service, novel_id, found, points, goal=x.goal) | {"said": _texts(points)}
+        his = found["body"] | x.model_dump(include=_LEFT, exclude_none=True) | {"goal": x.goal or ""}
+        return make.make_chapter(service, novel_id, found, points, his=his, goal=x.goal) | {"said": _texts(points)}
     if not found["body"]["turn"]:
         raise InvalidInput("阶段卡上没有还没写的转折点")
     if x.goal:

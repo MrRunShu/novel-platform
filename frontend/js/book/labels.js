@@ -11,6 +11,15 @@ export const CHAT = {
   working: { read_content: "正在读取", find_skills: "正在查技巧", ask_user: "正在整理问题" },
 };
 
+// AI 起草、等他定的三种卡：标签、标题。draft 见接线对照，title 是后端写的那一句
+export const IDEAS = {
+  stage_card: ({ no, stage }, title) => ({ label: "阶段卡 · AI 起草", title: stage ? title : no > 1 ? "定下一张阶段卡" : "定第一张阶段卡" }),
+  chapter_ideas: ({ no }) => ({ label: "定这一章", title: `第 ${no} 章写什么？`, ai: true }),
+  turning_point: ({ no }) => ({ label: "转折点", title: `第 ${no} 章：出了什么事，怎么选？` }),
+};
+
+export const KEEP_TEXT = "保留原文"; // 照意见改好的几段，不要改后的
+
 export const SAID = {
   changed: "已改动",
   undone: "已撤销",
@@ -18,5 +27,4 @@ export const SAID = {
   undoLost: "会一起撤掉",
   undoKept: (names) => `${names} 撤不回去，会留着。`,
   nothing: "没有",
-  noInsertFirst: "第一步的前面还不能插入。可以把第一步改成这件事。",
 };

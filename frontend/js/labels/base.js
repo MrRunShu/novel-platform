@@ -36,7 +36,6 @@ export const COMMON = {
   remove: "删除",
   quote: "引用",
   note: "批注",
-  confirm: "确认",
   adopt: "采纳",
   ignore: "忽略",
   resume: "从中断处继续",
@@ -63,7 +62,6 @@ export const COMMON = {
   chapters: (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}–${to} 章`),
   chaptersShort: (from, to) => (from === to ? `章 ${from}` : `章 ${from}–${to}`),
   steps: (n) => `${n} 步`,
-  stepsShort: (from, to) => (from === to ? `步 ${from}` : `步 ${from}–${to}`),
   today: "今天",
   yesterday: "昨天",
 };
@@ -80,6 +78,23 @@ export const STEP = { event: "变故", choice: "选择", result: "结果", extra
 const CIRCLED = [..."①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"];
 // 第几张的编号：到 ⑳，再往后写 21、22
 export const circled = (n) => CIRCLED[n - 1] || String(n);
+
+// 阶段卡上的两格，字就是后端存的值
+export const SLOW = "舒缓"; // 舒缓的阶段不设转折点
+export const STAGE_PACES = ["紧凑", "平稳", SLOW].map((x) => ({ value: x, label: x }));
+
+// 挑引用内容的小窗
+export const REFS = {
+  title: "引用内容",
+  search: "搜伏笔、人物、势力、写过的事",
+  seeds: "伏笔",
+  people: "人物",
+  factions: "势力",
+  told: "写过的事",
+  tiers: { main: "主要人物", minor: "次要人物", tool: "工具人" },
+  none: (q) => `书里没有「${q}」。`,
+  empty: "书里还没有能引用的。",
+};
 
 // AI 正在干的活写成一行：前半句是哪件活、到哪了，后半句是这会儿在做什么。加一种活在 JOBS 里加一行
 export const PHASES = {
@@ -113,11 +128,11 @@ const OPENING = {
   定书名: [6, "定书名"],
 };
 const CLOSING = ["checking", "naming", "recap"]; // 推完了在收尾，不是第几步的事
+const OUTLINE = { stage: "正在起草阶段卡", another_turn: "正在想一个转折点", chapter: "正在想这一章写什么", turn: "正在想转折点怎么选" };
 const JOBS = {
   push: (j) => (CLOSING.includes(j.phase) ? "推演收尾" : COMMON.step(j.n)),
   repush: (j) => `重新推演第 ${j.n} 步`,
-  expand: () => "正在展开阶段卡",
-  plan: () => "正在规划章节",
+  outline: (j) => OUTLINE[j.act] || "正在构思",
   write: (j) => COMMON.chapter(j.n),
   write_many: (j) => `第 ${j.n} 章（共 ${j.of} 章）`,
   rewrite: (j) => `重写第 ${j.n} 章`,

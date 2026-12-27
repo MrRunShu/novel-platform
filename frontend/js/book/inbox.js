@@ -1,6 +1,7 @@
 // 待处理：后端算出来的那一份（形状见接线对照 0.3），这里只管归到哪一页、数几件。全是纯函数。
 import { COMMON } from "../labels/base.js";
 import { refId, refType } from "../ui/refs.js";
+import { IDEAS, KEEP_TEXT } from "./labels.js";
 
 // 建议不催他，不算件数
 export const isTip = (item) => item.kind === "tip";
@@ -16,19 +17,21 @@ function pointsOf({ kind, body }) {
 }
 
 /**
- * 后端给的一件 → 页面上的样子。nameOf(卡 id) 是现在怎么叫那张卡，stepNo(步 id) 是第几步，不知道就空着。
- * 多 from（出自哪张卡第几步，标题里写了的不重复）、points（[{ label, text }]，有它就不用 body）、canWait。
+ * 后端给的一件 → 页面上的样子。nameOf(卡 id) 是现在怎么叫那张卡，stepNo(步 id) 是第几步，不知道就空着；
+ * lastStage 是这张卡最后一个阶段 { name, before }，新起草的阶段卡上要写它怎么收的尾。
+ * 多 from（出自哪张卡第几步，标题里写了的不重复）、points（[{ label, text }]，有它就不用 body）、canWait；AI 起草的三种卡（draft）换成页面的叫法，ai 是淡黄的那种卡。
  */
-export function toItem(item, { nameOf, stepNo }) {
+export function toItem(item, { nameOf, stepNo, lastStage = null }) {
+  if (item.draft) return { ...item, ...IDEAS[item.type](item.draft, item.title), link: "", last: lastStage, canWait: false };
   const card = item.card_id ? nameOf(item.card_id) : "";
   const step = refType(item.link || "") === "step" ? stepNo(refId(item.link)) : 0;
   const from = step ? [card, item.title.includes(COMMON.step(step)) ? "" : COMMON.step(step)].filter(Boolean).join(" · ") : "";
-  return { ...item, from, points: pointsOf(item), canWait: canWait(item) };
+  const no = item.id.startsWith("rework:") ? KEEP_TEXT : item.no; // 照意见改好的几段：和正文旁边那个按钮同一个说法
+  return { ...item, no, from, points: pointsOf(item), canWait: canWait(item) };
 }
 
-// 批量的一条里有几样算几件，和故事卡页「待处理」的数法一样
-const sizeOf = (item) => (item.type === "batch" ? item.groups.reduce((n, g) => n + g.items.length, 0) : 1);
-export const countInbox = (items) => items.reduce((n, x) => n + (isTip(x) ? 0 : sizeOf(x)), 0);
+// 等他定几件：一批新内容一次勾完，算一件
+export const countInbox = (items) => items.filter((x) => !isTip(x)).length;
 
 const volumeOf = (item) => (refType(item.link || "") === "volume" ? refId(item.link) : "");
 
@@ -49,8 +52,3 @@ export function inboxAt(items, { kind, id }, cardIds = []) {
 
 // 从别处点「待处理」：去这一件所在的那一页
 export const homeOf = (item) => (item.card_id ? `card:${item.card_id}` : volumeOf(item) ? item.link : "page:world");
-
-// 作者点了「开始推演」：先定起点、终点。回答和待处理是同一种
-export const pushCard = (cardId, name, { aims }) => ({
-  id: `push:${cardId}`, card_id: cardId, kind: "decision", type: "push", title: `推演「${name}」`, push: { origin: aims.opening, ending: aims.endpoint, needs_pace: !aims.pace },
-});

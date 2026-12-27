@@ -35,6 +35,12 @@ class StageIn(Body):
     lead_in: str | None = None  # 清空就是自然过去
     premise: str | None = None
     est_chapters: int | None = None
+    situation: str | None = None
+    goal: str | None = None
+    pace: str | None = None
+    ending: str | None = None
+    outcome: str | None = None  # 目标最后怎么样了，四种里的一种
+    turns: list[dict] | None = None  # 整组换掉，写过的也要带上
 
 
 class RangeIn(Body):

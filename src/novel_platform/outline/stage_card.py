@@ -21,7 +21,18 @@ from novel_platform.llm.loose import Codes, Pick, tell
 from novel_platform.llm.parsing import NonEmptyStr, Reply, read_loose
 from novel_platform.outline import drafting, material
 from novel_platform.outline.drafting import opinions
-from novel_platform.storage import cardstore, changes, drafts, novels, refs, route
+from novel_platform.storage import (
+    card_names,
+    cardstore,
+    changes,
+    chapterstore,
+    drafts,
+    novels,
+    refs,
+    route,
+    seeds,
+    timeline,
+)
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.mdsections import bare
 from novel_platform.storage.route_cells import OUTCOMES, SLOW, STAGE_PACES, StageCells, check
@@ -32,6 +43,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _MOST_REFS = 2
+_SEEDS_TOLD = 8  # 写完一张故事卡的交代里，没收的伏笔最多说出名字的几个（最近的）
 _LAST = {"last_after": "after", "last_ending": "ending", "last_outcome": "outcome"}  # 草稿里的格 -> 上一张阶段卡上的格
 _TITLES = {k: x.title for k, x in StageCells.model_fields.items()}
 _TITLES |= {"last_after": "上一阶段写完时", "last_ending": "上一阶段的结尾", "last_outcome": "上一阶段的目标"}
@@ -241,6 +253,7 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         drafts.drop(s, found["id"])
         if found["stage_id"]:
             added = _add_turns(s, found["stage_id"], answer.get("turns", body["turns"]))
+            drafts.remember(s, change.id, found, body | {"turns": _as_turns(added)})
             return {"change_id": change.id, "said": "；".join(added)}
         cells = {k: v for k, v in body.items() if k not in _NOT_CELLS} | answer
         if "before" not in answer:
@@ -252,6 +265,8 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         there = material.names_of(s, cells["refs"])  # 起草以后删掉的，不再带上
         cells["refs"] = [x for x in cells["refs"] if x in there]
         cells["turns"] = _as_turns([x["text"] for x in cells["turns"]])
+        his = body | answer
+        drafts.remember(s, change.id, found, his | {"turns": _as_turns([x["text"] for x in his["turns"]])})
         route.add_stage(s, card_id, cells, route.USER)
     return {"change_id": change.id, "said": cells["name"]}
 
@@ -262,7 +277,32 @@ def _finish(service: "Service", novel_id: str, found: dict, answer: dict) -> dic
     if last is None or found["stage_id"]:
         raise InvalidInput("还在写第一个阶段，不能结束" if last else "一个阶段都还没写，不能结束")
     went = _went(found["body"] | answer)
-    return ending.end_card(service, novel_id, found["card_id"], last=went) | {"said": "结束这张故事卡"}
+    return ending.end_card(service, novel_id, found["card_id"], last=went) | {
+        "said": "结束这张故事卡",
+        "after": _account(service, novel_id, found["card_id"]),
+    }
+
+
+def _account(service: "Service", novel_id: str, card_id: str) -> dict:
+    """整张故事卡写完了的交代：写了多少，还有哪些伏笔没收。形状同 chat/reports.py。"""
+    with novels.session(service.root, novel_id) as s:
+        now = route.look(s, card_id)
+        done = [x["id"] for x in now.chapters if x["status"] == chapterstore.DONE]
+        left = seeds.open_until(s, timeline.after_chapter(done[-1])) if done else []
+    turns = sum(x["turning"] and bool(x["chapter_ids"]) for x in now.steps)
+    told = f"{len(now.stages)} 张阶段卡，{len(done)} 章，{turns} 个转折点。"
+    if left:
+        more = f"，另有 {len(left) - _SEEDS_TOLD} 个" if len(left) > _SEEDS_TOLD else ""
+        named = "".join(f"「{x['what']}」" for x in left[-_SEEDS_TOLD:])
+        told += f"\n还没收的伏笔 {len(left)} 个：{named}{more}，会带到下一张故事卡。"
+    else:
+        told += "\n埋下的伏笔都收了。"
+    return {
+        "kind": "finish",
+        "title": f"{card_names.mark(card_id)}写完了",
+        "body": told,
+        "link": refs.card_ref(card_id),
+    }
 
 
 def _went(cells: dict) -> dict:

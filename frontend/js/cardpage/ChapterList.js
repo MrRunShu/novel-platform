@@ -1,52 +1,79 @@
-import { computed, ref } from "vue";
-import { COMMON } from "../labels/base.js";
-import { useTask } from "../ui/index.js";
-import { CHAPTERS, NEXT } from "./labels.js";
-import { foldChapters, nextChapter, span } from "./model.js";
+import { computed, nextTick, onMounted, reactive, ref } from "vue";
+import { COMMON, circled } from "../labels/base.js";
+import { KindTag, useTask } from "../ui/index.js";
+import { CHAPTERS } from "./labels.js";
+import { chapterGroups, marksOf } from "./model.js";
 
-// 章列表：一行一章。写完 3 章以上时前面的折成一行；下一章整行浅绿、多一行介绍。
-// 点一行发 open（章的 id）：写过的先看正文，没写的先看章纲，由页面定。
+const MARKS = 3; // 一行右边最多摆几个记号
+
+// 「章节」页签：按阶段分组的清单，点一章就地变成正文。最后一行是接着要定的那一件。
+// 章很多时前面的阶段先收着。一打开停在最后写的那一章；从正文回来，停在刚看过的那一章（at）。
 export default {
+  components: { KindTag },
   props: {
-    chapters: { type: Array, required: true }, // [{ id, no, title, story, status: none | half | done, stepIds, outOfDate }]
-    stepNumbers: { type: Object, required: true }, // Map：步的 id → 第几步
-    hasSteps: Boolean,
+    story: { type: Object, required: true }, // route/stageStory.js 的 storyOf
+    stale: { type: Set, required: true }, // 剧情改过、正文没跟上的章
+    marked: { type: String, default: "" }, // 标出来的一章
+    at: { type: String, default: "" },
+    busy: Boolean, // AI 正在这张卡上干活：先不能再开始一件
     perform: { type: Function, required: true },
   },
   emits: ["open"],
   setup(props) {
-    const unfolded = ref(false);
-    const { busy, error, run } = useTask();
-    const replan = () => run(() => props.perform({ type: "plan-chapters", replan: true }));
-    const parts = computed(() => foldChapters(props.chapters));
-    const next = computed(() => nextChapter(props.chapters));
-    const done = computed(() => props.chapters.filter((c) => c.status === "done").length);
-    const rows = computed(() => (unfolded.value ? [...parts.value.folded, ...parts.value.rows] : parts.value.rows));
-    const side = (c) => {
-      if (next.value && c.id === next.value.id) return c.status === "half" ? CHAPTERS.half : CHAPTERS.next;
-      if (c.status !== "none") return "";
-      const nos = (c.stepIds || []).map((id) => props.stepNumbers.get(id)).filter((n) => n != null);
-      return nos.length ? NEXT.source(span(nos)) : "";
+    const root = ref(null);
+    const folds = reactive({}); // 阶段 id → 他自己开合过的
+    const { busy: doing, error, run } = useTask();
+    const groups = computed(() => chapterGroups(props.story).map((g) => ({ ...g, folded: folds[g.id] ?? g.folded })));
+    const toggle = (g) => (folds[g.id] = !g.folded);
+    const act = (action) => run(() => props.perform(action), action.type + (action.chapterId || ""));
+    const status = (g) => {
+      if (!g.chapters.length) return CHAPTERS.none;
+      return CHAPTERS.range(g.from, g.to) + (!g.stage ? "" : g.last && !g.stage.ended && !props.story.finished ? CHAPTERS.open : CHAPTERS.ended);
     };
-    return { unfolded, parts, next, done, rows, side, busy, error, replan, COMMON, CHAPTERS };
+    const marks = (c) => {
+      const all = marksOf(c);
+      return { shown: all.slice(0, MARKS), more: Math.max(0, all.length - MARKS) };
+    };
+    onMounted(async () => {
+      const group = groups.value.find((g) => g.chapters.some((c) => c.id === props.at));
+      if (group?.folded) folds[group.id] = false;
+      await nextTick();
+      const box = root.value;
+      if (!box) return;
+      const row = props.at && box.querySelector(`[data-chapter="${props.at}"]`);
+      if (row) row.scrollIntoView({ block: "center" });
+      else box.scrollTop = box.scrollHeight;
+    });
+    return { root, groups, toggle, act, doing, error, status, marks, circled, COMMON, CHAPTERS };
   },
   template: `
-    <section class="ui-card cp-pan cp-chapters" data-land :aria-label="CHAPTERS.title">
-      <div class="cp-pan__head">
-        <span class="ui-kick">{{ CHAPTERS.title }}</span><span v-if="chapters.length" class="ui-pm">{{ CHAPTERS.written(done, chapters.length) }}</span><span class="ui-sp"></span>
-        <button v-if="chapters.length" type="button" class="ui-lk ui-lk--gray ui-lk--s" :title="CHAPTERS.replanTip" :disabled="busy" @click="replan">{{ busy ? COMMON.busy : CHAPTERS.replan }}</button>
-      </div>
-      <span v-if="error" class="fm-warn cp-pan__error" role="alert">{{ error }}</span>
-      <div class="cp-pan__body" data-scroll="list">
-        <div v-if="!chapters.length" class="cp-chapters__empty">{{ hasSteps ? CHAPTERS.empty : CHAPTERS.emptyNoSteps }}</div>
-        <button v-if="parts.folded.length" type="button" class="cp-chrow cp-chrow--fold" :aria-expanded="unfolded" @click="unfolded = !unfolded">
-          <span class="cp-no cp-no--done">✓</span><span>{{ CHAPTERS.folded(parts.folded[0].no, parts.folded[parts.folded.length - 1].no) }}</span><span>{{ unfolded ? CHAPTERS.fold : CHAPTERS.unfold }}</span></button>
-        <button v-for="c in rows" :key="c.id" type="button" class="cp-chrow" :class="{ 'cp-chrow--next': next && c.id === next.id }" :data-chapter="c.id" @click="$emit('open', c.id)">
-          <span class="cp-no" :class="'cp-no--' + c.status">{{ c.no }}</span>
-          <span class="cp-chrow__main"><span class="cp-chrow__title ui-one">{{ c.title || COMMON.unnamed }}</span>
-            <span v-if="next && c.id === next.id && c.story" class="cp-chrow__story">{{ c.story }}</span></span>
-          <span class="cp-chrow__side" :class="{ 'cp-chrow__side--next': next && c.id === next.id }"><em v-if="c.outOfDate" class="ui-kd ui-kd--s ui-kd--off">{{ CHAPTERS.stale }}</em>{{ side(c) }}</span>
-        </button>
-      </div>
-    </section>`,
+    <div v-if="!groups.length" class="cp-empty"><i class="cp-empty__mark" aria-hidden="true">1</i><b>{{ CHAPTERS.empty }}</b><span>{{ CHAPTERS.emptyText }}</span></div>
+    <div v-else ref="root" class="cp-list" data-scroll="list">
+      <section v-for="g in groups" :key="g.id" class="cp-grp" :aria-label="g.stage ? g.stage.name : CHAPTERS.noStage">
+        <button type="button" class="cp-grp__head" :aria-expanded="!g.folded" @click="toggle(g)"><i aria-hidden="true">{{ g.folded ? '▸' : '▾' }}</i>
+          <b class="ui-serif ui-one">{{ g.stage ? circled(g.stage.no) + ' ' + (g.stage.name || CHAPTERS.unnamed) : CHAPTERS.noStage }}</b><span class="cp-grp__at">{{ status(g) }}</span>
+          <span v-if="g.stage && g.stage.goal" class="cp-grp__goal ui-one" :title="g.stage.goal">{{ CHAPTERS.goal(g.stage.goal) }}</span></button>
+        <template v-if="!g.folded">
+          <template v-for="c in g.chapters" :key="c.id">
+            <div v-if="c.state === 'empty'" class="cp-row cp-row--empty" :data-chapter="c.id">
+              <button type="button" class="cp-row__main" @click="$emit('open', c.id)"><i class="cp-row__no">{{ c.no }}</i><span class="cp-row__plain ui-one" :title="c.title">{{ c.title ? c.title + ' · ' : '' }}{{ CHAPTERS.planned }}</span></button>
+              <button type="button" class="cp-sb" :disabled="busy || !!doing" @click="act({ type: 'write-chapter', chapterId: c.id })">{{ CHAPTERS.write }}</button>
+              <button type="button" class="cp-tb" :title="CHAPTERS.removeTip" :disabled="busy || !!doing" @click="act({ type: 'remove-chapter', chapterId: c.id })">{{ COMMON.remove }}</button></div>
+            <button v-else type="button" class="cp-row" :class="{ 'cp-row--turn': c.turning, 'cp-row--at': c.id === marked }" :data-chapter="c.id" @click="$emit('open', c.id)">
+              <i class="cp-row__no">{{ c.no }}</i><span class="cp-row__title ui-serif ui-one" :title="c.title">{{ c.title || COMMON.unnamed }}</span>
+              <em v-if="c.turning" class="cp-tag cp-tag--turn">{{ CHAPTERS.turn }}</em>
+              <em v-if="c.state === 'writing'" class="cp-tag cp-tag--ai">{{ CHAPTERS.writing }}</em><em v-else-if="c.state === 'broken'" class="cp-tag cp-tag--broke">{{ CHAPTERS.broken }}</em>
+              <em v-if="stale.has(c.id)" class="cp-tag cp-tag--stale" :title="CHAPTERS.staleTip">{{ CHAPTERS.stale }}</em>
+              <span class="cp-row__text ui-one">{{ c.content }}</span>
+              <span class="cp-row__marks"><KindTag v-for="k in marks(c).shown" :key="k" :kind="k" /><small v-if="marks(c).more">{{ CHAPTERS.more(marks(c).more) }}</small></span>
+              <span class="cp-row__go">{{ c.state === 'broken' ? CHAPTERS.resume : CHAPTERS.read }}</span></button>
+          </template>
+          <div v-if="g.last && story.next" class="cp-row cp-row--empty" data-next="chapter"><i class="cp-row__no">{{ story.next.no }}</i><span class="cp-row__plain">{{ CHAPTERS.next }}</span>
+            <button type="button" class="cp-sb" :disabled="busy || !!doing" @click="act({ type: 'next' })">{{ CHAPTERS.settle(story.next.no) }}</button></div>
+          <div v-else-if="g.last && story.ended && !story.finished" class="cp-row cp-row--empty" data-next="stage"><i class="cp-row__no cp-row__no--ok" aria-hidden="true">✓</i><span class="cp-row__plain">{{ CHAPTERS.stageDone }}</span>
+            <button type="button" class="cp-sb" :disabled="busy || !!doing" @click="act({ type: 'next' })">{{ CHAPTERS.nextStage }}</button></div>
+        </template>
+      </section>
+      <span v-if="error" class="fm-warn cp-list__error" role="alert">{{ error }}</span>
+    </div>`,
 };

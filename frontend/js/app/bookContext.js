@@ -10,8 +10,8 @@ export const useBook = () => inject(KEY);
 
 /**
  * 去看某样东西只有这一处：goTo(引用, 多带的)。引用的种类见 ui/refs.js。
- * openForm(kind) 打开侧栏旁的新建框；nowCard() 是正开着的故事卡。
- * 多带 fresh 是从头看它：那张卡里正开着的一章、一个阶段先收起来（聊天里的「查看 ›」）。
+ * openForm(kind) 新建（故事卡在聊天栏里填，别的在侧栏旁的框里）；nowCard() 是正开着的故事卡。
+ * 多带 fresh 是从头看它：那张卡里正开着的一章先收起来，路线图回到大图（聊天里的「查看 ›」、点了「去做」）。
  * 各页「正在看什么」也放在这里，换到别的页再回来还在：
  *   cardView(卡 id) 是一个 ref｜lineView { view, flashId, query }
  *   wish 要世界观页翻开哪一样（{ ref }），seek 要正文页找哪一句（{ id, quote }）：到了就办，办完清空
@@ -20,7 +20,6 @@ export function useGoTo({ router, book, openForm, nowCard }) {
   const views = new Map();
   const cardView = (id) => views.get(id) || views.set(id, shallowRef(emptyCard())).get(id);
   const lineView = shallowRef({ view: emptyLines(), flashId: "", query: "" });
-  let seeks = 0;
   const wish = shallowRef(null);
   const seek = shallowRef(null);
   const at = (path = "") => router.push(`/n/${book.id}${path}`);
@@ -34,8 +33,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     lineView.value = { view: { ...emptyLines(), ...look.view }, flashId: look.flashId || "", query: look.query || "" };
     return at("/lines");
   };
-  // 分过章的看章列表，还没分的看推出来的那些步
-  const whole = (id) => ({ chapterId: "", stageId: "", route: book.card(id).data?.route.chapters.length ? "off" : "open" });
+  const whole = { chapterId: "", tab: "chapters", size: "big" };
   const toWorld = (_, more, ref) => {
     wish.value = { ref };
     return at("/world");
@@ -44,7 +42,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
   async function onCard(ref, look) {
     const here = book.card(nowCard() || "").data?.route;
     const own = here && [...here.steps, ...here.stages].some((x) => x.id === refId(ref));
-    return toCard(own ? nowCard() : (await book.get(`/card-of/${ref}`)).card_id, { chapterId: "", ...look });
+    return toCard(own ? nowCard() : (await book.get(`/card-of/${ref}`)).card_id, { chapterId: "", look });
   }
   const PAGES = {
     overview: () => at(),
@@ -55,15 +53,12 @@ export function useGoTo({ router, book, openForm, nowCard }) {
   const ways = {
     page: (id, more) => PAGES[id](more),
     new: (kind, more) => openForm(kind, more),
-    inbox: (id) => toCard(id || nowCard(), { chapterId: "", stageId: "", route: "off", filter: "all" }),
-    card: (id, more) => toCard(id, more?.fresh && book.card(id).data ? whole(id) : {}),
+    inbox: (id) => toCard(id || nowCard(), { chapterId: "", tab: "inbox", filter: "all" }),
+    card: (id, more) => toCard(id, more?.fresh ? whole : {}),
     volume: (id) => at(`/volume/${id}`),
-    stage: (id, _, ref) => onCard(ref, { stageId: id, route: "off" }),
-    step: (id, _, ref) => onCard(ref, { stepId: id, route: "open", seek: ++seeks }), // 图也许已经被他拖到别处：每次都挪回来、闪几下
-    async chapter(id) {
-      const { card_id: cardId, status } = await book.get(`/chapters/${id}`);
-      return toCard(cardId, { chapterId: id, tab: status === "planned" ? "outline" : "text" });
-    },
+    stage: (id, _, ref) => onCard(ref, { type: "stage", id }),
+    step: (id, _, ref) => onCard(ref, { type: "step", id }), // 图也许已经被他拖到别处：每次都走过去、闪几下
+    chapter: async (id) => toCard((await book.get(`/chapters/${id}`)).card_id, { tab: "chapters", chapterId: id, readSize: "low" }),
     read(id, more) {
       book.readAt.value = { key: id, no: 0 };
       seek.value = more?.quote ? { id, quote: more.quote } : null;

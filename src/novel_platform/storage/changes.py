@@ -152,6 +152,7 @@ class _Ask(Exception):
 def undo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) -> dict:
     """撤销一次改动。返回 {done, lost, kept}，后两个是清单（形状见 restore）：
     lost 是后来又改过、一撤就没了的；kept 是撤不回去、会留着的（比如新建的人物已经被别处用到）。
+    draft_left 是撤的是「定下来」、可是卡上已经摆着别的草稿，原来那份没摆回来的卡（没有就没有这一格）。
     有任何一项而 confirm 为假时什么都不动，done 为假；confirm 为真照做，lost 里的也盖回去。撤完还能用 redo 恢复。
     路线图上的步要从后往前撤：这次加的步后来被另一次改动拿掉了，先撤那一次；恢复反过来。
     撤不了的（主要改的那样东西已经删了、还被别处用着、放不回去）报 InvalidInput，说清原因。"""
@@ -193,14 +194,22 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             entries = changelog.entries(conn, [source])
             stages = [e["key"]["id"].strip("'") for e in entries if e["tbl"] == "stages" and e["op"] == "i"]
             before = route.numbered(s, stages)
+            numbers = timeline.Timeline(s)  # 清单里说的是第几章，要按撤之前算
             with changelog.scope(taken_back):
                 if taken_back:
                     changelog.ensure_row(conn)
                 tables = {e["tbl"] for e in entries}
-                with drafts.restoring(s, entries), timeline.anchored(s, tables), route.steady(s, tables) as notes:
+                with (
+                    drafts.restoring(s, entries, again=back) as left,
+                    timeline.anchored(s, tables),
+                    route.steady(s, tables) as notes,
+                ):
                     kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
+                blocked = next((k for k in kept if k["reason"] == restore.BUILT_ON), None)
                 kept += notes
-            kept = restore.named(conn, files, kept, entries)
+            kept = restore.named(conn, files, kept, entries, numbers.number)
+            if blocked:
+                raise InvalidInput(f"不能{verb}：阶段「{blocked['name']}」{blocked['reason']}，先撤后面的")
             route.tell_what_stays(s, kept, before)
             _check_target(row.target, kept, verb)
             if kept and not confirm:
@@ -209,7 +218,7 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             conn.execute("UPDATE changes SET undone_by = ? WHERE id = ?", (undone_by, change_id))
             if back:
                 changelog.forget(conn, [source])
-            return {"done": True, "lost": [], "kept": kept}
+            return {"done": True, "lost": [], "kept": kept, **({"draft_left": left} if left else {})}
     except _Ask as ask:
         lost = [k for k in ask.kept if k["reason"] == restore.CHANGED]
         return {"done": False, "lost": lost, "kept": [k for k in ask.kept if k not in lost]}

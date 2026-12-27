@@ -1,0 +1,92 @@
+/* 聊天栏里 AI 起草的几张卡（阶段卡、这一章写什么、转折点）和新建故事卡。尺寸照定稿画布 StoryFull。 */
+.ch-leaf--ai { --ch-leaf-bg: var(--ui-ai-leaf); border-color: var(--ui-ai-line); }
+.ch-leaf--ai .ch-tab { background: var(--ui-ai-tag); color: var(--ui-ai-ink); }
+.ch-say { font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink-2); }
+
+/* 左边一格的名字，右边能改的字 */
+.ch-fld { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; align-items: start; }
+.ch-fld > div { min-width: 0; }
+.ch-fld__k { font-size: var(--ui-fs-13); line-height: 26px; color: var(--ui-muted); white-space: nowrap; }
+.ch-fld__k--seg { line-height: 34px; }
+.ch .ch-edt {
+  display: block; width: 100%; min-width: 0; box-sizing: border-box; margin: 0; padding: 2px 4px; max-height: 118px; border: 0; border-bottom: 1px dashed var(--ui-dashed); border-radius: 6px 6px 0 0; background: transparent;
+  outline: none; resize: none; overflow-y: auto; font-size: var(--ui-fs-14); line-height: 22px; color: var(--ui-ink); cursor: text;
+}
+.ch .ch-edt:hover:enabled { background: var(--ui-hover); }
+.ch .ch-edt:focus { border-radius: 6px; border-bottom-color: transparent; background: var(--ui-surface); box-shadow: 0 0 0 1.5px var(--ui-mid-green); }
+.ch .ch-edt::placeholder, .ch .ch-area::placeholder { color: var(--ui-faint); }
+.ch-edt--sub.ch-edt { font-size: var(--ui-fs-13); line-height: 21px; color: var(--ui-ink-2); }
+
+/* 上一段写完了：主角从什么样变成什么样，怎么收的尾 */
+.ch-ft { display: grid; grid-template-columns: minmax(0, 1fr) 18px minmax(0, 1fr); gap: 6px; align-items: center; padding: 8px 10px; border-radius: var(--ui-r-12); background: var(--ui-soft-2); font-size: var(--ui-fs-13); line-height: 1.6; overflow-wrap: anywhere; }
+.ch-ft--one { grid-template-columns: minmax(0, 1fr); }
+.ch-ft small { display: block; font-size: var(--ui-fs-12); color: var(--ui-muted); }
+.ch .ch-ft .ch-edt { margin: 0 -4px; width: calc(100% + 8px); font-size: var(--ui-fs-13); }
+
+/* 引用内容、想看的场景：一样一枚 */
+.ch-refs { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 3px; padding-top: 3px; }
+.ch-ref { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; box-sizing: border-box; height: 28px; padding: 0 5px 0 11px; border: 0; border-radius: var(--ui-r-pill); background: var(--ui-ref); }
+.ch .ch-ref { font-size: var(--ui-fs-13); }
+.ch-ref button { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; line-height: 1; cursor: pointer; }
+.ch .ch-ref button { color: var(--ui-muted); font-size: 14px; }
+.ch-ref button:hover:enabled { background: var(--ui-line); }
+.ch-ref--add { padding: 0 11px; background: transparent; box-shadow: inset 0 0 0 1px var(--ui-ring); cursor: pointer; }
+.ch .ch-ref--add { color: var(--ui-deep); }
+.ch-ref--add:hover:enabled, .ch-ref--add[aria-expanded="true"] { background: var(--ui-soft); }
+.ch-scenes { display: flex; flex-wrap: wrap; gap: 5px; max-height: 95px; overflow-y: auto; }
+
+/* 转折点 */
+.ch-turns { display: flex; flex-direction: column; gap: 4px; }
+.ch-turn { display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.ch-turn .ui-turnmk { margin: 0 2px; }
+.ch-turn .ch-edt { flex: 1; width: auto; }
+.ch-turn .ch-x { margin: 0 -8px 0 -6px; }
+.ch-noturn { display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; }
+.ch-noturn .ch-x { min-height: 28px; }
+.ch-rr { flex: none; width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--ui-ring); border-radius: 50%; background: var(--ui-surface); cursor: pointer; }
+.ch .ch-rr { color: var(--ui-deep); }
+.ch-rr:hover:enabled { background: var(--ui-soft); }
+.ch-rr svg { transition: transform 0.25s; }
+.ch-rr:hover:enabled svg { transform: rotate(50deg); }
+.ch-rr:disabled { opacity: 0.45; cursor: default; }
+
+/* 一条建议、一种选法 */
+.ch-sg, .ch-tpo { display: flex; align-items: flex-start; gap: 8px; box-sizing: border-box; padding: 8px 12px 8px 8px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-12); background: var(--ui-surface); cursor: pointer; }
+.ch-sg:hover, .ch-tpo:hover { border-color: var(--ui-ring); background: var(--ui-soft-2); }
+.ch-sg--on, .ch-tpo--on, .ch-sg--on:hover, .ch-tpo--on:hover { border-color: var(--ui-mid-green); background: var(--ui-soft-2); }
+.ch-sg .ch-ck { flex: none; width: 28px; height: 24px; margin: 0; }
+.ch-sg .ch-ck i { width: 18px; height: 18px; border-color: var(--ui-mid-green); border-radius: 5px; }
+.ch-sg .ch-ck[aria-checked="true"] i { background: var(--ui-deep); border-color: var(--ui-deep); color: var(--ui-surface); }
+.ch-sg__main { flex: 1; min-width: 0; }
+.ch-sg__kinds { display: flex; flex-wrap: wrap; gap: 2px 10px; min-height: 22px; align-items: center; }
+.ch-sg__text { padding: 2px 4px; line-height: 22px; overflow-wrap: anywhere; }
+.ch-sg__why { padding: 2px 4px 0; font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink-2); overflow-wrap: anywhere; }
+.ch-use { display: inline-block; max-width: 100%; box-sizing: border-box; margin-right: 6px; padding: 0 8px; border-radius: var(--ui-r-pill); background: var(--ui-ref-2); color: var(--ui-kind-seed); font-size: var(--ui-fs-12); font-weight: 700; line-height: 20px; vertical-align: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-tpo__mk { flex: none; width: 28px; height: 26px; padding: 0; display: flex; align-items: center; justify-content: center; border: 0; background: transparent; cursor: pointer; }
+.ch-tpo--on .ui-turnmk { background: var(--ui-kind-turn); }
+.ch-gls { margin-top: 3px; padding: 0 4px; font-size: var(--ui-fs-12); line-height: 1.6; color: var(--ui-kind-turn); overflow-wrap: anywhere; }
+
+/* 能勾能去的一行小字 */
+.ch-tick { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 6px 0 4px; border: 0; border-radius: var(--ui-r-8); background: transparent; text-align: left; cursor: pointer; }
+.ch .ch-tick { font-size: var(--ui-fs-12); color: var(--ui-muted); }
+.ch-tick:hover:enabled { background: var(--ui-hover); }
+.ch-tick i { flex: none; width: 14px; height: 14px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; border: 1.5px solid var(--ui-dashed); border-radius: 4px; background: var(--ui-surface); font-size: 10px; font-style: normal; line-height: 1; }
+.ch .ch-tick[aria-checked="true"] { color: var(--ui-deep); }
+.ch-tick[aria-checked="true"] i { border-color: var(--ui-mid-green); }
+.ch-tick[aria-checked="true"] i::after { content: '✓'; }
+.ch-endhere { align-self: flex-start; min-height: 28px; padding: 0 4px; border: 0; border-radius: var(--ui-r-8); background: transparent; text-decoration: underline; text-decoration-color: var(--ui-dashed); text-underline-offset: 3px; cursor: pointer; }
+.ch .ch-endhere { font-size: var(--ui-fs-12); color: var(--ui-muted); }
+.ch-endhere:hover:enabled { background: var(--ui-hover); color: var(--ui-ink-2); }
+.ch-endhere:disabled { opacity: 0.5; cursor: default; }
+
+/* 整块让他写的格子 */
+.ch-area { width: 100%; box-sizing: border-box; min-height: 38px; max-height: 132px; padding: 7px 12px; border: 1px solid var(--ui-dashed); border-radius: var(--ui-r-12); background: var(--ui-surface); outline: none; resize: none; overflow-y: auto; line-height: 22px; color: var(--ui-ink); }
+.ch .ch-area { font-size: var(--ui-fs-14); }
+.ch .ch-area:focus, .ch-area--on { outline: none; border-color: var(--ui-mid-green); }
+.ch-area--tall { min-height: 96px; max-height: 220px; }
+.ch-lab { display: flex; align-items: baseline; flex-wrap: wrap; margin-bottom: -4px; font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink-2); }
+.ch-lab b { color: var(--ui-ink); }
+.ch-lab .ch-x { min-height: 26px; margin: -3px -8px -3px 0; }
+.ch-next { flex: none; }
+.ch .ch-next.ui-b2 { min-height: var(--ui-hit-2); padding: 0 16px; background: var(--ui-soft); color: var(--ui-deep); font-weight: 700; }
+.ch .ch-next.ui-b2:hover:enabled { background: var(--ui-flash); }

@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 
 
 def make_chapter(
-    service: "Service", novel_id: str, found: dict, points: list[dict], *, goal: str | None = None
+    service: "Service", novel_id: str, found: dict, points: list[dict], *, his: dict, goal: str | None = None
 ) -> dict:
-    """found 是定下的那份草稿，goal 是他顺手改过的阶段目标。points 头一个是这一章主要写的，其余是插曲；每个是 next_chapter 的 Idea，
+    """found 是定下的那份草稿，his 是它的 body 换上他改过的、挑好的，撤销时照它摆回来；goal 是他顺手改过的阶段目标。points 头一个是这一章主要写的，其余是插曲；每个是 next_chapter 的 Idea，
     转折点另有 turning、turn 阶段卡上写的那一句、choice 选了什么、effect 会怎样、options 没选的。
     ends_stage 只要有一条是真，写完这一章阶段就完了。有空着的一章就用它，没有才加。建章和点算一次改动，返回 {change_id, chapter_id, job 写这一章的活}。"""
     root, card_id = service.root, found["card_id"]
@@ -39,6 +39,7 @@ def make_chapter(
             turn = drafting.turn_of(stage, points[0]["turn"])
             cells["turns"] = [{**x, "chapter_id": chapter_id} if x is turn else x for x in stage["turns"]]
         route.edit_stage(s, stage["id"], cells, route.USER)
+        drafts.remember(s, change.id, found, his)
         no = Timeline(s).number(chapter_id)  # 还没采纳的卡，章还没有号
         change.summary = f"定了第 {no} 章写什么" if no else "定了这一章写什么"
     items = [{"mode": "new", "chapter_id": chapter_id}]

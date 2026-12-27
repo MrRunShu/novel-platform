@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from novel_platform.api import opening_asks
 from novel_platform.app import create_app
-from novel_platform.storage import chapterstore, deduction, kinds, novels, route, volumes
+from novel_platform.storage import authors, chapterstore, deduction, kinds, novels, refs, route, volumes
 
 
 @pytest.fixture
@@ -43,6 +43,18 @@ def test_toc_numbers_the_written_chapters_and_lists_what_is_missing(env):
     assert (loose["type"], loose["chapters"], loose["missing"]) == ("card", [], [{"from": None, "to": None}])
 
 
+def test_a_chapter_says_whether_he_changed_it_by_hand(env):
+    _, client, nid, root = env
+    card = builders.card(root, nid)
+    chapter = builders.chapter(root, nid, card, body="他进了门。\n\n……\n\n灯灭了。")
+    url, ref = f"/api/novels/{nid}/chapters/{chapter}", f"chapter:{chapter}"
+    authors.mark(root, nid, ref, refs.read_ref(root, nid, ref), "ai")
+    assert client.get(url).json()["hand_edited"] is False  # 只有标点的那一段不算他写的
+    edit = {"chapter_id": chapter, "index": 2, "before": "灯灭了。", "value": "灯一盏盏灭了。"}
+    assert client.put(f"/api/novels/{nid}/cards/{card}/paragraphs", json={"edits": [edit]}).status_code == 200
+    assert client.get(url).json()["hand_edited"] is True
+
+
 def test_a_chapter_comes_with_its_text_and_what_it_was_given(env):
     _, client, nid, root = env
     card = builders.card(root, nid)
@@ -50,7 +62,7 @@ def test_a_chapter_comes_with_its_text_and_what_it_was_given(env):
     chapter = builders.planned_chapter(root, nid, card, story="他到了灰河镇")
     url = f"/api/novels/{nid}/chapters/{chapter}"
     assert client.get(url).json() == {
-        "id": chapter, "card_id": card, "title": "", "status": "planned", "body": "", "update_error": "",
+        "id": chapter, "card_id": card, "title": "", "status": "planned", "body": "", "update_error": "", "hand_edited": False,
     }  # fmt: skip
     got = client.get(f"{url}/material").json()
     assert got["needs"] == [{"ref": place, "head": "地点", "name": "灰河镇"}]

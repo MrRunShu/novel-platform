@@ -43,6 +43,7 @@ from novel_platform.world import library
 from novel_platform.world.blend import READY
 from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH
 from novel_platform.writing import ending, mismatch, rework, write_chapter
+from novel_platform.writing.draft import GO_ON, UNFINISHED
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -277,7 +278,7 @@ def _mend(now: _Now, item: dict, reply: Reply) -> dict:
 
 
 def _not_recorded(now: _Now) -> Iterator[dict]:
-    """写完了、可是人物和设定的变化没记上的章。"""
+    """写完了、可是人物和设定的变化没记上的章。作者自己按了停的，不算出错。"""
     resumable = {
         x["detail"].get("chapter_id")
         for x in now.jobs
@@ -292,18 +293,20 @@ def _not_recorded(now: _Now) -> Iterator[dict]:
             if x.card_id in busy:
                 continue
             no = order.shown({"id": x.id, "position": x.position})
+            stopped = x.update_error == UNFINISHED
+            skip = "不记也行，只是后面的章不知道这一章变了什么，要紧的得你自己补上。"
             more = {
-                "body": _lines(
-                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。",
-                    x.update_error,
-                    "重试一直不成，也可以不记：正文不动，只是后面的章不知道这一章变了什么，要紧的得你自己补上。",
-                ),
+                "card_id": x.card_id,
+                "body": skip if stopped else _lines(f"正文写好了，没记上的原因：{x.update_error}", skip),
                 "link": refs.chapter_ref(x.id),
-                "yes": "重试",
+                "yes": GO_ON if stopped else "重试",
                 "no": "不记了，接着往下",
             }
-            title = f"第 {no} 章的变化没记上"
-            yield _item(f"update:{x.id}", "error", "error", "没做完", title, card_id=x.card_id, **more)
+            if stopped:
+                title = f"第 {no} 章停下了，还差记变化"
+                yield _item(f"update:{x.id}", "decision", "confirm", "停下了", title, **more)
+            else:
+                yield _item(f"update:{x.id}", "error", "error", "没做完", f"第 {no} 章的变化没记上", **more)
 
 
 def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
@@ -311,7 +314,10 @@ def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
     if reply.key == "no":
         return {"change_id": write_chapter.skip_update(now.service, now.novel_id, item["card_id"], _own_id(item))}
     if reply.key != "yes":
-        raise InvalidInput("这一件只能重试，或不记了")
+        raise InvalidInput("这一件只能接着做，或不记了")
+    stopped = (x for x in now.jobs if x["kind"] == write_chapter.KIND and x["state"] == job_store.STOPPED)
+    if job := next((x for x in stopped if x["detail"].get("chapter_id") == _own_id(item)), None):
+        return {"job": now.service.resume_job(now.novel_id, job["id"])}  # 后面还有要连读的、要写的，一起接上
     return {"job": now.service.retry_chapter_update(now.novel_id, item["card_id"], _own_id(item))}
 
 
@@ -540,8 +546,7 @@ def _waiting(now: _Now) -> Iterator[dict]:
     with now.session() as s:
         in_push = {x for run_id in now.pushing.values() for x in deduction.row(s, run_id).progress.get("lines", [])}
         found = [x for x in pending.waiting(s) if x["card_id"] not in now.pushing and x["id"] not in in_push]
-    # 开书最后会问「整套这样定可以吗」，走到那之前不先一条条摆出来
-    if now.opening["step"] and (now.opening_form or now.service.jobs.holder(now.novel_id, now.novel_id)):
+    if _opening_goes_on(now):  # 开书最后会问「整套这样定可以吗」，走到那之前不先一条条摆出来
         found = [x for x in found if x["card_id"]]
     for card_id in dict.fromkeys(x["card_id"] for x in found):
         mine = [x for x in found if x["card_id"] == card_id]
@@ -555,6 +560,14 @@ def _waiting(now: _Now) -> Iterator[dict]:
         mark = _mark([(x["id"], x["text"]) for x in mine])
         what = "改动" if all(x["revised"] for x in mine) else "新内容"
         yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样{what}，采纳吗？", **more)
+
+
+def _opening_goes_on(now: _Now) -> bool:
+    """开书没走完，也没停下。一件活刚做完、下一件还没接上的那一瞬间也算：不然新设定会冒出来又收回去。"""
+    form, job = now.opening["question"], now.opening["job"]
+    if not now.opening["step"] or (form and form["paused"]):
+        return False
+    return bool(form) or (job is not None and job["state"] not in job_store.UNFINISHED)
 
 
 def _tell_waiting(now: _Now, item: dict, reply: Reply) -> dict:
@@ -600,6 +613,7 @@ def _revised(now: _Now) -> Iterator[dict]:
             "diff": diff,
             "work": True,
             "yes": "采用",
+            "no": "保留原文",
         }
         yield _item(f"rework:{found['id']}", "decision", "proposal", "改正文", f"照意见改好了 {len(diff)} 段", **more)
 

@@ -2,7 +2,7 @@ import { computed } from "vue";
 import { EditInPlace, Glyph, LineChip, ResultMark, lineMap, refOf } from "../ui/index.js";
 import { COMMON, STEP, circled } from "../labels/base.js";
 import CardStrip from "./CardStrip.js";
-import { NEXT, PEEK, VOLUME } from "./labels.js";
+import { PEEK, VOLUME } from "./labels.js";
 
 // 点开的那张故事卡（和整卷路线图二选一）：左边它的阶段卡，右边它的每一步。只看，改剧情去故事卡页。
 // 没推演的卡：接在谁后面、故事梗概、「开始推演」。
@@ -37,7 +37,7 @@ export default {
     const current = computed(() => (props.card.done ? "" : stages.value.find((s) => s.steps.length && s.writtenSteps < s.steps.length)?.id || ""));
     const before = computed(() => [...(props.previous?.steps || [])].reverse().find((s) => s.event) || null);
     const numberOf = (id) => props.card.steps.findIndex((s) => s.id === id) + 1;
-    return { lineOf, progress, stages, current, before, numberOf, refOf, PEEK, VOLUME, STEP, COMMON, NEXT };
+    return { lineOf, progress, stages, current, before, numberOf, refOf, PEEK, VOLUME, STEP, COMMON };
   },
   template: `
     <section class="ui-card vp-peek" :aria-label="PEEK.label">
@@ -75,6 +75,6 @@ export default {
         <div v-if="before" class="vp-before"><span class="vp-hint">{{ PEEK.after(previous.no) }}</span>
           <span class="vp-beforeline"><i class="vp-star"></i><span>{{ before.event }}</span><template v-if="before.choice"><Glyph name="bent" :size="14" /><span>{{ before.choice }}</span></template></span></div>
         <span class="vp-hint">{{ PEEK.premise }}</span><div class="vp-say">{{ card.premise || PEEK.noPremise }}</div>
-        <button type="button" class="ui-b1" @click="$emit('go', refOf('card', card.id))">{{ NEXT.start }}</button><div class="vp-hint">{{ PEEK.hint }}</div></div>
+        <button type="button" class="ui-b1" @click="$emit('go', refOf('card', card.id))">{{ PEEK.open }}</button><div class="vp-hint">{{ PEEK.hint }}</div></div>
     </section>`,
 };

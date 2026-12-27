@@ -39,7 +39,8 @@
 .ch-ses__none { padding: 22px; text-align: center; font-size: var(--ui-fs-13); color: var(--ui-muted); }
 
 /* 记录：短的时候贴着下面，长了自己滚 */
-.ch-logwrap { position: relative; flex: 1 1 0; min-height: 96px; display: flex; flex-direction: column; }
+.ch-top { flex: none; margin-bottom: 4px; }
+.ch-logwrap { position: relative; flex: 1 1 0; min-height: 60px; display: flex; flex-direction: column; }
 .ch-box { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
 .ch .ch-box:focus-visible { outline-offset: -2px; border-radius: var(--ui-r-8); }
 .ch-log { position: relative; flex: none; width: 100%; max-width: 760px; margin: auto auto 0; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px 2px 4px 0; }
@@ -133,8 +134,6 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-detail__name, .ch-diff__name { font-size: var(--ui-fs-13); }
 .ch-kv { display: flex; align-items: flex-start; gap: 10px; font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink-2); }
 .ch-kv--mid { align-items: center; }
-.ch-kv--seg { align-items: flex-start; }
-.ch-kv--seg > .ch-kv__k { padding-top: 8px; }
 .ch-kv__k { flex: none; width: 6.2em; color: var(--ui-muted); }
 .ch-kv__k--changes { color: var(--ui-ai-ink); font-weight: 700; }
 .ch-kv__k--keeps { color: var(--ui-ink-2); font-weight: 700; }
@@ -192,14 +191,24 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-sec__do { align-self: flex-start; min-height: var(--ui-hit-2); margin: 2px 0; }
 
 /* 等你动手的一张 */
-.ch-dock { flex: 0 2 auto; min-height: 0; align-self: center; width: calc(100% + 8px); max-width: 768px; display: flex; flex-direction: column; gap: 4px; margin: 0 -4px 10px; }
+.ch-dock { flex: 0 1.7 auto; min-height: 0; align-self: center; width: calc(100% + 8px); max-width: 768px; display: flex; flex-direction: column; gap: 4px; margin: 0 -4px 10px; }
 .ch-leaf {
   --ch-leaf-bg: var(--ui-surface);
-  position: relative; flex: 0 1 auto; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; max-height: 580px; overflow-y: auto; padding: 12px 14px 0;
+  position: relative; flex: 0 1 auto; min-height: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overscroll-behavior: contain; padding: 0 14px;
   border: 1px solid #DCE6DF; border-radius: var(--ui-r-pop); background: var(--ch-leaf-bg); box-shadow: var(--ui-sh-leaf); animation: ui-in 0.28s ease-out;
 }
 .ch-leaf > * { flex: none; }
 .ch-leaf::after { content: ''; flex: none; height: 4px; margin-top: -8px; }
+.ch-leaf__top { position: sticky; top: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; margin: 0 -14px -4px; padding: 12px 14px 4px; background: var(--ch-leaf-bg); }
+/* 底下还有没露出来的：淡出，写一行小字 */
+.ch-leaf--more > .ch-acts::before, .ch-leaf--more:not(:has(> .ch-acts))::after {
+  content: var(--ch-more); position: absolute; left: 0; right: 0; bottom: 100%; height: 40px; box-sizing: border-box; padding-top: 20px; background: linear-gradient(transparent, var(--ch-leaf-bg) 62%); color: var(--ui-muted); font-size: var(--ui-fs-12); line-height: 18px; text-align: center; pointer-events: none;
+}
+.ch-leaf--more:not(:has(> .ch-acts))::after { position: sticky; bottom: 0; margin: -48px -14px 0; }
+.ch-dock--flash .ch-leaf { animation: ch-call 1.2s ease-out; }
+@keyframes ch-call { 0%, 50% { box-shadow: 0 0 0 4px rgba(231, 196, 67, 0.55), var(--ui-sh-leaf); } 100% { box-shadow: 0 0 0 4px rgba(231, 196, 67, 0), var(--ui-sh-leaf); } }
+/* 他刚点过，下面换了一样东西：头一秒不收点击，免得手慢按到新换上来的按钮 */
+.ch--settling .ch-logwrap button, .ch--settling .ch-dock > *, .ch--settling .ui-next__go--stop { pointer-events: none; }
 .ch-leaf--err { --ch-leaf-bg: #FDF8F6; border-color: #EBCFC5; }
 .ch-leaf__head { display: flex; align-items: center; gap: 8px; min-height: 24px; }
 .ch-leaf__kind { font-size: var(--ui-fs-13); color: var(--ui-muted); }
@@ -224,19 +233,7 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-opt__why { font-size: var(--ui-fs-13); color: var(--ui-ai-ink); }
 .ch-fill { display: flex; align-items: center; gap: 6px; }
 .ch-kv .ui-in, .ch-fill .ui-in { flex: 1; min-width: 0; min-height: var(--ui-hit-2); }
-/* 开推小卡里 AI 已经填好的起点、终点：平时像一段字，点进去才像输入框；空着时就画成输入框 */
-.ch-quiet { flex: 1; min-width: 0; box-sizing: border-box; padding: 4px 8px; border: 1px solid transparent; border-radius: var(--ui-r-8); background: var(--ui-tray); outline: none; resize: none; font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink); max-height: 96px; }
 .ch-byai { font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-ai-ink); }
-/* 他自己写的一段：左边一道绿线，和确认卡上的批注一个样子，不画框 */
-.ch .ch-written { flex: none; width: 100%; box-sizing: border-box; margin: 2px 0 6px; padding: 2px 0 2px 12px; border: 0; border-left: 3px solid var(--ui-mid-green); border-radius: 0 var(--ui-r-10) var(--ui-r-10) 0; background: transparent; outline: none; box-shadow: none; resize: none; max-height: 220px; font-size: var(--ui-fs-14); line-height: 1.7; color: var(--ui-deep-ink); }
-.ch .ch-written::placeholder { color: var(--ui-muted); }
-.ch .ch-written:focus-visible { background: color-mix(in srgb, var(--ui-soft) 50%, transparent); }
-.ch-quiet:hover { border-color: var(--ui-dashed); }
-.ch-quiet--blank { border-color: var(--ui-dashed); background: var(--ui-surface); }
-.ch .ch-quiet:focus { outline: none; border-color: var(--ui-mid-green); background: var(--ui-surface); }
-.ch-seg { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.ch-steps { display: inline-flex; align-items: center; gap: 6px; }
-.ch-steps .ui-in { width: 64px; flex: none; min-height: 34px; }
 .ch-diff { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ui-r-10); background: var(--ui-ai-wash); }
 .ch-grp { display: flex; flex-direction: column; }
 .ch-grp__name { align-self: flex-start; padding: 2px 0 0; border: 0; background: transparent; font-size: var(--ui-fs-12); font-weight: 700; color: var(--ui-muted); text-align: left; }
@@ -268,7 +265,7 @@ button.ch-it__say:hover:enabled { background: color-mix(in srgb, var(--ui-soft) 
 .ch-note { display: block; width: calc(100% - 8px); box-sizing: border-box; margin: 5px 0 2px 8px; padding: 1px 0 1px 10px; border: 0; border-left: 3px solid var(--ui-mid-green); background: transparent; color: var(--ui-deep); font-size: var(--ui-fs-14); line-height: 1.7; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .ch .ch-note__input { display: block; width: calc(100% - 8px); box-sizing: border-box; margin: 4px 0 2px 8px; padding: 4px 0; border: 0; border-bottom: 1.5px solid var(--ui-mid-green); border-radius: 0; background: transparent; color: var(--ui-deep); font-size: var(--ui-fs-14); outline: none; box-shadow: none; }
 /* 按钮一直看得见：卡很长时贴在下边 */
-.ch-acts { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 -14px; padding: 4px 14px 8px; background: var(--ch-leaf-bg); }
+.ch-acts { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 -14px; padding: 4px 14px 8px; background: var(--ch-leaf-bg); }
 .ch-acts .ui-b1, .ch-acts .ui-b2, .ch-fill .ui-b1, .ch-fill .ui-b2 { min-height: var(--ui-hit-2); padding: 0 16px; }
 .ch-acts--ruled { padding-top: 10px; border-top: 1px solid var(--ui-line-soft); }
 .ch-acts__left { margin-left: -10px; }
@@ -299,7 +296,7 @@ button.ch-it__say:hover:enabled { background: color-mix(in srgb, var(--ui-soft) 
 .ch-only:disabled { opacity: 0.5; cursor: default; }
 .ch-ta { box-sizing: border-box; width: 100%; min-height: 30px; max-height: 184px; padding: 2px 4px; border: 0; background: transparent; outline: none; resize: none; font-size: var(--ui-fs-14); line-height: 1.6; color: var(--ui-ink); }
 .ch .ch-ta:focus-visible { outline: none; }
-.ch-ta::placeholder, .ch-quiet::placeholder { color: var(--ui-muted); }
+.ch-ta::placeholder { color: var(--ui-muted); }
 .ch-send-row { display: flex; align-items: center; gap: 10px; }
 .ch-hint-text { flex: 1; min-width: 0; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-ink-2); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .ch-hint-text--over { color: var(--ui-err-ink); }
@@ -309,7 +306,7 @@ button.ch-it__say:hover:enabled { background: color-mix(in srgb, var(--ui-soft) 
 .ch-send:disabled { background: var(--ui-disabled); cursor: default; }
 /* 窗口矮的时候清单自己变矮，输入框的其余部分不动 */
 .ch-in > * { flex: none; }
-.ch-in:has(> .ch-tray) { flex-shrink: 1; min-height: 240px; }
+.ch-in:has(> .ch-tray) { flex-shrink: 1; min-height: 310px; }
 .ch-in > .ch-tray { flex: 0 1 auto; min-height: 0; }
 .ch-tray { display: flex; flex-direction: column; padding-bottom: 8px; border-bottom: 1px solid var(--ui-line); }
 .ch-tray__head { display: flex; align-items: center; gap: 8px; min-height: 36px; padding-left: 4px; font-size: var(--ui-fs-13); color: var(--ui-deep); }

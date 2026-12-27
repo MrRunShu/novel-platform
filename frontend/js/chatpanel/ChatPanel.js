@@ -1,12 +1,15 @@
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import ChatStatusBar from "../chatbar/ChatStatusBar.js";
-import { ConfirmDialog, Glyph } from "../ui/index.js";
+import { ConfirmDialog, Glyph, NextBox } from "../ui/index.js";
 import ChatDock from "./ChatDock.js";
 import ChatLog from "./ChatLog.js";
 import Composer from "./Composer.js";
 import { COMPOSER, PANEL, REASK, REWIND } from "./labels.js";
 import { providePanel } from "./panelContext.js";
 import SessionSwitcher from "./SessionSwitcher.js";
+
+const SETTLE_MS = 1000; // 刚换上来的按钮头一秒不收点击
+const PRESSED_MS = 3000; // 他点过以后这么久之内换的，才算是他那一下换出来的
 
 // 聊天栏，各页共用。不认识是哪一页，不取数、不发请求：东西从外面传进来，要等结果的动作是 actions 里返回 Promise 的函数，其余抛事件
 // （go 是去看某样东西，带引用）。
@@ -17,7 +20,7 @@ import SessionSwitcher from "./SessionSwitcher.js";
 //   card(card, 回答)      待处理的一张卡；回答的形状见 cards.js
 //   searchSessions renameSession removeSession
 export default {
-  components: { ChatDock, ChatLog, ChatStatusBar, Composer, ConfirmDialog, Glyph, SessionSwitcher },
+  components: { ChatDock, ChatLog, ChatStatusBar, Composer, ConfirmDialog, Glyph, NextBox, SessionSwitcher },
   props: {
     sessions: { type: Array, default: null },
     conversation: { type: Object, required: true }, // {id, state:"ready"|"loading"|"error", error, rows}；id 空 = 新对话
@@ -25,15 +28,19 @@ export default {
     job: { type: Object, default: null }, // 正在推演、写章……：{kind, n, of, phase, stopping}，见 labels/base.js 的 jobText
     cards: { type: Array, default: () => [] }, // 等作者动手的，和页面上「待处理」是同一份；canWait 是不答也能往下做的
     composer: { type: Object, default: () => ({}) }, // {place, quotes, notes, handoff}
+    step: { type: Object, default: null }, // 最上面那个框写的下一步，见 ui/NextBox.js
+    stepBusy: Boolean,
+    next: { type: Object, default: null }, // 后端说的下一步 { kind, label, target }：最新一条交代上的按钮和它是同一件才给
     status: { type: Object, default: null }, // 输入框下面一栏：{settings, usedTokens, compacting}；设置还没读出来是 null
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
     shelf: { type: Object, default: null }, // 模板库，和世界观页用同一个（worldtemplates/useShelf.js）；有 type=template 的卡时必须给
+    refGroups: { type: Array, default: null }, // 阶段卡「引用内容」能挑的，见 ui/RefPicker.js；抛过 need-refs 以后再给就行
     closable: Boolean,
     actions: { type: Object, required: true },
   },
   emits: [
     "close", "go", "inbox", "reload", "open-session", "new-session", "stop-reply", "stop-job",
-    "handoff", "only-notes", "drop-note", "drop-quote", "model", "effort", "more", "fill-context", "compact",
+    "next", "handoff", "only-notes", "drop-note", "drop-quote", "model", "effort", "more", "fill-context", "compact", "need-refs",
   ],
   setup(props, { emit }) {
     const composerBox = ref(null);
@@ -62,21 +69,35 @@ export default {
       rewinding.value = null;
     }
 
-    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf });
+    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs") });
+
+    // 点完「确定」「去做」，同一处马上换成「撤销」「停」：手慢再点一下就误按了
+    const settling = ref(false);
+    let pressedAt = -PRESSED_MS;
+    let timer = null;
+    const onPress = () => (pressedAt = performance.now());
+    watch([() => props.cards[0]?.id, () => !!props.job], () => {
+      if (performance.now() - pressedAt > PRESSED_MS) return;
+      settling.value = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => (settling.value = false), SETTLE_MS);
+    });
+    onBeforeUnmount(() => clearTimeout(timer));
 
     const blocked = computed(() => {
       if (props.job) return COMPOSER.blockedByJob;
       if (props.cards.some((c) => !c.canWait)) return COMPOSER.blockedByCard;
       return props.reply ? COMPOSER.blockedByReply : "";
     });
-    return { composerBox, foldTick, target, pinned, rewinding, reasking, rewound, blocked, PANEL, REASK, REWIND };
+    return { composerBox, foldTick, target, pinned, rewinding, reasking, rewound, blocked, settling, onPress, PANEL, REASK, REWIND };
   },
   template: `
-    <section class="ui-card ch" :aria-label="PANEL.label">
+    <section class="ui-card ch" :class="{ 'ch--settling': settling }" @pointerdown.capture="onPress" data-pop-host :aria-label="PANEL.label">
       <header class="ch-head">
         <SessionSwitcher :sessions="sessions" :current-id="conversation.id" :actions="actions" @open="$emit('open-session', $event)" @add="$emit('new-session')" />
         <button v-if="closable" type="button" class="ui-icon" :title="PANEL.close" :aria-label="PANEL.close" @click="$emit('close')"><Glyph name="close" /></button>
       </header>
+      <NextBox v-if="step" class="ch-top" :step="step" :busy="stepBusy" @go="$emit('next')" @stop="$emit('stop-job')" />
       <ChatLog :conversation="conversation" :reply="reply" :job="job" :broken="cards.some((c) => c.type === 'error')" :target="target"
                @reached="target = ''" @stop-job="$emit('stop-job')" @reload="$emit('reload')" />
       <ChatDock :cards="cards" :act="actions.card" :pinned="pinned" :fold-tick="foldTick" @inbox="$emit('inbox')" />

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch, watchSyncEffect } from "vue";
 import { reasonOf } from "./useTask.js";
 
 // 正在填、还没存上的字，全部的页共用。按「哪个东西的哪一格」（例：stage:z4/intro）留在内存里：
@@ -21,8 +21,8 @@ export const isKept = (key) => kept.get(full(key))?.busy === false; // 正在存
 // 东西删掉以后，它身上没存的字也不要了。of 是引用（line:l1）
 export function dropDrafts(of) {
   const own = full(of + "/");
-  for (const key of [...kept.keys()].filter((k) => k.startsWith(own))) kept.delete(key);
   for (const key of Object.keys(shelf || {}).filter((k) => k.startsWith(SAVED + own))) shelf.removeItem(key);
+  for (const key of [...kept.keys()].filter((k) => k.startsWith(own))) kept.delete(key);
 }
 
 // 关页面、刷新时提醒，不管是哪本书的；记进浏览器的丢不了，不用提醒
@@ -33,7 +33,7 @@ globalThis.addEventListener?.("beforeunload", (e) => [...kept.values()].some((dr
  * always：这张表单一出现就是打开的（不给就要自己 open，draft 为空表示没在改）。saved：打的字随时记进浏览器，清空就不记。
  * draft：{ now 现在的内容, busy 正在存, error 没存上的原因 }，或 null。
  * save(做法)：做法收到 now、返回 Promise。成了就清掉；失败留着字，原因写进这一份自己的 error，
- * 所以存到一半换了别的东西，结果也不会落到别人头上。
+ * 所以存到一半换了别的东西，结果也不会落到别人头上。keep：成了也留着，由外面用 dropDrafts 清（交出去以后还要在上面接着改的）。
  */
 export function useDraft(key, start, { always = false, saved = false } = {}) {
   const at = () => full(key());
@@ -45,17 +45,17 @@ export function useDraft(key, start, { always = false, saved = false } = {}) {
     kept.set(at(), { now: JSON.parse((saved && shelf.getItem(SAVED + at())) || from), from, saved, busy: false, error: "" });
   }
   function clear(which) {
+    if (saved) shelf.removeItem(SAVED + which); // 不然重新打开时又把交上去的字读回来
     kept.delete(which);
-    if (always && !gone && which === at()) open();
   }
-  async function save(work) {
+  async function save(work, { keep = false } = {}) {
     const mine = at();
     const it = kept.get(mine);
     if (!it || it.busy) return false;
     Object.assign(it, { busy: true, error: "" });
     try {
       const made = (await work(it.now)) ?? true;
-      if (kept.get(mine) === it) clear(mine);
+      if (!keep && kept.get(mine) === it) clear(mine);
       return made;
     } catch (e) {
       it.error = reasonOf(e);
@@ -75,7 +75,8 @@ export function useDraft(key, start, { always = false, saved = false } = {}) {
       else shelf.setItem(SAVED + where, now);
     });
   }
-  if (always) open();
+  // 一直开着的表单，记的那一份被清掉了（存成了、别处说不要了）：当没改过，接着开一份空的
+  if (always) watchSyncEffect(() => kept.has(at()) || gone || open());
   return { draft, open, save, drop: () => clear(at()) };
 }
 

@@ -353,7 +353,7 @@ def test_a_stage_that_is_the_only_home_of_later_steps_cannot_be_undone(story):
     with changes.recording(story.root, story.nid, who="ai") as change:
         stage = story.stage("甲")
     step = story.step(stage)
-    assert [x["reason"] for x in _undo(story, change)["kept"]] == ["第 1 步是接着这几步推的，会留在图上"]
+    assert [x["reason"] for x in _undo(story, change)["kept"]] == ["接着这几件写的，会留在图上"]
     assert story.ids() == [step]
 
 
@@ -935,7 +935,7 @@ def test_undoing_asks_before_covering_a_later_edit_of_the_same_cell(story):
     asked = changes.undo(story.root, story.nid, change.id)
 
     assert not asked["done"] and [(x["label"], x["name"], x["column"]) for x in asked["lost"]] == [
-        ("剧情路线图的一步", "S1出事", "result")
+        ("路线图上的", "S1出事", "result")
     ]
     assert story.read().steps[0]["result"] == "作者改的"
 

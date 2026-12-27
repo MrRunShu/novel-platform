@@ -41,15 +41,6 @@ export function countCards(cards) {
   };
 }
 
-// 底条「下一步」：有推演过没写完的先写它；都写完了去推没推演的；全写完了问继续还是开下一卷
-export function nextStep(cards) {
-  if (!cards.length) return { kind: "empty", card: null };
-  const writing = currentCard(cards);
-  if (writing) return { kind: "write", card: writing };
-  const blank = cards.find((c) => !c.pushed);
-  return blank ? { kind: "push", card: blank } : { kind: "done", card: null };
-}
-
 // 整卷连成一条路：步按卡的先后接起来，一张卡一个分区，步号写卡内第几步
 export function joinRoute(cards) {
   const steps = cards.flatMap((card) => card.steps.map((s, i) => ({ ...s, no: i + 1, stageId: card.id, cardStageId: s.stageId })));

@@ -4,6 +4,7 @@
 """
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import PurePosixPath
 
 from novel_platform.storage import mdsections
@@ -17,8 +18,8 @@ LABELS = {
     "author_marks": "作者标记",
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
     "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化",
-    "stages": "阶段", "steps": "剧情路线图的一步", "step_chapters": "步和章的对应", "step_changes": "一步带来的变化",
-    "step_uses": "一步用到的东西", "step_lines": "一步碰上的线", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
+    "stages": "阶段", "steps": "路线图上的", "step_chapters": "写在哪一章", "step_changes": "一件事带来的变化",
+    "step_uses": "一件事用到的东西", "step_lines": "一件事碰上的线", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
     "opening_steps": "开书走到哪一步", "reworks": "改好的正文",
 }  # fmt: skip
@@ -64,11 +65,15 @@ _REF_TABLES = {
 }
 
 
-def add_names(conn: sqlite3.Connection, files: FileWrites, kept: list[dict], entries: list[dict]) -> None:
-    """给 kept 的每一项加上 label 和 name（认不出是空串），带 by 的换成"故事卡「夜奔」"这样的话。conn 是 book.db，entries 是这次看过的记录（新的在前）。"""
-    names = _Names(conn, files, entries)
+def add_names(
+    conn: sqlite3.Connection, files: FileWrites, kept: list[dict], entries: list[dict], number: Callable[[str], int]
+) -> None:
+    """给 kept 的每一项加上 label 和 name（认不出是空串），带 by 的换成"故事卡「夜奔」"这样的话。conn 是 book.db，entries 是这次看过的记录（新的在前），number 见 restore.named。"""
+    names = _Names(conn, files, entries, number)
     for item in kept:
         item["label"], item["name"] = label(item["table"]), names.of(item["table"], item["key"])
+        if item["table"] == "steps" and not item["name"]:
+            item["label"] = "路线图上的一件事"
         if by := item.get("by"):
             name = names.of(by["table"], by["key"])
             item["by"] = f"{label(by['table'])}「{name}」" if name else label(by["table"])
@@ -85,8 +90,11 @@ def row_of(ref: str) -> tuple[str, dict] | None:
 
 
 class _Names:
-    def __init__(self, conn: sqlite3.Connection, files: FileWrites, entries: list[dict]) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, files: FileWrites, entries: list[dict], number: Callable[[str], int]
+    ) -> None:
         self.conn = conn
+        self.number = number
         self.book_files = files
         self.rows: dict[tuple, dict] = {}  # 记录里的行，键是 (表, 主键值...)，值还是 SQL 字面量
         self.files: dict[str, str] = {}  # 章 id -> 记录里最后一份非空的章文件全文
@@ -127,7 +135,7 @@ class _Names:
             return _short(mdsections.parse_chapter_text(self.files.get(chapter_id, ""))[0])
         title = _short(row["title"])
         card = self.of("cards", {"id": row["card_id"]})
-        name = f"第 {row['position']} 章" + (f" · {title}" if title else "")
+        name = f"第 {self.number(chapter_id) or row['position']} 章" + (f" · {title}" if title else "")
         return f"{name}（{card}）" if card else name
 
     def _row(self, table: str, key: dict) -> dict | None:

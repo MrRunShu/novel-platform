@@ -50,7 +50,7 @@ def test_every_case_draws_without_overflow_or_overlap(show):
     g.page.evaluate("document.querySelectorAll('.ch-leaf').forEach((e) => (e.scrollTop = e.scrollHeight))")
     g.page.wait_for_timeout(300)
     assert g.scan() == []
-    for name in ("long", "talk", "push", "wide"):
+    for name in ("long", "talk", "stage", "stagenext", "addturn", "ideas", "turning", "rethinking", "story", "wide"):
         g.shot(name, g.page.locator(f"[data-case='{name}'] .ch"))
 
 
@@ -180,6 +180,7 @@ def test_opening_a_report_section_does_not_jump_to_the_end(show):
     g, area = show("auto")
     more = area.locator(".ch-sec__more").first
     area.locator(".ch-rp__head").scroll_into_view_if_needed()
+    g.page.wait_for_timeout(300)  # 离底很近，先让它贴到最新
     y = area.locator(".ch-sec__label", has_text="AI 代选").bounding_box()["y"]
     more.click()
     g.page.wait_for_timeout(200)
@@ -252,48 +253,196 @@ def test_question_own_answer_survives_folding_and_failure(show):
     assert calls(g, "card")[-1] == {"id": "q3", "key": "own", "text": "让阿克娅自己爬出来"}
 
 
-def test_push_card_says_what_is_missing(show):
-    g, area = show("push")
-    start = area.get_by_role("button", name="开始推")
-    assert area.locator(".ch-need").inner_text() == "缺少「节奏」" and start.is_disabled()
-    area.get_by_text("紧张").click()
-    assert start.is_enabled()
-    ending = area.get_by_label("终点")
-    ending.fill("")
-    assert area.locator(".ch-need").inner_text() == "缺少「终点」" and start.is_disabled()
-    ending.fill("还清欠债")
-    area.get_by_text("指定步数").click()
-    area.get_by_label("步数").fill("3")
-    area.get_by_text("完全不问").click()
-    start.click()
-    area.locator(".ch-leaf").wait_for(state="detached")
-    assert calls(g, "card") == [
-        {
-            "id": "push",
-            "key": "yes",
-            "origin": "和真和阿克娅到了异世界，身上一分钱都没有",
-            "ending": "还清欠债",
-            "until": "steps",
-            "mode": "auto",
-            "steps": 3,
-            "pace": "tense",
-        }
-    ]
+# ---- AI 起草、等他定的三种卡 ----
 
 
-def test_push_card_can_stop_at_something_he_describes(show):
-    g, area = show("push")
-    area.get_by_text("紧张").click()
-    area.get_by_text("一个阶段", exact=True).click()
-    assert area.locator(".ch-need").inner_text() == "缺少「阶段内容」"
-    g.shot("开推_一个阶段_空着", area)
-    area.get_by_label("阶段内容").fill("营地被灭，他逃出去")
-    g.shot("开推_一个阶段", area)
-    assert area.locator(".ch-leaf").evaluate("(e) => e.scrollWidth <= e.clientWidth")  # 三个选项放得下，不把卡挤歪
-    area.get_by_role("button", name="开始推").click()
+def test_a_stage_card_is_changed_in_place_and_only_what_changed_is_sent(show):
+    g, area = show("stage")
+    leaf = area.locator(".ch-leaf")
+    assert leaf.get_by_label("阶段目标").input_value() == "有口饭吃，弄清系统怎么给点"
+    assert leaf.get_by_role("button", name="结束这张故事卡").count() == 0  # 头一张还没有什么可结束的
+    leaf.get_by_label("阶段目标").fill("把护罩修好")
+    leaf.get_by_label("结尾").fill("营地保不住了")
+    leaf.get_by_text("舒缓", exact=True).click()
+    assert leaf.get_by_label("转折点").count() == 0  # 舒缓的不设转折点
+    leaf.get_by_role("button", name="确定").click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"] == {"goal": "把护罩修好", "pace": "舒缓", "ending": "营地保不住了"}
+
+
+def test_turning_points_can_be_swapped_dropped_and_written(show):
+    g, area = show("stage")
+    leaf = area.locator(".ch-leaf")
+    leaf.get_by_role("button", name="换一个").click()
+    leaf.get_by_role("button", name="换一个").and_(leaf.locator(":enabled")).wait_for()
+    assert calls(g, "card")[-1] == {"id": "idea:s1", "key": "turn", "text": "", "body": {}}
+    leaf.get_by_role("button", name="删除").click()
+    leaf.get_by_text("本阶段不设转折点").wait_for()
+    leaf.get_by_role("button", name="自己写").click()
+    leaf.get_by_label("转折点").fill("护罩提前碎了")
+    leaf.get_by_role("button", name="确定").click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"] == {"turns": [{"text": "护罩提前碎了", "chapter_id": None}]}
+
+
+def test_things_from_the_book_are_picked_from_a_list_that_scrolls_and_searches(show):
+    g, area = show("stage")
+    leaf, page = area.locator(".ch-leaf"), g.page
+    leaf.get_by_role("button", name="＋ 添加").click()
+    box = page.locator(".ui-refs")
+    box.locator(".ui-refs__item").first.wait_for()
+    assert box.locator(".ui-refs__head").all_inner_texts() == ["伏笔", "人物", "势力", "写过的事"]
+    scroller = box.locator(".ui-refs__list")
+    assert scroller.evaluate("(e) => e.scrollHeight > e.clientHeight && e.clientHeight <= 248")
+    ui_kit.settle(page)
+    assert ui_kit.inside(box.bounding_box(), area.locator(".ch").bounding_box())
+    g.shot("挑引用", area)
+    box.locator("input").fill("莎莎")
+    assert box.locator(".ui-refs__item").count() == 2
+    box.locator("input").press("Enter")  # 回车挑头一个
+    box.locator("input").fill("没有的")
+    box.get_by_text("书里没有「没有的」").wait_for()
+    page.keyboard.press("Escape")
+    box.wait_for(state="detached")
+    assert leaf.locator(".ch-ref").first.inner_text().startswith("莎莎")
+    leaf.get_by_role("button", name="确定").click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"] == {"refs": ["person:p2"]}
+
+
+def test_the_next_stage_card_first_tells_how_the_last_one_ended(show):
+    g, area = show("stagenext")
+    leaf = area.locator(".ch-leaf")
+    told = leaf.inner_text()
+    assert "上一段「流民营地」写完了" in told and "没有住处，白品" in told and "已照你的意见重排：节奏松一点" in told
+    assert leaf.get_by_label("写完").input_value() == "有人管饭，绿品，有了自己的招"
+    # 怎么收的尾、四种结果只给 AI 用，不摆给他看
+    assert "怎么样了" not in told and "办成" not in told and leaf.get_by_label("上一段的结尾").count() == 0
+    leaf.get_by_label("写完").fill("有人管饭，丢了一只手")
+    leaf.get_by_label("名字").fill("改过的名字")  # 结束整张故事卡时用不上
+    leaf.get_by_role("button", name="结束这张故事卡").click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"] == {
+        "finish": True,
+        "last_after": "有人管饭，丢了一只手",
+    }
+
+
+def test_adding_a_turning_point_to_a_settled_stage_asks_only_that(show):
+    g, area = show("addturn")
+    leaf = area.locator(".ch-leaf")
+    assert "前面写过护罩越来越暗" in leaf.inner_text() and leaf.get_by_label("阶段目标").count() == 0
+    leaf.get_by_role("button", name="加上").click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1] == {"id": "idea:s3", "key": "yes", "body": {}}
+
+
+def test_ideas_for_a_chapter_are_ticked_rewritten_and_swapped(show):
+    g, area = show("ideas")
+    leaf = area.locator(".ch-leaf")
+    write = leaf.get_by_role("button", name="确认并写作")
+    assert write.is_disabled()
+    second, third = leaf.locator("[data-idea='2']"), leaf.locator("[data-idea='3']")
+    assert "用上旧人：苏清月" in second.inner_text() and "苏清月视角" in third.inner_text()
+    assert third.get_by_role("checkbox", name="写完这一章，这个阶段就完了").get_attribute("aria-checked") == "true"
+    second.locator("textarea").click()  # 点进去改字，不算勾
+    assert write.is_disabled()
+    second.locator("textarea").fill("莎莎拉他去集市，钱袋丢了")
+    assert write.is_enabled()  # 改了字就是要它
+    second.get_by_role("checkbox", name="写完这一章，这个阶段就完了").click()
+    # 自己写的一条，和修改意见，各有一格
+    leaf.get_by_label("自行填写本章内容").fill("他去河边")
+    say = leaf.get_by_label("修改意见")
+    say.fill("少打架")
+    say.press("Enter")
+    leaf.get_by_role("button", name="换一批").and_(leaf.locator(":enabled")).wait_for()
+    assert calls(g, "card")[-1] == {
+        "id": "idea:c1",
+        "key": "redo",
+        "text": "少打架",
+        "body": {"picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}], "own": "他去河边"},  # 改过的，AI 看得到
+        "keep": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了"}],
+    }
+    assert say.input_value() == "少打架"  # 新的一批到了才清
+    leaf.get_by_label("自行填写本章内容").fill("")
+    leaf.locator("[data-idea='turn']").click()
+    leaf.get_by_label("阶段目标").fill("先活过这个月")
+    write.click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"] == {
+        "picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}],
+        "turn": True,
+        "goal": "先活过这个月",
+    }
+
+
+def test_a_stage_can_end_here_from_the_chapter_card(show):
+    g, area = show("ideas")
+    area.get_by_role("button", name="这个阶段到这里结束").click()
     area.locator(".ch-leaf").wait_for(state="detached")
-    sent = calls(g, "card")[-1]
-    assert (sent["until"], sent["stop_at"]) == ("event", "营地被灭，他逃出去") and "steps" not in sent
+    assert calls(g, "card")[-1] == {"id": "idea:c1", "key": "end"}
+
+
+def test_a_turning_point_waits_for_his_choice(show):
+    g, area = show("turning")
+    leaf = area.locator(".ch-leaf")
+    write = leaf.get_by_role("button", name="按此写作")
+    assert write.is_disabled() and "请先选择" in leaf.inner_text() and "黑旗领：东边另一位领主" in leaf.inner_text()
+    leaf.get_by_label("填写其他选择").fill("装死")
+    leaf.locator("[data-way='2'] textarea").first.click()  # 写了又去点别的一种：最后点的算
+    leaf.get_by_label("第 2 种会怎样").fill("知道他们想要什么")
+    write.click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"] == {"pick": {"n": 2, "effect": "知道他们想要什么"}}
+
+
+def test_while_the_ai_thinks_again_nothing_can_be_settled_but_it_can_be_stopped(show):
+    g, area = show("rethinking")
+    leaf = area.locator(".ch-leaf")
+    assert "正在想这一章写什么" in leaf.locator(".ch-dots").inner_text()
+    leaf.locator("[data-idea='1'] .ch-ck").click()
+    for name in ("确认并写作", "换一批", "这个阶段到这里结束"):
+        assert leaf.get_by_role("button", name=name).is_disabled(), name
+    area.locator(".ch-stop").click()
+    assert "stop-job" in g.log()
+
+
+def test_a_new_story_is_filled_in_right_here(show):
+    g, area = show("story")
+    leaf = area.locator(".ch-leaf")
+    submit = leaf.get_by_role("button", name="建好这张卡")
+    assert submit.is_disabled() and "填了梗概才能建" in leaf.inner_text() and "已存在同名的" not in leaf.inner_text()
+    leaf.get_by_role("button", name="AI 生成").click()
+    g.page.wait_for_function("document.querySelector('.ch-leaf textarea').value.startsWith('AI 想的梗概')")
+    leaf.get_by_label("梗概").fill("他被赶出营地")
+    assert leaf.get_by_role("button", name="换一个").count() == 0  # 他自己写的，不给盖掉的机会
+    scene = leaf.get_by_label("想看的场景")
+    scene.fill("雨里打一架")
+    scene.press("Enter")
+    scene.fill("雨里打一架")
+    leaf.get_by_text("这个场景已经写过了").wait_for()
+    scene.fill("请全村吃饭")  # 没点「加上」就建，也算
+    leaf.get_by_label("卡名").fill("流民")
+    submit.click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1] == {
+        "id": "new:card",
+        "key": "yes",
+        "premise": "他被赶出营地",
+        "name": "流民",
+        "scenes": ["雨里打一架", "请全村吃饭"],
+    }
+
+
+def test_a_card_he_did_not_fill_in_folds_to_one_line(show):
+    _, area = show("ideas")
+    area.locator(".ch-ta").fill("他小时候是不是怕水")
+    area.locator(".ch-ta").press("Enter")
+    slip = area.locator(".ch-slip")
+    slip.wait_for()
+    assert "定这一章 · 没有填" in slip.inner_text()
+    slip.click()
+    area.locator(".ch-leaf").wait_for()
 
 
 def test_batch_takes_everything_in_one_click_or_only_the_ticked(show):
@@ -364,7 +513,7 @@ def test_buttons_stay_reachable_when_a_card_is_very_long(show):
         area.get_by_role("button", name=re.compile("采纳 ")).bounding_box(),
     )
     assert ui_kit.inside(yes, leaf)
-    assert area.locator(".ch-box").bounding_box()["height"] >= 70, "记录被卡挤没了"
+    assert area.locator(".ch-box").bounding_box()["height"] >= 45, "记录被卡挤没了"  # 让出高度给卡，还看得见最新一行
 
 
 # ---- 记录里的行 ----
@@ -410,7 +559,6 @@ def test_report_folds_when_new_work_starts_and_stays_folded(show):
     area.locator(".ch-rp").wait_for(state="detached")
     # 刚出来的一行，浏览器排过以后才读得到字（content-visibility），所以等到字对上
     area.locator(".ch-pg__text", has_text=re.compile("^第 1 章 · 正在写正文$")).wait_for()
-    assert area.get_by_role("button", name="交给 AI").is_disabled()
     area.locator(".ch-stop").click()
     assert "stop-job" in g.log()
     g.page.wait_for_timeout(100)
@@ -477,10 +625,18 @@ def test_quotes_and_notes_can_be_dropped_and_notes_visited(show):
     assert g.log().splitlines()[-2:] == ["only-notes", "handoff"]
 
 
-def test_handoff_is_grey_with_a_reason_while_a_card_waits(show):
+def test_the_box_on_top_says_what_is_next_or_what_is_running(show):
+    g, area = show("notesdone")
+    box = area.locator(".ui-next")
+    box.get_by_text("定第 5 章").click()
+    assert g.log().splitlines()[-1] == "next"
+    g, area = show("pushing")
+    assert "写第 5 章" in area.locator(".ui-next").inner_text()
+    area.locator(".ui-next").get_by_role("button", name="停").click()
+    assert "stop-job" in g.log()
+    # 有意见要交，又有一件等他定的：先定
     _, area = show("choose")
-    button = area.get_by_role("button", name="交给 AI", exact=True)
-    assert button.is_disabled() and button.get_attribute("title") == "请先处理上方的待确认项"
+    assert area.get_by_role("button", name="改完接着做").count() == 0
 
 
 # ---- 切换对话 ----
@@ -564,6 +720,56 @@ def test_next_step_is_only_offered_when_idle(show):
     area.get_by_role("button", name="从中断处继续").click()
     area.get_by_role("button", name="写第 2 章").click()
     assert calls(g, "row") == [{"id": "rc", "action": "next"}]
+    # 这一份上写的已经不是现在的下一步了：只留字，不给按钮
+    g.page.evaluate("__cases.error.next = { kind: 'chapter', label: '定第 3 章', target: 'card:k1' }")
+    area.get_by_role("button", name="写第 2 章").wait_for(state="detached")
+    assert "第 1 章写完了" in area.locator(".ch-rp").inner_text()
+
+
+def test_deleting_an_earlier_chapter_does_not_lose_the_card_he_is_filling(show):
+    """卡摆着的时候前面删了一章，第几章变了：卡还在，他打的字、勾的都在，还能交。"""
+    g, area = show("ideas")
+    leaf = area.locator(".ch-leaf")
+    leaf.get_by_label("自行填写本章内容").fill("他去河边")
+    g.page.evaluate("Object.assign(__cases.ideas.cards[0].draft, { no: 26 })")
+    g.page.evaluate("Object.assign(__cases.ideas.cards[0], { title: '第 26 章写什么？' })")
+    leaf.get_by_text("第 26 章写什么？").wait_for()
+    assert leaf.get_by_label("自行填写本章内容").input_value() == "他去河边"
+    leaf.get_by_role("button", name="确认并写作").click()
+    leaf.wait_for(state="detached")
+    assert calls(g, "card")[-1]["body"]["own"] == "他去河边"
+
+
+def test_a_second_quick_press_does_not_hit_what_just_replaced_the_button(show):
+    """点完「确定」，同一处换成了「撤销」「停止」：头一秒按不动。"""
+    g, area = show("stage")
+    g.page.evaluate("__cases.stage.rows.push({ id: 'u1', kind: 'done', mark: 'yes', text: '定下了', change_id: 'g1' })")
+    area.locator(".ch-leaf").get_by_role("button", name="确定").click()
+    area.locator(".ch-leaf").wait_for(state="detached")
+    undo = area.get_by_role("button", name="撤销").bounding_box()
+    g.page.mouse.click(undo["x"] + 8, undo["y"] + 8)
+    assert calls(g, "row") == []
+    g.page.wait_for_timeout(1100)
+    undo = area.get_by_role("button", name="撤销").bounding_box()
+    g.page.mouse.click(undo["x"] + 8, undo["y"] + 8)
+    g.page.wait_for_timeout(200)
+    assert calls(g, "row") == [{"id": "u1", "action": "undo"}]
+
+
+def test_a_long_card_says_there_is_more_below_and_keeps_its_title_and_buttons(show):
+    g, area = show("stagenext")
+    g.page.add_style_tag(content=".g-box.g-chat { height: 620px }")
+    leaf = area.locator(".ch-leaf")
+    g.page.wait_for_function("document.querySelector('.ch-leaf--more')")
+    g.shot("长卡_下面还有", area.locator(".ch"))
+    for where in ("0", "9999"):
+        leaf.evaluate(f"(e) => (e.scrollTop = {where})")
+        g.page.wait_for_timeout(150)
+        box = leaf.bounding_box()
+        for part in (leaf.locator(".ch-leaf__title"), leaf.get_by_role("button", name="确定")):
+            assert ui_kit.inside(part.bounding_box(), box, slack=1)
+    assert area.locator(".ch-leaf--more").count() == 0  # 到底了就不说
+    assert leaf.get_by_label("修改意见").is_visible()
 
 
 def test_page_can_put_words_into_the_composer(show):
@@ -592,7 +798,7 @@ def test_short_window_with_tray_and_long_card_keeps_everything_inside(show):
 def test_every_kind_of_job_has_a_line_and_unknown_ones_do_not_break_the_log(show):
     g, area = show("talk")
     rows = area.locator(".ch-row").count()
-    for kind, text in {"expand": "正在展开阶段卡", "plan": "正在规划章节", "以后新加的": "AI 正在处理"}.items():
+    for kind, text in {"promote": "正在升级为卷", "以后新加的": "AI 正在处理"}.items():
         g.page.evaluate("(kind) => (__cases.talk.job = { kind })", kind)
         area.locator(".ch-pg__text", has_text=text).wait_for()
         assert area.locator("[data-row]").count() == rows
