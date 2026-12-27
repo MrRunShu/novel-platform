@@ -5,6 +5,7 @@
 """
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -35,6 +36,7 @@ from novel_platform.writing.desk import Desk
 
 UNFINISHED = "写完后的检查和更新还没做完。"  # 落笔时先记在章上，都做完才清掉
 _ROLE = "chapter_write"
+GO_ON = "接着做"  # 停在落笔以后的，待处理里那个按钮
 _GO_ON = "这一章你已经写了下面这些。从最后一个字接着往下写，写过的不重复，也不用再写章名。"
 _TITLE_BODY_CHARS = 600  # 补章名时只给模型正文的开头：起个章名不需要整章
 _TITLE_MAX = 12  # 回复超过这个字数就当没起成（模型多半是在解释，不是在给章名）
@@ -153,6 +155,19 @@ class _TitleSplitter:
         return [("token", self._head)]
 
 
+_TITLE_LINE = re.compile(r"\s*#{1,6}[ \t][^\n]*(\n\s*|$)")
+_ONLY_TITLE = re.compile(r"\s*(#[^\n]*)?\s*")  # 到现在只出了标题那一行，还没到正文
+_SENTENCE_ENDS = tuple("。！？…”」』")
+
+
+def _went_on(written: str, reply: str) -> str:
+    """接着写到一半的正文 written 写出来的 reply，接在它后面该是什么：说了不用再写章名，还是写了的，那一行去掉。"""
+    if not (title := _TITLE_LINE.match(reply)):
+        return reply
+    rest = reply[title.end() :]
+    return f"\n\n{rest}" if rest and written.rstrip().endswith(_SENTENCE_ENDS) else rest
+
+
 class _Draft:
     """正在写的这一章：模型到目前为止输出的原文，和由它拼出的标题、正文。"""
 
@@ -165,8 +180,8 @@ class _Draft:
 
     def parts(self) -> tuple[str, str]:
         old = self._order.chapter
-        if self._order.mode == "continue":  # 输出没有标题，直接接在已写的正文后面
-            return old["title"], old["body"] + self.raw
+        if self._order.mode == "continue":  # 直接接在已写的正文后面。说了不用写章名，还是写了的去掉
+            return old["title"], old["body"] + _went_on(old["body"], self.raw)
         title, body = mdsections.parse_chapter_text(self.raw)
         return old["title"] or title.strip(), body
 
@@ -215,9 +230,10 @@ class _Draft:
 
 
 def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
-    user, splitter = draft.material.for_writing(), _TitleSplitter()
-    if order.mode == "continue":
-        user, splitter = f"{user}\n\n## 接着写\n{_GO_ON}\n\n{order.chapter['body']}", None
+    user, going_on = draft.material.for_writing(), order.mode == "continue"
+    if going_on:
+        user = f"{user}\n\n## 接着写\n{_GO_ON}\n\n{order.chapter['body']}"
+    splitter, shown = _TitleSplitter(), 0
 
     def show(pieces: list[tuple[str, str]]) -> None:
         for name, piece in pieces:
@@ -226,16 +242,26 @@ def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
             else:
                 desk.job.token(piece)
 
+    def show_more() -> None:
+        """接着写的：正文多出来的那一截。"""
+        nonlocal shown
+        more = _went_on(order.chapter["body"], draft.raw)
+        desk.job.token(more[shown:])
+        shown = len(more)
+
     messages = [SystemMessage(load_prompt(_ROLE)), HumanMessage(user)]
     saved_at = pace.clock()
     for text in stream_text(desk.model(Task.WRITING), messages, tags=[block_tag(BLOCK)], role=_ROLE):
         draft.raw += text
-        show(splitter.feed(text) if splitter else [("token", text)])
+        if not going_on:
+            show(splitter.feed(text))
+        elif not _ONLY_TITLE.fullmatch(draft.raw):
+            show_more()
         now = pace.clock()
         if now - saved_at >= pace.autosave_every:
             draft.save()
             saved_at = now
-    if splitter:
+    if not going_on:
         show(splitter.flush())
 
 

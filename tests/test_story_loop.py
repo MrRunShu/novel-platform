@@ -214,7 +214,8 @@ def test_a_settled_chapter_is_taken_back_after_the_writing_is_stopped(b, role):
         assert not asked["done"] and [x["label"] for x in asked["lost"]] == ["章"]
         asked = b.call("POST", undo, {"confirm": True})
     assert asked["done"]
-    assert b.route() == before and b.next()["kind"] == "chapter"
+    assert b.route() == before
+    assert b.next()["kind"] == ("chapter" if role == "chapter_write" else "answer")  # 一个字没写的，建议放回来
 
 
 def test_stopping_the_writing_and_going_on_from_the_inbox(b):

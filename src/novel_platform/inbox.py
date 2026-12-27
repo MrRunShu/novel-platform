@@ -43,6 +43,7 @@ from novel_platform.world import library
 from novel_platform.world.blend import READY
 from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH
 from novel_platform.writing import ending, mismatch, rework, write_chapter
+from novel_platform.writing.draft import GO_ON, UNFINISHED
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -277,7 +278,7 @@ def _mend(now: _Now, item: dict, reply: Reply) -> dict:
 
 
 def _not_recorded(now: _Now) -> Iterator[dict]:
-    """写完了、可是人物和设定的变化没记上的章。"""
+    """写完了、可是人物和设定的变化没记上的章。作者自己按了停的，不算出错。"""
     resumable = {
         x["detail"].get("chapter_id")
         for x in now.jobs
@@ -292,18 +293,20 @@ def _not_recorded(now: _Now) -> Iterator[dict]:
             if x.card_id in busy:
                 continue
             no = order.shown({"id": x.id, "position": x.position})
+            stopped = x.update_error == UNFINISHED
+            skip = "不记也行，只是后面的章不知道这一章变了什么，要紧的得你自己补上。"
             more = {
-                "body": _lines(
-                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。",
-                    x.update_error,
-                    "重试一直不成，也可以不记：正文不动，只是后面的章不知道这一章变了什么，要紧的得你自己补上。",
-                ),
+                "card_id": x.card_id,
+                "body": skip if stopped else _lines(f"正文写好了，没记上的原因：{x.update_error}", skip),
                 "link": refs.chapter_ref(x.id),
-                "yes": "重试",
+                "yes": GO_ON if stopped else "重试",
                 "no": "不记了，接着往下",
             }
-            title = f"第 {no} 章的变化没记上"
-            yield _item(f"update:{x.id}", "error", "error", "没做完", title, card_id=x.card_id, **more)
+            if stopped:
+                title = f"第 {no} 章停下了，还差记变化"
+                yield _item(f"update:{x.id}", "decision", "confirm", "停下了", title, **more)
+            else:
+                yield _item(f"update:{x.id}", "error", "error", "没做完", f"第 {no} 章的变化没记上", **more)
 
 
 def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
@@ -311,7 +314,10 @@ def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
     if reply.key == "no":
         return {"change_id": write_chapter.skip_update(now.service, now.novel_id, item["card_id"], _own_id(item))}
     if reply.key != "yes":
-        raise InvalidInput("这一件只能重试，或不记了")
+        raise InvalidInput("这一件只能接着做，或不记了")
+    stopped = (x for x in now.jobs if x["kind"] == write_chapter.KIND and x["state"] == job_store.STOPPED)
+    if job := next((x for x in stopped if x["detail"].get("chapter_id") == _own_id(item)), None):
+        return {"job": now.service.resume_job(now.novel_id, job["id"])}  # 后面还有要连读的、要写的，一起接上
     return {"job": now.service.retry_chapter_update(now.novel_id, item["card_id"], _own_id(item))}
 
 

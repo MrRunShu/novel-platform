@@ -2,7 +2,7 @@
 
 草稿的 body：{what 出了什么事, options: [{text 怎么选, effect 会怎样}], names: [{name, what}] 头一次出现的名字,
              turn 阶段卡上写的那一句, points: [一起写在这一章的几条，形状见 next_chapter 的 Idea],
-             ends_stage 写完这一章阶段就完了}
+             ends_stage 写完这一章阶段就完了, pick 他选的第几种（没选是 null）, own 他自己写的一种}。后两格只有撤销了「定下」、摆回来时才有字
 另有一格 BACK 只给 go_back 用，不摆出去：前面那份建议 {body, said}。
 """
 
@@ -119,6 +119,8 @@ def draft(
             "turn": turn,
             "points": together,
             "ends_stage": ends_stage,
+            "pick": None,
+            "own": "",
             BACK: _back(service, novel_id, card_id, picked),
         }
 
@@ -206,4 +208,8 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         body["ends_stage"] if x.ends_stage is None else x.ends_stage
     )  # 说的是整章，一起写的几条上原来勾的不再算
     points = [{**p, "ends_stage": ends_stage} for p in points]
-    return make.make_chapter(service, novel_id, found, points) | {"said": chosen["text"]}
+    his = {**body, "what": x.what or body["what"], "ends_stage": ends_stage, "own": x.own, "pick": x.pick and x.pick.n}
+    if x.pick:  # 改过的字也在
+        changed = x.pick.model_dump(include={"text", "effect"}, exclude_none=True)
+        his["options"] = [o | changed if n == x.pick.n else o for n, o in enumerate(body["options"], 1)]
+    return make.make_chapter(service, novel_id, found, points, his=his) | {"said": chosen["text"]}

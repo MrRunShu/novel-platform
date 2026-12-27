@@ -378,6 +378,15 @@ class Draft(Base):
     created: Mapped[str] = mapped_column(Text, default="")
 
 
+class SettledDraft(Base):
+    """定下过的一份建议，连他当时改过的，和是哪次改动定的：撤掉那次改动时照它摆回来，读写在 drafts.py。改动记录不记这张表。"""
+
+    __tablename__ = "settled_drafts"
+
+    change_id: Mapped[str] = mapped_column(ForeignKey("changes.id", ondelete="CASCADE"), primary_key=True)
+    draft: Mapped[dict] = mapped_column(JSON)  # Draft 的各格，created 除外
+
+
 class Rework(Base):
     """照作者意见改好、等他定要不要的几段正文，读写在 reworks.py。采用时拿掉，撤销采用就又摆出来。"""
 

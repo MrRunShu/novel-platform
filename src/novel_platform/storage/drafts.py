@@ -7,9 +7,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, ids, route
+from novel_platform.storage import cardstore, chapterstore, ids, route
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Chapter, Draft
+from novel_platform.storage.models import Card, Chapter, Draft, SettledDraft, Stage
 
 STAGE, CHAPTER, TURN = KINDS = ("stage", "chapter", "turn")
 
@@ -56,17 +56,54 @@ def drop_outdated(s: Session) -> None:
     s.flush()
 
 
+def remember(s: Session, change_id: str, found: dict, body: dict) -> None:
+    """found 刚由 change_id 这次改动定下来、丢掉了；body 是它连他改过的。撤掉那次改动时摆回来，见 restoring。"""
+    kept = {k: found[k] for k in ("id", "card_id", "kind", "said", "stage_id")}
+    s.merge(SettledDraft(change_id=change_id, draft={**kept, "body": body}))
+    s.flush()
+
+
+def _bring_back(s: Session, found: dict) -> bool:
+    """把定下过的一份摆回来。卡、阶段不在了的不摆；卡上已经有别的一份，不摆，返回假。"""
+    card = s.get(Card, found["card_id"])
+    if card is None or card.finished or (found["stage_id"] and s.get(Stage, found["stage_id"]) is None):
+        return True
+    if of_card(s, card.id):
+        return False
+    s.add(Draft(**found, created=stamp()))
+    s.flush()
+    return True
+
+
 @contextmanager
-def restoring(s: Session, entries: list[dict]) -> Iterator[None]:
-    """倒着还原改动时包在外面，entries 见 restore.put_back：收尾的那一章因此没了，它的阶段又算没写完，和删章一样；过时的草稿丢掉。"""
+def restoring(s: Session, entries: list[dict], *, again: bool = False) -> Iterator[list[str]]:
+    """倒着还原改动时包在外面，entries、again 见 restore.put_back：收尾的那一章因此没了，它的阶段又算没写完，和删章一样；过时的草稿丢掉。
+    撤掉的是「定下来」，那份草稿连他改过的摆回来，已经写出字的章不摆；恢复时再收掉。
+    给出一张清单，还原完里面是哪几张卡因为摆着别的一份，没有摆回来。"""
+    changed = list(dict.fromkeys(e["change_id"] for e in entries))  # 新的在前
+    touched = [
+        (e["change_id"], s.get(Chapter, e["key"]["id"].strip("'")))
+        for e in entries
+        if e["tbl"] == "chapters" and e["op"] != "f"
+    ]
+    written = {change_id for change_id, chapter in touched if chapter and chapter.status != chapterstore.PLANNED}
+    settled = {x.change_id: x.draft for x in s.scalars(select(SettledDraft).where(SettledDraft.change_id.in_(changed)))}
+    left: list[str] = []
     made = [e["key"]["id"].strip("'") for e in entries if e["tbl"] == "chapters" and e["op"] == "i"]
     closed = route.closed_by(s, made)
-    yield
+    yield left
     s.expire_all()
     for chapter_id, stage_id in closed.items():
         if s.get(Chapter, chapter_id) is None:
             route.reopen_stage(s, stage_id)
     drop_outdated(s)
+    for found in (settled[x] for x in changed if x in settled):
+        if again:
+            s.execute(delete(Draft).where(Draft.id == found["id"]))
+    for found in (settled[x] for x in changed if x in settled and x not in written and not again):
+        if not _bring_back(s, found):
+            left.append(found["card_id"])
+        drop_outdated(s)
 
 
 def _dict(row: Draft) -> dict:

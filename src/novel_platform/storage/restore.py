@@ -8,6 +8,7 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import PurePosixPath
 
 from novel_platform.storage import change_names, ids
@@ -35,7 +36,7 @@ _SILENT = {
 }  # fmt: skip
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 # 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“干到哪了”、步对应哪几章、查出的问题、等作者定的建议
-_VIEW_ONLY = {"jobs", "deductions", "step_chapters", "issues", "drafts"}
+_VIEW_ONLY = {"jobs", "deductions", "step_chapters", "issues", "drafts", "settled_drafts"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
 _COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
@@ -49,6 +50,12 @@ _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.ca
     AND steps.draft_of IS it.draft_of WHERE it.id = {} AND NOT EXISTS (SELECT 1 FROM stages AS other
     WHERE other.card_id = it.card_id AND other.draft_of IS it.draft_of AND other.id <> it.id) LIMIT 1"""
 
+# 定过目标的阶段是作者点过头的一张阶段卡：后面已经有东西接着它，撤掉就把那些章丢给了前一个阶段。拆分出来的没有目标，照旧能撤
+_BUILT_ON = """SELECT 1 FROM stages AS it WHERE it.id = {} AND it.goal <> '' AND it.draft_of IS NULL AND (
+    EXISTS (SELECT 1 FROM steps WHERE card_id = it.card_id AND draft_of IS NULL AND position > it.position)
+    OR EXISTS (SELECT 1 FROM stages AS other WHERE other.card_id = it.card_id AND other.draft_of IS NULL
+               AND other.position > it.position))"""
+
 # 一步的变化、用到的东西是它自己的一部分，重新登记、改名都会换掉：步没了就跟着没，不拦也不单问。
 # 它们提到的人和设定仍然算「还在别处用着」
 _PARTS = {"step_changes": "step_id", "step_uses": "step_id", "step_lines": "step_id"}
@@ -61,6 +68,7 @@ CHANGED = "后来又改过"
 GONE = "后来已经删掉了"
 ATTACHED = "下面还挂着别的东西"
 USED = "还在别处用着"
+BUILT_ON = "后面已经定了章或下一个阶段"
 BLOCKED = "放不回去（同名的已经有了，或上一级已经没了）"
 
 
@@ -136,10 +144,12 @@ def still_there(conn: sqlite3.Connection, files: FileWrites, entries: list[dict]
     return kept
 
 
-def named(conn: sqlite3.Connection, files: FileWrites, kept: list[dict], entries: list[dict]) -> list[dict]:
-    """去掉重复的，给每一项起名字。entries 是这次看过的记录：已经不在库里的行靠它认。"""
+def named(
+    conn: sqlite3.Connection, files: FileWrites, kept: list[dict], entries: list[dict], number: Callable[[str], int]
+) -> list[dict]:
+    """去掉重复的，给每一项起名字。entries 是这次看过的记录：已经不在库里的行靠它认。number 是一章在动手以前是全书第几章，说不出是 0。"""
     unique = list({repr(sorted(k.items(), key=lambda x: x[0])): k for k in kept}.values())
-    change_names.add_names(conn, files, unique, entries)
+    change_names.add_names(conn, files, unique, entries, number)
     return unique
 
 
@@ -372,7 +382,9 @@ class _Rows:
         obj_id = key.get("id")
         content = [c for c in new if c not in _NOT_CONTENT and (table, c) not in _COUNTERS]
         changed = {c for c in content if row[c] != new[c]}
-        if not self.overwrite and ((table == "chapters" and obj_id in self.edited) or changed):
+        if table == "stages" and self.conn.execute(_BUILT_ON.format(obj_id)).fetchone():
+            note(self.kept, table, key, None, BUILT_ON)
+        elif not self.overwrite and ((table == "chapters" and obj_id in self.edited) or changed):
             if not changed or changed - _SILENT:  # 只有作者看不懂的格子变了（作者标记）：留着，不进清单
                 note(self.kept, table, key, None, CHANGED)
         elif obj_id and (user := _user_of(self.conn, table, obj_id, mentions=not self.again)):

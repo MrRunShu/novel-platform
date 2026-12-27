@@ -107,6 +107,17 @@ def write_card(root: Path, novel_id: str, card_id: str, body: str, *, by_author:
         card.body, card.updated_at = body, stamp()
 
 
+def set_scenes(s: Session, card_id: str, texts: list[str]) -> None:
+    """作者改想看的场景：texts 是改好以后的整串，先后照它。写进正文了的每个只写一次，不许改、不许删，要原样带着。"""
+    card = card_row(s, card_id)
+    texts = list(dict.fromkeys(x.strip() for x in texts))
+    written = {x["text"]: x for x in card.scenes if x["used_in"]}
+    if gone := [x for x in written if x not in texts]:
+        raise InvalidInput(f"「{gone[0]}」已经写进正文了，不能改、不能删")
+    card.scenes = [written.get(x) or {"text": x, "used_in": None} for x in texts]
+    s.flush()
+
+
 def accept_card(root: Path, novel_id: str, card_id: str) -> dict:
     """认可：把"待采纳"清成普通卡，返回最新的卡。已经是普通卡或被拒绝的不动（不报错）。
     只由作者自己的动作触发：采纳、开始写、亲手改卡纲或章；AI 改的路径（聊天 edit_content、分章）不调它。"""

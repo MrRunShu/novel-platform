@@ -19,7 +19,9 @@ from novel_platform.outline.material import Material
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
+from novel_platform.writing.draft import GO_ON, UNFINISHED
 from novel_platform.writing.write_chapter import KIND as WRITE
 
 if TYPE_CHECKING:
@@ -43,7 +45,8 @@ def last_stage(s: Session, card_id: str) -> dict | None:
         if broken and broken["detail"].get("chapter_id") == chapter_id:  # 待处理里摆的是那件活，见 inbox
             how = "先在待处理里点「从中断处继续」；不想记了，点「不用了」，再点「不记了，接着往下」"
         else:
-            how = "先在待处理里点「重试」；实在记不上，点「不记了，接着往下」"
+            again = GO_ON if s.get_one(Chapter, chapter_id).update_error == UNFINISHED else "重试"
+            how = f"先在待处理里点「{again}」；实在记不上，点「不记了，接着往下」"
         no = order.number(chapter_id)
         raise InvalidInput(f"第 {no} 章的变化还没记上，接着定会不知道那一章发生了什么。{how}")
     return found.stages[-1] if found.stages else None

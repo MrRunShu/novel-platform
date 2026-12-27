@@ -45,10 +45,10 @@ def rewind(root: Path, novel_id: str, turn_ids: Iterable[str], shared: Iterable[
         mine, theirs = _changes_of(s, set(turn_ids)), _changes_of(s, set(shared))
         entries = changelog.entries(conn, [c for c, undone_by in mine.items() if not undone_by])
         others = changelog.entries(conn, [c for c, undone_by in theirs.items() if not undone_by])
-        tables = {e["tbl"] for e in entries}
+        tables, numbers = {e["tbl"] for e in entries}, timeline.Timeline(s)
         with drafts.restoring(s, entries), timeline.anchored(s, tables), route.steady(s, tables) as notes:
             kept = restore.put_back(conn, files, entries)
         kept += notes
         kept += restore.still_there(conn, files, others, _SHARED)
         changelog.forget(conn, [*mine, *(u for u in mine.values() if u)])
-        return restore.named(conn, files, kept, entries + others)
+        return restore.named(conn, files, kept, entries + others, numbers.number)
