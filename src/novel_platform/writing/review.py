@@ -25,6 +25,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import SettingChange
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing.check import ask_review
 
 _WHOLE_MAX = 40_000  # 整张卡的正文不超过这么多字就全给；再长给每章的概述，要引原句再取那一章
@@ -60,9 +61,9 @@ def finished_chapters(root: Path, novel_id: str, card_id: str) -> list[dict]:
     return [{**x, "stage_id": stage_of[x["id"]]} for x in chapters]
 
 
-def stage_problems(model: BaseChatModel, chapters: list[dict], bodies: dict[str, str]) -> list[dict]:
+def stage_problems(model: BaseChatModel, chapters: list[dict], bodies: dict[str, str], offer: Offer) -> list[dict]:
     """连着读一个阶段的正文。bodies 是这几章现在的正文 {章 id: 正文}。"""
-    return ask_review(model, "stage_check", _whole(chapters, bodies), bodies)[0]
+    return ask_review(model, "stage_check", _whole(chapters, bodies), bodies, offer=offer)[0]
 
 
 def _whole(chapters: list[dict], bodies: dict[str, str]) -> str:
@@ -95,14 +96,20 @@ class _Raise(BaseModel):
 
 
 def card_problems(
-    model: BaseChatModel, root: Path, novel_id: str, card_id: str, chapters: list[dict], bodies: dict[str, str]
+    model: BaseChatModel,
+    root: Path,
+    novel_id: str,
+    card_id: str,
+    chapters: list[dict],
+    bodies: dict[str, str],
+    offer: Offer,
 ) -> tuple[list[dict], list[dict]]:
     """(问题, 该升档的人 [{ref, name, tier, why}])。"""
     people = _people(root, novel_id, chapters, bodies)
     cast = "\n".join(f"- {x['name']}（{x['tier'] or '没定档'}）：出现在第 {x['where']} 章" for x in people.values())
     text, tool = _material(root, novel_id, chapters, bodies)
     user = f"{text}\n\n## 出场的人\n{cast}" if cast else text
-    problems, reply = ask_review(model, "card_check", user, bodies, tool)
+    problems, reply = ask_review(model, "card_check", user, bodies, tool, offer)
     return problems, _raised(reply.get("该升档"), people)
 
 

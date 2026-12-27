@@ -4,6 +4,7 @@
   edits  [{chapter_id, index, before, after, why}] 改好、还没写进正文的
   others [{chapter_id, index, before, text}] 别处对不上的；作者勾了的，当意见再交一次
   stuck  [{chapter_id, index, why}] 改不了的
+  skills 用上了作者装的哪几个 Skill
 采用以后别处还有对不上的，另存一份只有 others 的等他定。
 """
 
@@ -54,21 +55,23 @@ def _by_chapter(items: list[dict]) -> list[tuple[str, list[dict]]]:
 
 
 def _work(desk: Desk, notes: list[dict]) -> None:
-    edits, stuck = [], []
+    edits, stuck, skills = [], [], []
     for chapter_id, mine in _by_chapter(notes):
         desk.job.progress("revising", chapter_id=chapter_id)
         body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
         # 作者说了哪里不好、要怎样，照办就是，不另外搜技巧
         problems = [{"index": x["index"], "wrong": True, "quote": x["before"][:20], "text": x["text"]} for x in mine]
         allowed = {x["index"] for x in mine}
-        found = revise(desk.model(Task.WRITING), desk.material(chapter_id), body, problems, allowed=allowed)
+        given = {"allowed": allowed, "shelf": desk.service.skills}
+        found = revise(desk.model(Task.WRITING), desk.material(chapter_id), body, problems, **given)
+        skills += [x for x in found.user_skills if x not in skills]
         edits += [{"chapter_id": chapter_id, **x} for x in found.edits]
         stuck += [
             {"chapter_id": chapter_id, "index": problems[n - 1]["index"], "why": why} for n, why in found.stuck.items()
         ]
     desk.job.progress("checking")
     others = review.knock_on(desk.model(Task.REVIEW), *desk.at, edits) if edits else []
-    result = {"edits": edits, "others": others, "stuck": stuck}
+    result = {"edits": edits, "others": others, "stuck": stuck, "skills": skills}
     with desk.job.saving(result=result), novels.session(desk.root, desk.novel_id) as s:
         if edits:
             reworks.keep(s, desk.job.id, desk.card_id, notes, result)

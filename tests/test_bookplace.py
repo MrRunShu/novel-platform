@@ -45,10 +45,10 @@ class World:
         monkeypatch.setattr(app_module, "Service", self._service)
         self.start()
 
-    def _service(self, root, models):
+    def _service(self, root, models, skills):
         fake = FakeModels(lambda: self.model)
         fake.store = models.store
-        return Service(root, fake)
+        return Service(root, fake, skills)
 
     def start(self):
         self.asgi = create_app()

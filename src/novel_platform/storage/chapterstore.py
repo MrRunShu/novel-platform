@@ -316,10 +316,13 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
         return chapter_row(s, card_id, chapter_id).bundle
 
 
-# 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。rounds 每改一轮加一项
+# 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。
+# skills 是想和写时用上了作者装的哪几个 Skill；check_skills 是检查时用上的 {scope: [名字]}，没用上的 scope 没有这一项。
+# rounds 每改一轮加一项
 # {scope: chapter 这一章 | stage 连读阶段 | card 整张卡, thought 怎么想的, skills 用到的技巧名,
+#  user_skills 用上了作者装的哪几个 Skill,
 #  problems: [{kind, wrong, quote, text, against}], edits: [{index, before, after, why}], stuck: [{quote, why}]}
-NEW_WORK = {"idea": "", "thought": "", "looked": [], "checked": False, "rounds": []}
+NEW_WORK = {"idea": "", "thought": "", "looked": [], "checked": False, "rounds": [], "skills": [], "check_skills": {}}
 
 
 def read_work(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:

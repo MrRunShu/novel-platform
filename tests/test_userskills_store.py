@@ -1,0 +1,137 @@
+"""装好的 Skill 存得住：装、改、关、同名替换、重开，写到一半断了，清单坏了。"""
+
+import pytest
+
+from novel_platform.errors import Conflict, InvalidInput, NotFound
+from novel_platform.userskills import store
+from novel_platform.userskills.reading import Found
+from novel_platform.userskills.store import Shelf
+
+
+@pytest.fixture
+def root(tmp_path):
+    return tmp_path / "我的Skill"
+
+
+@pytest.fixture
+def shelf(root):
+    return Shelf(root)
+
+
+def put(shelf, name="听雪", body="旧的", category="", **kw):
+    return shelf.add(Found(name, "写打斗", body, **kw), "写打斗", category, "听雪.zip")
+
+
+def test_nothing_is_written_until_something_is_added(shelf, root):
+    assert (shelf.listing(), shelf.categories(), root.exists()) == ([], [], False)
+
+
+def test_what_is_added_is_there_after_reopening(shelf, root):
+    made = put(shelf, files={"references/刀法.md": "快"}, programs=["run.py"], category="玄幻")
+    assert made == {
+        "id": made["id"],
+        "name": "听雪",
+        "when": "写打斗",
+        "category": "玄幻",
+        "on": True,
+        "from_where": "听雪.zip",
+    }
+    again = Shelf(root)
+    assert again.listing() == [made]
+    assert again.get(made["id"]) == {**made, "body": "旧的", "files": ["references/刀法.md"], "programs": ["run.py"]}
+    assert again.text(made["id"], "references/刀法.md") == "快"
+    with pytest.raises(NotFound, match="有的是：references/刀法.md"):
+        again.text(made["id"], "../清单.json")
+
+
+def test_editing_turning_off_and_removing(shelf, root):
+    made = put(shelf, files={"例.md": "例"})
+    shelf.edit(made["id"], name="观火", when="写群像", body="---\n改过的", category="  我的 ")
+    shelf.turn(made["id"], False)
+    found = Shelf(root).get(made["id"])
+    assert (found["name"], found["when"], found["body"]) == ("观火", "写群像", "---\n改过的")
+    assert (found["category"], found["on"], found["files"]) == ("我的", False, ["例.md"])
+    assert shelf.text(made["id"], "例.md") == "例" and shelf.enabled() == []
+    assert len([x for x in root.iterdir() if x.is_dir()]) == 1  # 旧的那一份没有留着占地方
+    shelf.edit(made["id"], category="")
+    assert shelf.categories() == ["未分类"]
+    shelf.remove(made["id"])
+    assert shelf.listing() == [] and [x.name for x in root.iterdir()] == ["清单.json"]
+    with pytest.raises(NotFound):
+        shelf.get(made["id"])
+
+
+def test_the_same_name_replaces_and_keeps_the_switch_and_category(shelf):
+    old = put(shelf, category="玄幻")
+    put(shelf, "观火")
+    shelf.turn(old["id"], False)
+    new = put(shelf, body="新的")
+    assert (new["id"], new["on"], new["category"]) == (old["id"], False, "玄幻")
+    assert [x["name"] for x in shelf.listing()] == ["听雪", "观火"] and shelf.get(old["id"])["body"] == "新的"
+    with pytest.raises(Conflict, match="已经有一个叫「观火」"):
+        shelf.edit(old["id"], name="观火")
+
+
+def test_what_is_missing_or_too_long_is_refused(shelf, root):
+    with pytest.raises(InvalidInput, match="还没写什么时候用"):
+        shelf.add(Found("听雪", "", "正文"), " ")
+    with pytest.raises(InvalidInput, match="最多 120 字"):
+        shelf.add(Found("听雪", "", "正文"), "长" * 121)
+    assert not root.exists()
+    made = put(shelf)
+    with pytest.raises(InvalidInput, match="没有内容"):
+        shelf.edit(made["id"], body=" ")
+
+
+def test_a_write_that_breaks_halfway_leaves_the_old_one(shelf, root, monkeypatch):
+    made = put(shelf)
+    real, seen = store.write_text, []
+
+    def broken(path, text, **kw):
+        seen.append(path.name)
+        if path.name == "清单.json":
+            raise OSError(28, "磁盘满了")
+        real(path, text, **kw)
+
+    monkeypatch.setattr(store, "write_text", broken)
+    with pytest.raises(InvalidInput, match="没存成"):
+        put(shelf, body="新的")
+    assert seen == ["SKILL.md", "清单.json"]
+    assert Shelf(root).get(made["id"])["body"] == "旧的"
+    assert len([x for x in root.iterdir() if x.is_dir()]) == 1
+
+
+@pytest.mark.parametrize("text", ["{坏的", '{"skills": [{"name": "听雪"}]}', '{"多的": 1}'])
+def test_a_broken_list_is_said_and_never_wiped(shelf, root, text):
+    made = put(shelf)
+    (root / "清单.json").write_text(text, encoding="utf-8")
+    for act in (shelf.listing, shelf.categories, lambda: put(shelf, "观火"), lambda: shelf.turn(made["id"], False)):
+        with pytest.raises(InvalidInput, match="清单坏了.*清单.json"):
+            act()
+    assert (root / "清单.json").read_text(encoding="utf-8") == text
+
+
+def test_a_missing_file_is_said(shelf, root):
+    made = put(shelf)
+    next(root.rglob("SKILL.md")).unlink()
+    with pytest.raises(InvalidInput, match="「听雪」的文件读不了"):
+        shelf.get(made["id"])
+
+
+def test_categories_are_the_ones_in_use_in_a_fixed_order(shelf):
+    for name, category in (("一", "我的"), ("二", ""), ("三", "仙侠"), ("四", "通用")):
+        put(shelf, name, category=category)
+    assert shelf.categories() == ["通用", "仙侠", "我的", "未分类"]
+    assert store.builtin_categories()[0] == "通用" and "我的模板" not in store.builtin_categories()
+
+
+def test_picking_one_that_cannot_be_used_says_why(shelf):
+    made = put(shelf)
+    shelf.edit(made["id"], name="观火")
+    assert shelf.pick(made["id"], "听雪") == {"id": made["id"], "name": "观火"}
+    shelf.turn(made["id"], False)
+    with pytest.raises(InvalidInput, match="「观火」停用着"):
+        shelf.pick(made["id"])
+    shelf.remove(made["id"])
+    with pytest.raises(InvalidInput, match="「观火」已经删掉了"):
+        shelf.pick(made["id"], "观火")

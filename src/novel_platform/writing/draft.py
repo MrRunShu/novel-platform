@@ -14,6 +14,7 @@ from langchain_core.tools import tool
 
 from novel_platform.jobs import Job
 from novel_platform.llm.client import ask, load_prompt, stream_text
+from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.planning.chapters import sync_outline
@@ -29,6 +30,7 @@ from novel_platform.storage import (
     proposals,
     refs,
 )
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import BLOCK, TARGET_WORDS
 from novel_platform.writing.desk import Desk
@@ -43,13 +45,15 @@ _log = logging.getLogger(__name__)
 
 @dataclass
 class Order:
-    """要写的一章。mode 是实际的写法：new 新写、continue 接着写、rewrite 重写。thought、looked 是停下以前已经想好的。"""
+    """要写的一章。mode 是实际的写法：new 新写、continue 接着写、rewrite 重写。
+    thought、looked、skills 是停下以前已经想好的，和想的时候用上的 Skill。"""
 
     mode: str
     chapter: dict
     idea: str = ""
     thought: str = ""
     looked: list[dict] = ()
+    skills: list[str] = ()
 
     @property
     def chapter_id(self) -> str:
@@ -73,8 +77,8 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
         going_on = order.mode == "continue"
         sync_outline(desk.job, desk.service, desk.card_id, order.chapter_id, desk.call, going_on=going_on)
         order.chapter = chapterstore.read_card_chapter(*desk.at, order.chapter_id)  # 那段话可能刚写出来
-        draft.material = _think(desk, order)
-        thinking = {"thought": draft.material.thought, "looked": draft.material.looked}
+        draft.material, draft.offer = _think(desk, order)
+        thinking = {"thought": draft.material.thought, "looked": draft.material.looked, "skills": draft.offer.used}
         desk.job.progress("writing", target_words=TARGET_WORDS, **thinking)
         _stream(desk, order, draft, pace)
         title, body = draft.parts()
@@ -89,14 +93,15 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
 # ---- 想 ----
 
 
-def _think(desk: Desk, order: Order) -> Material:
-    """动笔前先想一遍，返回带着打算的写章材料。接着写的、停下以前想过的，不再想第二遍。"""
+def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
+    """动笔前先想一遍，返回带着打算的写章材料，和记着用上了哪几个的 Skill。接着写的、停下以前想过的，不再想第二遍。"""
     work = chapterstore.read_work(*desk.at, order.chapter_id) if order.mode == "continue" else chapterstore.NEW_WORK
     thought = order.thought or work["thought"]
     looked = order.looked if order.thought else work["looked"]
+    offer = Offer(desk.service.skills, used=order.skills if order.thought else work["skills"])
     material = desk.material(order.chapter_id, idea=order.idea or work["idea"], thought=thought, looked=looked)
     if thought:
-        return material
+        return material, offer
 
     @tool
     def look_up(names: list[str]) -> str:
@@ -106,8 +111,9 @@ def _think(desk: Desk, order: Order) -> Material:
     look_up.handle_validation_error = True
     desk.job.progress("thinking")
     model = desk.model(Task.WRITING)
-    material.thought = ask(model, "chapter_think", material.text(), str.strip, block=BLOCK, tool=look_up)
-    return material
+    user, tools = joined(offer.section(), material.text()), [look_up, *offer.tools()]
+    material.thought = ask(model, "chapter_think", user, str.strip, block=BLOCK, tools=tools)
+    return material, offer
 
 
 # ---- 写 ----
@@ -161,6 +167,7 @@ class _Draft:
         self.raw = ""
         self.landed = False
         self.material: Material | None = None
+        self.offer: Offer | None = None
         self._stored = False
 
     def parts(self) -> tuple[str, str]:
@@ -191,7 +198,12 @@ class _Draft:
     def _replace_old(self) -> None:
         """第一次存盘，旧正文从这时起才不算数：没等到首字就停下的话，原章和跟着它的东西都原样不动。"""
         desk, material = self._desk, self.material
-        work = {"idea": material.idea, "thought": material.thought, "looked": material.looked}
+        work = {
+            "idea": material.idea,
+            "thought": material.thought,
+            "looked": material.looked,
+            "skills": self.offer.used,
+        }
         fields = {"update_error": "", "bundle": material.snapshot(), "work": {**chapterstore.NEW_WORK, **work}}
         if self._order.mode == "rewrite":  # 换成新写的正文了，不再是跟不上剧情的那一份
             fields["out_of_date"] = False
@@ -215,7 +227,7 @@ class _Draft:
 
 
 def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
-    user, splitter = draft.material.for_writing(), _TitleSplitter()
+    user, splitter = joined(draft.offer.full(), draft.material.for_writing()), _TitleSplitter()
     if order.mode == "continue":
         user, splitter = f"{user}\n\n## 接着写\n{_GO_ON}\n\n{order.chapter['body']}", None
 

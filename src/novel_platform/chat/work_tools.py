@@ -19,6 +19,7 @@ from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
 from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, drafts, ids, novels, refs, route
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills.offer import Offer
 from novel_platform.world import library
 from novel_platform.writing import ending, rework
 from novel_platform.writing.write_chapter import skip_update, start_writing
@@ -49,6 +50,7 @@ class ToolContext:
     said: str = ""
     quoted: str = ""
     seen: frozenset[str] | None = None  # 他发话时摆着的几份草稿的 id，None 是不知道、不查
+    offer: Offer | None = None  # 这一轮带着的 Skill，None 是不带
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
     def tool(self, not_done: str) -> Callable[[Callable], BaseTool]:

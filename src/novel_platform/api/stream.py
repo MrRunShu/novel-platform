@@ -56,6 +56,7 @@ class ChatIn(_PageIn):
     quote: QuoteIn | None = None
     modifier: ModifierIn | None = None
     notes: list[NoteIn] = Field(default_factory=list)
+    skill: str = Field("", max_length=_REF_MAX)  # 打「/」指定的 Skill 的 id，只管这一句；停用、删掉的是 400
 
     @field_validator("text")
     @classmethod
@@ -89,6 +90,7 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, svc: Svc) -> Itera
         modifier=modifier,
         notes=notes,
         retry=body.retry,
+        skill=body.skill,
     )
 
 

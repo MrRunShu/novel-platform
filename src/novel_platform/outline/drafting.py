@@ -14,18 +14,21 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm.client import ask
+from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
 from novel_platform.outline.material import Material
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing.write_chapter import KIND as WRITE
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
 KIND = "outline"  # 这种活在 jobs 表里的名字
+SKILLS = "skills"  # 草稿的 body 里记着用了哪几个 Skill 的那一格，不是作者能改的
 _BLOCK = "定阶段和章"
 _RETRIES = 2
 
@@ -76,20 +79,23 @@ def start(
     card_id: str,
     kind: str,
     label: str,
-    think: Callable[[BaseChatModel, list[str]], dict],
+    think: Callable[[BaseChatModel, list[str], Offer], dict],
     *,
     said: list[str],
     stage_id: str | None,
     again: dict,
 ) -> dict:
     """在后台起草，马上返回这件活。think 问模型、返回草稿的 body，模型写得不对、没留下的几样加进给它的那个清单；
+    它的第三样原样交给 question，用上了哪几个 Skill 由这里记进 body.skills，没用就没有这一格；
     存好以后 detail.draft_id 是草稿的 id，detail.dropped 是那几样，由对话里的交代告诉作者（chat/reports.py）。
     again 是 {act 是哪一种起草, given 它的参数}：停了、出错了照它再来一次，见 run.resume。"""
     model = service.model_for(novel_id, Task.PLOT, label)
 
     def work(job: Job) -> None:
-        dropped = []
-        body = think(model, dropped)
+        dropped, offer = [], Offer(service.skills)
+        body = think(model, dropped, offer)
+        if used := list(dict.fromkeys([*body.get(SKILLS, []), *offer.used])):  # 只换一格的，别的格子用过的还算
+            body = {**body, SKILLS: used}
         with job.saving(dropped=dropped) as detail, novels.session(service.root, novel_id) as s:
             detail["draft_id"] = drafts.put(s, card_id, kind, body, said=said, stage_id=stage_id)
 
@@ -103,10 +109,11 @@ def question(
     text: str,
     parse: Callable[[str, list[str] | None], Any],
     dropped: list[str],
+    offer: Offer,
     *,
     system: str | None = None,
 ):
-    """问一次。回答以前能点名看一轮全文。parse 收 (回复, 最后一次才有的 dropped)，见 parsing.read_loose。"""
+    """问一次，带上 Skill。回答以前能点名看一轮全文。parse 收 (回复, 最后一次才有的 dropped)，见 parsing.read_loose。"""
 
     @tool
     def look_up(names: list[str]) -> str:
@@ -117,12 +124,13 @@ def question(
     return ask(
         model,
         role,
-        text,
+        joined(offer.section(), text),
         lambda reply: parse(reply, None),
         _RETRIES,
         block=_BLOCK,
         system=system,
-        tool=look_up,
+        tools=[look_up, *offer.tools()],
+        looked=offer.again,
         lenient=lambda reply: parse(reply, dropped),
     )
 

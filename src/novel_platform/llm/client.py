@@ -2,7 +2,7 @@
 
 import logging
 from contextlib import closing
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -13,6 +13,7 @@ from novel_platform import stopping
 from novel_platform.config import PROMPTS_DIR
 from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm import test_input, trace
+from novel_platform.llm.context import joined
 from novel_platform.llm.usage import block_tag
 
 _log = logging.getLogger(__name__)
@@ -106,24 +107,25 @@ _LOOK_UPS = 4  # 一次提问里最多让模型查几回资料，一回可以查
 _ENOUGH = "查得够多了，不再给你看。照手上有的直接写出回答。"
 
 
-def _with_tool(model: BaseChatModel, messages: list, tool: BaseTool, *, tags: list[str], role: str) -> str:
-    """同 invoke_text，只是模型回答之前能用 tool 查资料。"""
+def _with_tools(model: BaseChatModel, messages: list, tools: Sequence[BaseTool], *, tags: list[str], role: str) -> str:
+    """同 invoke_text，只是模型回答之前能用 tools 查资料。"""
     messages, config = test_input.apply(role, messages), _config(tags, role)
-    config["metadata"][trace.TOOLS_KEY] = [convert_to_openai_tool(tool)]
+    config["metadata"][trace.TOOLS_KEY] = [convert_to_openai_tool(x) for x in tools]
     # 给模型绑工具会丢掉它身上带的回调，用量和轨迹靠那些回调
-    bound = model.bind_tools([tool]).with_config(getattr(model, "config", {}))
+    bound = model.bind_tools(list(tools)).with_config(getattr(model, "config", {}))
     for turn in range(_LOOK_UPS + 2):
         reply = _invoke(bound, messages, config)
         if not reply.tool_calls:
             if not reply.text:
                 raise LLMError(EMPTY_REPLY)
             return reply.text
-        messages = [*messages, reply, *(_look_up(tool, call, turn) for call in reply.tool_calls)]
+        messages = [*messages, reply, *(_look_up(tools, call, turn) for call in reply.tool_calls)]
     raise LLMError("模型一直在查资料，没有写出回答，请重试")
 
 
-def _look_up(tool: BaseTool, call: dict, turn: int) -> ToolMessage:
-    if turn < _LOOK_UPS and call["name"] == tool.name:
+def _look_up(tools: Sequence[BaseTool], call: dict, turn: int) -> ToolMessage:
+    tool = next((x for x in tools if x.name == call["name"]), None)
+    if turn < _LOOK_UPS and tool:
         return tool.invoke({**call, "type": "tool_call"})
     return ToolMessage(_ENOUGH, tool_call_id=call["id"], name=call["name"])
 
@@ -160,23 +162,25 @@ def ask(
     *,
     block: str = "",
     system: str | None = None,
-    tool: BaseTool | None = None,
+    tools: Sequence[BaseTool] = (),
+    looked: Callable[[], str] | None = None,
     lenient: Callable[[str], Any] | None = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问时把它上次写的原样还给它，指出哪几处不对，让它只改那几处：不给它看，它只能从头另编一份。原因也记一条日志。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
-    tool 是回答之前能用来查资料的一样工具，每查一回就多一次调用。
+    tools 是回答之前能用来查资料的几样工具，每查一回就多一次调用。
+    looked 返回到现在为止查到过、重问时要另外带上的，没有是空串：重问是从头另问一次，看不到上次查的。
     lenient 是最后一次回复改用它来读：再问也没有机会了，不合规矩的那几处丢掉，别的照收。
     所在的活被叫停时，正在等的这次调用当场断开，抛 Stopped。"""
     system = load_prompt(role) if system is None else system
     message = user
     for attempt in range(format_retries + 1):
         messages, tags = [SystemMessage(system), HumanMessage(message)], [block_tag(block)] if block else []
-        if tool is None:
-            reply = invoke_text(model, messages, tags=tags, role=role)
+        if tools:
+            reply = _with_tools(model, messages, tools, tags=tags, role=role)
         else:
-            reply = _with_tool(model, messages, tool, tags=tags, role=role)
+            reply = invoke_text(model, messages, tags=tags, role=role)
         try:
             return (lenient if lenient and attempt == format_retries else parse)(reply)
         except AgentOutputError as exc:
@@ -184,4 +188,5 @@ def ask(
             if attempt == format_retries:
                 raise
             _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
-            message = f"{user}{_LAST.format(reply=reply.strip())}\n\n上次输出不合格：{exc}\n{_AGAIN}"
+            again = joined(user, looked() if looked else "")
+            message = f"{again}{_LAST.format(reply=reply.strip())}\n\n上次输出不合格：{exc}\n{_AGAIN}"

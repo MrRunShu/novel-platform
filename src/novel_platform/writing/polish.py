@@ -11,6 +11,7 @@ from novel_platform.errors import AgentOutputError
 from novel_platform.llm.models import Task
 from novel_platform.storage import authors, chapterstore, issues, mdsections, novels, paragraphs, refs
 from novel_platform.storage.mdsections import bare
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing import bundle, check, review
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.facts import Facts
@@ -29,7 +30,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
     before = bundle.previous(*desk.at, chapter_id)
     earlier = chapterstore.read_card_chapters(*desk.at, before_id=chapter_id)
 
-    def look(bodies: dict[str, str]) -> list[dict]:
+    def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
         body = bodies[chapter_id]
         return check.chapter_problems(
             desk.model(Task.REVIEW),
@@ -39,6 +40,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
             earlier=[x["summary"] for x in earlier if x["summary"]],
             end_state=material.end_state,
             seen=seen,
+            offer=offer,
         )
 
     rounds = chapterstore.read_work(*desk.at, chapter_id)["rounds"]
@@ -52,9 +54,11 @@ def polish_stage(desk: Desk, stage_id: str, done: int) -> list[str]:
     """一个阶段的几章都写完了，连起来读一遍。done 是上次断掉以前已经改过几轮。"""
     chapters = [x for x in review.finished_chapters(*desk.at) if x["stage_id"] == stage_id]
     ids = [x["id"] for x in chapters]
-    left = _polish(
-        desk, STAGE, ids, lambda bodies: review.stage_problems(desk.model(Task.REVIEW), chapters, bodies), done=done
-    )
+
+    def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
+        return review.stage_problems(desk.model(Task.REVIEW), chapters, bodies, offer)
+
+    left = _polish(desk, STAGE, ids, look, done=done)
     with desk.job.saving():
         return _leave(desk, STAGE, ids, left)
 
@@ -65,9 +69,9 @@ def polish_card(desk: Desk, done: int) -> list[str]:
     ids = [x["id"] for x in chapters]
     raised: list[dict] = []
 
-    def look(bodies: dict[str, str]) -> list[dict]:
+    def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
         nonlocal raised
-        problems, raised = review.card_problems(desk.model(Task.REVIEW), *desk.at, chapters, bodies)
+        problems, raised = review.card_problems(desk.model(Task.REVIEW), *desk.at, chapters, bodies, offer)
         return problems
 
     left = _polish(desk, CARD, ids, look, done=done)
@@ -80,22 +84,25 @@ def _polish(
     desk: Desk,
     scope: str,
     chapter_ids: list[str],
-    look: Callable[[dict[str, str]], list[dict]],
+    look: Callable[[dict[str, str], Offer], list[dict]],
     *,
     done: int = 0,
     stuck: list[dict] = (),
 ) -> list[dict]:
-    """查一遍、改一轮，直到没有毛病、改不动了、或改满两轮；返回剩下的毛病。look 收 {章 id: 正文}。
+    """查一遍、改一轮，直到没有毛病、改不动了、或改满两轮；返回剩下的毛病。look 收 {章 id: 正文} 和带着的 Skill。
     done 是已经改过几轮，stuck 是以前几轮说改不了的。模型的回复怎么问都不合格时，这一层就查到这里，不挡后面的事。"""
     given_up = {bare(x["quote"]) for x in stuck}
     left: list[dict] = []
     while True:
         desk.job.progress("checking", scope=scope, round=done)
+        offer = Offer(desk.service.skills)
         try:
-            left = look({i: chapterstore.read_chapter(desk.root, desk.novel_id, i)["body"] for i in chapter_ids})
+            bodies = {i: chapterstore.read_chapter(desk.root, desk.novel_id, i)["body"] for i in chapter_ids}
+            left = look(bodies, offer)
         except AgentOutputError:
             _log.warning("检查没有得到能用的回复", exc_info=True)
             return [x for x in left if bare(x["quote"]) in given_up]
+        _note_checked(desk, scope, chapter_ids, offer.used)
         todo = [x for x in left if bare(x["quote"]) not in given_up or not x["quote"]]
         if not todo or done >= _ROUNDS:
             return left
@@ -105,6 +112,18 @@ def _polish(
         given_up |= {bare(x["quote"]) for each in changed for x in each["stuck"]}
         if not any(each["edits"] for each in changed):
             return left
+
+
+def _note_checked(desk: Desk, scope: str, chapter_ids: list[str], used: list[str]) -> None:
+    """检查用上了哪几个 Skill，查完马上记在看过的每一章上：没查出毛病的不会有 rounds，等改完再记就漏了。"""
+    if not used:
+        return
+    with desk.job.saving():
+        for chapter_id in chapter_ids:
+            work = _work(desk, chapter_id)
+            before = work["check_skills"].get(scope, [])
+            noted = {**work["check_skills"], scope: list(dict.fromkeys([*before, *used]))}
+            chapterstore.update_chapter(*desk.at, chapter_id, {"work": {**work, "check_skills": noted}})
 
 
 def _of(problems: list[dict], chapter_id: str) -> list[dict]:
@@ -117,7 +136,8 @@ def _revise_one(desk: Desk, scope: str, chapter_id: str, problems: list[dict], d
     who = paragraphs.written_by(desk.root, desk.novel_id, chapter)
     allowed = {i for i, x in enumerate(who) if x == "ai"}
     try:
-        found = revise(desk.model(Task.WRITING), desk.material(chapter_id), chapter["body"], problems, allowed=allowed)
+        given = {"allowed": allowed, "shelf": desk.service.skills}
+        found = revise(desk.model(Task.WRITING), desk.material(chapter_id), chapter["body"], problems, **given)
     except AgentOutputError:
         _log.warning("改稿没有得到能用的回复", exc_info=True)
         found = Revision()
@@ -128,6 +148,7 @@ def _revise_one(desk: Desk, scope: str, chapter_id: str, problems: list[dict], d
             "scope": scope,
             "thought": found.thought,
             "skills": found.skills,
+            "user_skills": found.user_skills,
             "problems": [{key: x[key] for key in kept} for x in problems],
             "edits": edits,
             "stuck": [{"quote": problems[n - 1]["quote"], "why": why} for n, why in found.stuck.items()],

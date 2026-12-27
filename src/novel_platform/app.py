@@ -33,6 +33,7 @@ from novel_platform.api import outline as api_outline
 from novel_platform.api import reading as api_reading
 from novel_platform.api import route as api_route
 from novel_platform.api import settings as api_settings
+from novel_platform.api import skills as api_skills
 from novel_platform.api import stages as api_stages
 from novel_platform.api import storage as api_storage
 from novel_platform.api import volumes as api_volumes
@@ -47,6 +48,7 @@ from novel_platform.llm.models import Models
 from novel_platform.llm.test_input import DryRun
 from novel_platform.service import Service
 from novel_platform.storage.app_settings import KeyringStore, SettingsStore
+from novel_platform.userskills.store import FOLDER, Shelf
 
 # ---- 应用工厂 ----
 
@@ -138,7 +140,7 @@ def _start(s: Settings) -> tuple[Service, BookPlace]:
     except errors.InvalidInput:  # 设置文件坏了，或钥匙串用不了：检索不可用，写作照常
         _log.warning("读不了设置或密钥，技巧检索没装上", exc_info=True)
     root, place = locate(s, store)
-    return Service(root, models), place
+    return Service(root, models, Shelf(store.beside(FOLDER))), place
 
 
 def create_app(service: Optional[Service] = None) -> FastAPI:
@@ -162,6 +164,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_meta.router)
     app.include_router(api_settings.router)
     app.include_router(api_storage.router)
+    app.include_router(api_skills.router)
     app.include_router(api_jobs.router)
     app.include_router(api_route.router)
     app.include_router(api_chapter_plans.router)

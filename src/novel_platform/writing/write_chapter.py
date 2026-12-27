@@ -8,7 +8,8 @@
 
 活的 detail：
   todo 是还要做的 [{mode, chapter_id, idea}]，头一项是正在做的；rest 是做完它们还接不接着写剩下的；auto 是完全不问；relay 是写完接不接着往下做
-  chapter_id、position、mode、target_words 是正在写的那一章；thought、looked 是它动笔前想好的；scope、round 是在查哪一层、改过几轮
+  chapter_id、position、mode、target_words 是正在写的那一章；thought、looked、skills 是它动笔前想好的、用上的 Skill；
+  scope、round 是在查哪一层、改过几轮
   wrote / total 是写完几章、一共几章；notes 是要告诉作者的话
   done 是写完的每一章 [{chapter_id, position, title, chars, change_id, proposed, summary, over_limit}]
   停止、出错时另有 chars（这一章已写的字数）、change_id（记过改动才有）
@@ -30,6 +31,7 @@ from novel_platform.storage import cardstore, changelog, changes, chapterstore, 
 from novel_platform.storage import jobs as store
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills import chosen
 from novel_platform.writing import polish, review
 from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
 from novel_platform.writing.check import HARD_LIMIT, han_count
@@ -79,7 +81,7 @@ def _order(service: "Service", novel_id: str, card_id: str, item: dict) -> Order
             raise InvalidInput("这一章还没写，请用写这一章，不是续写或重写")
         if mode == "continue" and chapter["status"] != chapterstore.PARTIAL:
             raise InvalidInput("这一章已经写完，不能接着写")
-    thinking = {key: item[key] for key in ("thought", "looked") if item.get(key)}
+    thinking = {key: item[key] for key in ("thought", "looked", "skills") if item.get(key)}
     return Order(mode, chapter, (item.get("idea") or "").strip(), **thinking)
 
 
@@ -112,6 +114,7 @@ def _write_one(desk: Desk, order: Order, pace: Pace) -> dict:
             round=0,
             thought=order.thought,
             looked=list(order.looked),
+            skills=list(order.skills),
             chars=len(written) if order.mode == FINISH else 0,
             change_id=change.id if order.mode == FINISH else None,
         )
@@ -341,7 +344,8 @@ def _work_through(
         job.progress(todo=todo)
         if item["mode"] in _SCOPES:
             desk = Desk(job, service, card_id, trace.Job(f"连读{_SCOPES[item['mode']]}"), auto)
-            notes += _review(desk, item)
+            with chosen.scope(None):  # 作者指定的是写那几章用的，连读只给名单
+                notes += _review(desk, item)
         else:
             order = _order(service, job.novel_id, card_id, item)
             if done and done[-1]["chapter_id"] == order.chapter_id:  # 刚写完的章还算没写完：再写只会重复
@@ -376,7 +380,8 @@ def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
         elif chapter["status"] == chapterstore.PARTIAL:
             now = {**now, "mode": "continue"}
         elif chapter["story_synced"] and not chapter["out_of_date"]:
-            now = {**now, "thought": detail.get("thought", ""), "looked": detail.get("looked", [])}
+            thinking = {"thought": "", "looked": [], "skills": []}
+            now |= {key: detail.get(key, empty) for key, empty in thinking.items()}
     todo = [now, *later] if now else []
     same = {"rest": detail["rest"], "auto": detail["auto"], "relay": detail.get("relay", "")}
     return start_writing(service, novel_id, card_id, todo, **same, before=detail)

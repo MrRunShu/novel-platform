@@ -6,6 +6,7 @@
             last_ 开头的说的是上一个阶段：写完时主角什么样、最后怎么收的尾、目标的结果，定下来时存进上一张，头一个阶段都是空串；
             given 是提过又换掉的转折点
   给已经定下的阶段提一个转折点（草稿的 stage_id 不空）  {turns: [新提的这一个], why, given}
+用过 Skill 的另有一格 skills，见 drafting.start。
 """
 
 from typing import TYPE_CHECKING, Literal
@@ -24,6 +25,7 @@ from novel_platform.storage import cardstore, changes, drafts, novels, refs, rou
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.mdsections import bare
 from novel_platform.storage.route_cells import OUTCOMES, SLOW, STAGE_PACES, StageCells, check
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing import ending
 
 if TYPE_CHECKING:
@@ -33,6 +35,7 @@ _MOST_REFS = 2
 _LAST = {"last_after": "after", "last_ending": "ending", "last_outcome": "outcome"}  # 草稿里的格 -> 上一张阶段卡上的格
 _TITLES = {k: x.title for k, x in StageCells.model_fields.items()}
 _TITLES |= {"last_after": "上一阶段写完时", "last_ending": "上一阶段的结尾", "last_outcome": "上一阶段的目标"}
+_NOT_CELLS = {"why", "given", drafting.SKILLS}  # 草稿里记着、又不是阶段卡上的格子的
 _NO_TURN_WHEN_SLOW = "舒缓的阶段不设转折点。要设，先把节奏改成平稳或紧凑"
 
 
@@ -70,7 +73,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", edits
     said = opinions(old["said"] if old else [], wish)
     given = _all_turns(old["body"]) if old else []
 
-    def think(model: BaseChatModel, dropped: list[str]) -> dict:
+    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
         m = material.read(service.root, novel_id, card_id)
         text = joined(
             m.text,
@@ -90,7 +93,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", edits
                 cells["turns"] = []
             return {"before": _before(cells), **cells, "given": given}
 
-        return drafting.question(model, "stage_card", m, text, parse, dropped)
+        return drafting.question(model, "stage_card", m, text, parse, dropped, offer)
 
     again = {"act": drafts.STAGE, "given": {"wish": wish, "edits": edits}}
     return drafting.start(
@@ -115,7 +118,7 @@ def _how_it_went(x: _Stage, dropped: list[str] | None) -> dict:
 def _his_cells(edits: dict | None, body: dict) -> dict:
     """他在卡上改过的几格，对过的。合不合格和定下来时一样看；是不是在结束这张故事卡，重来时用不上。"""
     edits = {k: v for k, v in (edits or {}).items() if k != "finish"}
-    if unknown := edits.keys() - (body.keys() - {"why", "given"}):
+    if unknown := edits.keys() - (body.keys() - _NOT_CELLS):
         raise InvalidInput(f"阶段卡上没有这几格：{'、'.join(sorted(unknown))}")
     last = check(StageCells, {_LAST[k]: v for k, v in edits.items() if k in _LAST})
     mine = check(StageCells, {k: v for k, v in edits.items() if k not in _LAST})
@@ -177,7 +180,7 @@ def another_turn(
     given = list(dict.fromkeys([*(_all_turns(old["body"]) if old else []), *(x["text"] for x in body["turns"])]))
     known = list(dict.fromkeys([*given, *(x["text"] for x in cells["turns"])]))
 
-    def think(model: BaseChatModel, dropped: list[str]) -> dict:
+    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
         m = material.read(service.root, novel_id, card_id)
         text = joined(
             m.text,
@@ -189,7 +192,7 @@ def another_turn(
         def parse(reply: str, dropped: list[str] | None) -> _Turn:
             return read_loose(_Turn, reply, "转折点", dropped)
 
-        found = drafting.question(model, "stage_turn", m, text, parse, dropped)
+        found = drafting.question(model, "stage_turn", m, text, parse, dropped, offer)
         if not found.text:
             raise InvalidInput("没有想出像样的转折点。可以说一句想要什么样的，再提一次")
         turns = _as_turns([found.text])
@@ -227,7 +230,7 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
     另返回 job：整张卡连读的活，不用读是 None。"""
     body, answer = found["body"], dict(answer)
     finish = answer.pop("finish", False)
-    if unknown := answer.keys() - (body.keys() - {"why", "given"}):
+    if unknown := answer.keys() - (body.keys() - _NOT_CELLS):
         raise InvalidInput(f"阶段卡上没有这几格：{'、'.join(sorted(unknown))}")
     if finish:
         return _finish(service, novel_id, found, answer)
@@ -239,7 +242,7 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         if found["stage_id"]:
             added = _add_turns(s, found["stage_id"], answer.get("turns", body["turns"]))
             return {"change_id": change.id, "said": "；".join(added)}
-        cells = {k: v for k, v in body.items() if k != "given"} | answer
+        cells = {k: v for k, v in body.items() if k not in _NOT_CELLS} | answer
         if "before" not in answer:
             cells["before"] = _before(cells)
         went = _went(cells)

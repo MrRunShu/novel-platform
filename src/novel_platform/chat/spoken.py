@@ -22,6 +22,9 @@ SETTLED = re.compile(
 SKIPPED = re.compile(r"不用?(再)?(记|管|理)|别(记|管|理)|跳过|往下|继续|接着|算了|直接")
 ENDED = re.compile(r"完|结束|到(这|此)|收尾|告一段落|收了|下一?个?阶段|打住")
 
+USING = re.compile(r"(?<![不别没])(?<!不要)(?<!不想)(?<![别不]再)(?:用|照|按|选|换|要|来|使)")
+_HEARD_LEAST = 2  # 只说了名字的开头几个字，至少这么多才算
+
 _YES = {"好", "好的", "行", "可以", "嗯", "嗯嗯", "对", "中", "成", "ok", "定", "就它", "没问题", "是", "是的"}
 _TAIL = re.compile(r"[吧啊呀呢啦了呗嘛哈]+$")
 _NOT_BEFORE = re.compile(r"(不|别|没|不要|不想|先别|先不|不是|还没)(就|说|要|想)?$")
@@ -67,3 +70,30 @@ def check(words: str, said: str, meaning: re.Pattern, what: str) -> None:
         unsure = unsure or _PRAISE.search(after) or _ASKING.search(after)
     if unsure or any(_NOT_BEFORE.search(x[0]) or _ASKING.search(x[2]) or _PRAISE.search(x[2]) for x in around):
         raise InvalidInput(f"听着他还没说定要{what}：可能是在问、只是夸一句，或说完又改了口。先问他一句，不要替他定")
+
+
+def named(words: str, said: str, names: list[str], what: str) -> list[str]:
+    """他要用 names 里的哪一个，words 是 AI 抄的他说的那几个字；说得像好几个就都返回，一个都不像是空的。
+    words 对不上他这句话、听着没说定，同 check。光说一个名字也算（多半是在答「你说的是哪一个」）。"""
+    plain = {x: _plain(x) for x in names}
+    alone = "|".join(re.escape(x) for x in plain.values() if x)
+    check(words, said, re.compile(f"{USING.pattern}|^(?:{alone})$") if alone else USING, what)
+    heard = _plain(words)
+    after = [heard[m.end() :] for m in USING.finditer(heard)] or [heard]
+    whole = [x for x in names if plain[x] and plain[x] in heard]
+    whole = [x for x in whole if not any(plain[x] != plain[y] and plain[x] in plain[y] for y in whole)]
+    if whole:
+        found = [x for x in whole if any(y.startswith(plain[x]) for y in after)] or whole
+        # words 里连着后半句一起抄了的，check 看不出后半句是在问还是改了口
+        rest = [_plain(said).rpartition(plain[x])[2] for x in found]
+        if any(_ASKING.search(y) or _TAKEN_BACK.search(y) for y in rest):
+            raise InvalidInput(f"听着他还没说定要{what}：可能是在问，或说完又改了口。先问他一句，不要替他定")
+        return found
+    like = {x: max(_begins_in(y, plain[x]) for y in after) for x in names}
+    most = max(like.values(), default=0)
+    return [x for x, n in like.items() if n == most] if most >= _HEARD_LEAST else []
+
+
+def _begins_in(text: str, name: str) -> int:
+    """text 开头最多几个字是 name 里连着的一段。"""
+    return next((n for n in range(min(len(text), len(name)), 0, -1) if text[:n] in name), 0)

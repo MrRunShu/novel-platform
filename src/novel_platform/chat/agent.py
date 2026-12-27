@@ -14,6 +14,7 @@
   started {job_id, kind, label}（一件大活开始了，进度从后台活的事件流看）；
   card {type, title, options, ..., id}（问作者一件事，回答时带上 id；随后是 done）；
   skill_read {names}（搜过写作技巧：历史里只显示一行小字，不含技巧原文）；
+  skill_used {names, chosen?}（AI 用上了作者装的哪几个 Skill；chosen 是作者嘴上指定的那一个 {id, name}）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 不在回复里、由程序随时放进历史的几种（tell）：report（一件大活做完的交代，见 reports）、done（答过的一件待处理）、
@@ -28,9 +29,9 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Optional
 
@@ -43,6 +44,7 @@ from novel_platform.chat import page as pages
 from novel_platform.chat.page import Page
 from novel_platform.chat.reports import chapter_row, report_of
 from novel_platform.chat.running import RunningReply
+from novel_platform.chat.skill_tools import skill_tools
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
 from novel_platform.errors import Conflict, InvalidInput, NovelPlatformError
@@ -53,13 +55,15 @@ from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.stopping import Stopped, stop_on
 from novel_platform.storage import activity, card_names, changes, chat_sessions, drafts, novels, refs, transcript, turns
+from novel_platform.userskills import chosen
+from novel_platform.userskills.offer import Offer
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "聊天"
 _PROMPT = "chat_system"
-_HISTORY_EVENTS = ("changed", "started", "skill_read", "asked", "confirm")  # 刷新页面后还要看到的事件
+_HISTORY_EVENTS = ("changed", "started", "skill_read", "skill_used", "asked", "confirm")  # 刷新页面后还要看到的事件
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
 _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
@@ -81,13 +85,19 @@ class _Said:
     def text(self) -> str:
         return self.message.additional_kwargs["chat"]["text"]
 
+    @property
+    def skill(self) -> dict | None:
+        """他这句话指定用哪个 Skill {id, name}。"""
+        return self.message.additional_kwargs["chat"].get(chosen.KEY)
+
 
 @dataclass(frozen=True)
 class _Answer:
     """作者对停着的那张卡的回答。message 是记下来的 ask_user 的结果；它的 id 就是回答那一行：回答之后 AI 写的东西
-    记在它头上（分叉后两边共有提问那句，记在那句上就退不掉）。"""
+    记在它头上（分叉后两边共有提问那句，记在那句上就退不掉）。skill 是引出这张卡的那句话指定的。"""
 
     message: ToolMessage
+    skill: dict | None = None
 
 
 def _event(name: str, **data) -> dict:
@@ -206,8 +216,14 @@ class ChatManager:
         )
         return estimate_tokens(load_prompt(_PROMPT)) + estimate_tokens(shown)
 
+    def _skill_tokens(self, offer: Offer) -> int:
+        """这一轮带的 Skill 在对话以外又占多少：临时加上的一段，和取它的工具。没有是 0。"""
+        tools = skill_tools(ToolContext(self._service, "", Page(pages.WORLD), offer=offer))
+        shown = json.dumps(loop.defined(tools), ensure_ascii=False) if tools else ""
+        return estimate_tokens(offer.section()) + estimate_tokens(shown)
+
     def _budget(self) -> compress.Budget:
-        """聊天回复能用多少；没有能用的模型时抛 LLMError。"""
+        """聊天回复能用多少，Skill 占的没算在内；没有能用的模型时抛 LLMError。"""
         limits = self._service.models.info(Task.CHAT)
         name = f"{limits.provider}/{limits.model}"
         return compress.Budget(limits.compact_at, limits.full_at, self._fixed_tokens, name)
@@ -278,23 +294,25 @@ class ChatManager:
         novel_id: str,
         session_id: str,
         model,
-        budget: compress.Budget,
+        budget: Callable[[], compress.Budget],
+        offer: Offer,
         reply: RunningReply,
         config: dict,
     ):
-        """loop.run 的 window：太长就压缩（边界记进会话文件）。只改交给模型的那份。"""
+        """loop.run 的 window：太长就压缩（边界记进会话文件），再临时带上 Skill。只改交给模型的那份。
+        budget 每次现算：作者嘴上指定了一个，这一轮后面占的就不一样了。"""
         root = self._service.root
         # 总结也是这一轮的调用：用量、掐断、轨迹跟着走
         summarize = compress.summarizer(
-            model.with_config(callbacks=config["callbacks"], metadata={trace.SESSION_KEY: session_id}), budget.full_at
+            model.with_config(callbacks=config["callbacks"], metadata={trace.SESSION_KEY: session_id}), budget().full_at
         )
 
         def window(messages: list) -> tuple[list, bool]:
             cache = transcript.branch(root, novel_id, session_id).compaction
-            shown, new = compress.fit(messages, cache, summarize, budget)
+            shown, new = compress.fit(messages, cache, summarize, budget())
             if new:
                 reply.write(lambda: transcript.compacted(root, novel_id, session_id, new))
-            return shown, bool(new)
+            return memory.with_section(shown, offer.section()), bool(new)
 
         return window
 
@@ -328,7 +346,7 @@ class ChatManager:
                 turn_id = turn.message.id
             else:
                 turn_id = self._turn_id(novel_id, session["id"], turn.message, reply)
-            with activity.working(novel_id), turns.during(session["id"], turn_id):
+            with activity.working(novel_id), turns.during(session["id"], turn_id), chosen.scope(turn.skill):
                 try:
                     pending, produced = yield from self._turn(novel_id, page, session, turn, reply)
                     if not (produced or pending or reply.stopped):
@@ -369,7 +387,14 @@ class ChatManager:
         def record(message) -> None:  # 停止时已经当场收尾的回复，什么都不再记
             reply.write(lambda: transcript.append(root, novel_id, session_id, message))
 
-        model, budget = self._service.models.get(Task.CHAT), self._budget()
+        model, limits, offer = self._service.models.get(Task.CHAT), self._budget(), Offer(self._service.skills)
+        now = limits  # 最近一次调用按多少算的
+
+        def budget() -> compress.Budget:
+            nonlocal now
+            now = replace(limits, fixed=limits.fixed + self._skill_tokens(offer))
+            return now
+
         usage, tracer = self._service.callbacks_for(novel_id, model)
         seen = self._drafts(novel_id)  # 他发话时摆着的；以后换过的那一份他没看过
         config = {
@@ -391,17 +416,19 @@ class ChatManager:
 
         def record_reply(message) -> None:
             if isinstance(message, AIMessage):
-                message.additional_kwargs["spent"] = budget.spent()
+                message.additional_kwargs["spent"] = now.spent()
             record(message)
 
         said = (turn.text, turn.quote[1] if turn.quote else "") if isinstance(turn, _Said) else (turn.message.text, "")
         return (
             yield from loop.run(
                 model,
-                build_tools(ToolContext(self._service, novel_id, page, *said, may_act=reply.start_tool, seen=seen)),
+                build_tools(
+                    ToolContext(self._service, novel_id, page, *said, may_act=reply.start_tool, seen=seen, offer=offer)
+                ),
                 load_prompt(_PROMPT),
                 history=history,
-                window=self._window(novel_id, session_id, model, budget, reply, config),
+                window=self._window(novel_id, session_id, model, budget, offer, reply, config),
                 record=record_reply,
                 reply=reply,
                 config=config,
@@ -494,18 +521,24 @@ class ChatManager:
         notes: Optional[list[tuple[str, str]]] = None,
         *,
         retry: bool = False,
+        skill: str = "",
     ) -> Iterator[dict]:
         """作者在 page_scope 这个页面上、对 session_id 这个对话说一句话。入口校验和占位在调用时就做完
         （路由因此能在开流前返回 400/404/409），之后才开始迭代。
         quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。
         对话里还停着一张问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
-        retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。"""
+        retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。
+        skill 是他打「/」指定的那个 Skill 的 id，只管这一句和它引出的活；停用、删掉的抛 InvalidInput。重试时照记下的那句话，不看它。"""
         session, page = self._check_session(novel_id, session_id), self._page(novel_id, page_scope)
         said = self._said(novel_id, text, quote, modifier, notes or [])
+        picked = {"id": skill} if skill else None
         if retry:
             recorded = memory.messages_of(self._recorded(novel_id, session_id))
             if (known := memory.retried_message_id(recorded, said.text)) is not None:
                 said.message.id = known  # 记过的那一句：接着它跑，不再记一条
+                picked = memory.skill_of(recorded)
+        if picked:
+            said.message.additional_kwargs["chat"][chosen.KEY] = self._service.skills.pick(**picked)
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         return self._start(novel_id, page, session, said, name_from=None if session["title"] else text)
 
@@ -532,7 +565,8 @@ class ChatManager:
         """回答当前停着的问题卡：key 是选项的 key、own（自己写，字在 text）或 skip，和待处理是同一种回答。
         page_scope 是回答时作者所在的页面；card_id 是页面上那张卡的 id：和现在停着的对不上就拒绝（另一个标签页里的旧卡）。"""
         session, page = self._check_session(novel_id, session_id), self._page(novel_id, page_scope)
-        waiting = self._waiting_card(self._recorded(novel_id, session_id))
+        recorded = self._recorded(novel_id, session_id)
+        waiting = self._waiting_card(recorded)
         if waiting is None or waiting[1]["id"] != card_id:
             raise Conflict(_STALE_CARD)
         call_id, card = waiting  # 和 history 给页面的是同一张
@@ -544,7 +578,9 @@ class ChatManager:
             artifact=[_event("asked", title=card["title"], answer=words or inbox.SKIPPED)],
             id=str(uuid.uuid4()),
         )
-        return self._start(novel_id, page, session, _Answer(note), answered=(card_id, note))
+        skill = memory.skill_of(recorded)
+        turn = _Answer(note, self._service.skills.pick(**skill) if skill else None)
+        return self._start(novel_id, page, session, turn, answered=(card_id, note))
 
     def stop(self, novel_id: str, session_id: str) -> dict:
         """停掉这个对话正在进行的回复。返回 {stopped: 有没有停到东西, busy: 是否还在收尾（有个工具正在做，做完才停）}。"""
@@ -621,7 +657,8 @@ class ChatManager:
             return 0
         try:
             budget = self._budget()
-        except NovelPlatformError:  # 没有能用的模型：历史照样要看得到
+            budget = replace(budget, fixed=budget.fixed + self._skill_tokens(Offer(self._service.skills)))
+        except NovelPlatformError:  # 没有能用的模型、Skill 的清单坏了：历史照样要看得到
             budget = compress.Budget(0, 0, self._fixed_tokens)
         return compress.used_tokens(messages, cache, budget)
 
