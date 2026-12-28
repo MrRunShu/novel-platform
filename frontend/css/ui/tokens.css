@@ -91,6 +91,8 @@
   --ui-map-away-bg: #EEF6F4;
   --ui-map-away-hover: #DFF0EC;
   --ui-map-away-line: #9CCAC4;
+  --ui-map-tip: #C9A227;       /* AI 提议改图的虚线 */
+  --ui-map-tip-ink: #5E4510;
 
   /* 字 */
   --ui-font: 'Noto Sans SC', system-ui, sans-serif;       /* 界面 */

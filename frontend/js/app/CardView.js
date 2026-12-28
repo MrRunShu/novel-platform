@@ -46,9 +46,11 @@ export default {
     });
     const chapterOf = (id) => raw.value.route.chapters.find((c) => c.id === id);
 
-    // ---- 审过的每一次：看着审核页签时才读，后台审着就跟着变 ----
-    const reviewed = use(() => (view.value.tab === "inbox" && !chapterId.value && cardId.value ? book.reviews(cardId.value) : null));
-    const reviews = computed(() => ({ data: reviewed.value?.data || null, error: reviewed.value?.error || "", slot: book.jobOf(reviewOwner(cardId.value)) }));
+    // ---- 审过的每一次：图上要画正在审、审过的记号，一直读着 ----
+    let kept = null; // 上次打开这张卡时读的：图不能拿它当「现在」，不然离开时错过的会从头放一遍
+    watch(cardId, (id) => (kept = id ? book.reviews(id).data : null), { immediate: true, flush: "sync" });
+    const reviewed = use(() => cardId.value && book.reviews(cardId.value));
+    const reviews = computed(() => ({ data: reviewed.value?.data || null, error: reviewed.value?.error || "", stale: !!kept && reviewed.value?.data === kept, slot: book.jobOf(reviewOwner(cardId.value)) }));
 
     const act = computed(() => cardActions(book, cardId.value, () => ({ ...raw.value, job: job.value })));
     // 删一章是真的删掉，先问

@@ -13,7 +13,7 @@ import ui_kit
 pytest.importorskip("playwright.sync_api")
 
 PAGE = "/tests/ui_gallery_stageroute/"
-CASES = 25  # 演示页上一共摆了几种情况
+CASES = 36  # 演示页上一共摆了几种情况
 MOVE = 600  # 撑开的动画走完
 TAP = 300  # 点一下以后要等一会儿，看是不是双击
 
@@ -230,3 +230,165 @@ def test_nothing_moves_when_the_system_asks_for_less_motion(show):
     case.locator(".sr-hit").nth(2).click()
     assert case.locator(".sr-close").count() == 1  # 不等动画，当场就撑开了
     assert case.locator(".sr-dot--next").evaluate("(e) => getComputedStyle(e).animationName") == "none"
+
+
+# ---- 审核 ----
+
+LIT = ".sr-dot--lit"
+STAGE2 = {"from": 10, "to": 26, "stage": "s2"}
+
+
+def audit(g, case: str, **over) -> None:
+    """后台来了新的一份：这一次审到哪了。"""
+    g.page.evaluate(
+        "([name, over]) => { window.__scenes[name].reviews = [window.__reviewOf(over)]; }", [case, {**STAGE2, **over}]
+    )
+
+
+def test_a_review_opens_its_stretch_lights_it_up_and_puts_the_map_back(show):
+    g, case = show("audit")
+    audit(g, "audit")
+    g.page.wait_for_timeout(MOVE)
+    case.locator(LIT).nth(16).wait_for()  # 通读：整段一起亮，不装作查到了第几章
+    bar = case.locator(".sr-audit")
+    assert "第 1 轮，最多 3 轮" in bar.inner_text() and "正在通读第 10～26 章" in bar.inner_text()
+    g.shot("路线图_通读", case)
+
+    # 一下子改好两章、又审完了：一章一章亮过去，记号跟着落下
+    audit(g, "audit", state="done", round=1, fixes=[[14, 1], [21, 1]], opinions=[15])
+    bar.get_by_text("第 14 章改好了：长剑写成了短刀").wait_for()
+    assert case.locator(LIT).all_inner_texts() == ["14"]
+    assert case.locator(".sr-flag").all_inner_texts() == ["✓", "!"]
+    assert bar.get_by_text("停", exact=True).count() == 0  # 活已经做完了，没有可停的
+    bar.get_by_text("第 21 章改好了").wait_for()
+    g.page.wait_for_timeout(MOVE)
+    assert ui_kit.inside(case.locator("[data-chapter=c21]").bounding_box(), case.locator(".sr-map").bounding_box())
+    case.locator(".sr-legend").wait_for()
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(".sr-dot--done").count() == 0  # 原来是合着的，合回去
+
+    seal = case.locator(".sr-seal")
+    assert "审过" in seal.inner_text()
+    seal.click()
+    assert last(g) == ["review", "v1"]
+    assert case.locator(".sr-panel").count() == 0
+
+
+def test_a_review_does_not_pull_the_author_away(show):
+    g, case = show("audit")
+    case.locator(".sr-hit").first.click()  # 正看着第一段
+    g.page.wait_for_timeout(MOVE)
+    audit(g, "audit")
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(".sr-dot--done").count() == 4
+    assert case.locator(".sr-audit").count() == 1
+    # 自己点开正审着的那一段，就接着跟
+    case.locator(".sr-hit").nth(1).click()
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(LIT).count() == 17
+    # 拖了图：不再跟着挪，审完也停在这里
+    page, moved = g.page, case.locator(".sr-map__in")
+    box = case.locator(".sr-map").bounding_box()
+    page.mouse.move(box["x"] + 400, box["y"] + 250)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 300, box["y"] + 250, steps=4)
+    page.mouse.up()
+    here = moved.bounding_box()["x"]
+    audit(g, "audit", state="done", round=1, fixes=[[25, 1]])
+    case.locator(".sr-legend").wait_for()
+    page.wait_for_timeout(MOVE)
+    assert abs(moved.bounding_box()["x"] - here) < 1
+    assert case.locator(".sr-dot--done").count() == 17
+
+
+def test_stopping_and_skipping_a_review(show):
+    g, case = show("audit")
+    audit(g, "audit")
+    g.page.wait_for_timeout(MOVE)
+    case.get_by_role("button", name="停", exact=True).click()
+    assert last(g) == ["stop-review", "j-v1"]
+    assert case.get_by_role("button", name="正在停…").is_disabled()
+    case.get_by_role("button", name="直接看结果").click()
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(LIT).count() == 0 and case.locator(".sr-dot--done").count() == 0
+    assert case.locator(".sr-audit").count() == 1  # 还在审，顶上照写
+    audit(g, "audit", state="stopped", round=1, fixes=[[14, 1]])
+    case.locator(".sr-audit").wait_for(state="detached")
+    assert case.locator(".sr-speck").count() == 1
+
+
+def test_small_sizes_only_say_a_review_is_running(show):
+    g, case = show("auditlow")
+    audit(g, "auditlow")
+    assert "正在审" in case.locator(".sr-audit").inner_text()
+    assert case.locator(".sr-low__lit").count() == 1 and case.locator(".sr-map").count() == 0
+    g, case = show("auditoff")
+    audit(g, "auditoff", step="revising", at=14)
+    g.page.wait_for_timeout(1600)
+    assert "正在改第 14 章" in case.locator(".sr-audit").inner_text()
+    assert case.locator(".sr-map, .sr-low").count() == 0
+
+
+def test_a_review_of_forty_chapters_opens_them_all(show):
+    g, case = show("auditlong")
+    audit(g, "auditlong", **{"from": 1, "to": 40})
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(LIT).count() == 39  # 转折点是大菱形
+    audit(g, "auditlong", **{"from": 1, "to": 40, "step": "revising", "at": 38})
+    case.get_by_text("正在改第 38 章").wait_for()
+    g.page.wait_for_timeout(MOVE)
+    assert ui_kit.inside(case.locator("[data-chapter=c38]").bounding_box(), case.locator(".sr-map").bounding_box())
+    # 只合上看着的这一截
+    case.locator(".sr-close").last.click()
+    case.locator(".sr-bar__title").hover()  # 鼠标挪开，别留下说明的小框
+    g.page.wait_for_timeout(MOVE)
+    assert 0 < case.locator(".sr-dot--done").count() < 39
+
+
+@pytest.mark.parametrize("name", ["tips", "tipsshut", "tipscrowd", "tipscrowdshut"])
+def test_proposals_are_drawn_and_every_one_can_be_clicked(show, name):
+    g, case = show(name)
+    marks = case.locator("[data-proposal]")
+    assert marks.count() == (8 if name == "tipscrowdshut" else 4)
+    for mark in marks.all():
+        mark.click()
+        assert last(g) == ["tip", mark.get_attribute("data-proposal")]
+    assert case.locator(".sr-tipmark--on").count() == 1
+    g.shot(f"路线图_{name}", case)
+
+
+def test_no_review_animation_when_the_system_asks_for_less_motion(show):
+    g, case = show("audit")
+    g.page.emulate_media(reduced_motion="reduce")
+    audit(g, "audit")
+    assert "正在通读" in case.locator(".sr-audit").inner_text()
+    assert case.locator(LIT).count() == 0 and case.locator(".sr-dot--done").count() == 0
+    audit(g, "audit", state="done", round=1, fixes=[[14, 1]])
+    assert case.locator(".sr-audit").count() == 0
+    assert case.locator(".sr-speck").count() == 1
+
+
+def test_chapters_from_before_reviews_are_not_a_review_and_skipped_ones_stay_dark(show):
+    g, case = show("audit")
+    old = """() => { const o = window.__reviewOf({ id: "old", from: 1, to: 9, state: "done" });
+        window.__scenes.audit.reviews = [{ ...o, why: "old", reason: "升级以前写的" }]; }"""
+    g.page.evaluate(old)
+    g.page.wait_for_timeout(300)
+    assert case.locator(".sr-audit, .sr-seal").count() == 0
+    g.page.evaluate("""() => { const v = window.__reviewOf({ from: 10, to: 26, stage: "s2" });
+        window.__scenes.audit.reviews = [{ ...v, skipped: [{ chapter_id: "c12", no: 12, title: "" }] }]; }""")
+    case.locator(LIT).nth(15).wait_for()
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(LIT).count() == 16
+    assert "12" not in case.locator(LIT).all_inner_texts()
+
+
+def test_a_review_already_running_when_the_map_appears_is_followed(show):
+    g, case = show("auditlive")
+    case.locator(LIT).wait_for()
+    case.locator(".sr-rule__open").nth(1).click()  # 看着阶段卡：图停在这里，不再跟着走
+    audit(g, "auditlive", state="done", round=1, fixes=[[25, 1]])
+    case.locator(".sr-legend").wait_for()
+    g.page.wait_for_timeout(MOVE)
+    assert case.locator(".sr-panel").count() == 1
+    assert case.locator(".sr-dot--done").count() == 17

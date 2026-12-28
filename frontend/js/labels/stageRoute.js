@@ -77,6 +77,26 @@ export const STAGE_ROUTE = {
   lowNow: { writing: (n) => `正在写第 ${n} 章`, broken: (n) => `断在第 ${n} 章`, done: (n) => `在看第 ${n} 章`, empty: (n) => `在看第 ${n} 章` },
 };
 
+// 审核在路线图上的几样：顶上那一条、审过的记号、提议改图的虚线
+export const ROUTE_REVIEW = {
+  skip: "直接看结果",
+  skipTip: "不看动画，直接看结果",
+  landed: (no, why) => `第 ${no} 章改好了${why ? `：${why}` : ""}`,
+  passed: "审过",
+  passedTip: "这一段审过了。点了翻到那一次的意见",
+  fixedTip: "AI 在这一章改过小毛病",
+  waitingTip: (n) => `有 ${n} 件等你定`,
+  propose: "提议",
+  tip: {
+    add: (_, what) => `加一章${what ? `：${what}` : ""}`,
+    drop: ([no]) => `删掉第 ${no} 章`,
+    merge: ([from, to]) => `${span(from, to)}合成一章`,
+    turn: ([no]) => `第 ${no} 章立成转折点`,
+  },
+  short: { add: "加", drop: "删", merge: "合", turn: "转" },
+  tipTip: (text) => `AI 的提议：${text}。还没改，点了在下面和右边看这一条；点「采纳」，图才变`,
+};
+
 export const STAGE_PANEL = {
   label: "旁边看的一小块",
   nth: (n) => `第 ${n} 章`,
