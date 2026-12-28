@@ -81,6 +81,7 @@ ROLES += (
 ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
 ROLES += ("stage_card", "stage_turn", "chapter_ideas", "turning_point", "chapter_brief", "newcomers")
 ROLES += ("chat_title", "chat_system", "skill_category")
+ROLES += ("recall_ask", "recall_check")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
 TASKS = ("改完能降到 3000 字以内的长章", "改完仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
@@ -336,6 +337,8 @@ def reply_for(role: str, user: str) -> str:
             if TASKS[1] in user
             else _chapter("短章", 800)
         )
+    if role in ("recall_ask", "recall_check"):
+        return _json({"问话": ["他头一回翻开手册时看见了什么"]})
     if role == "chapter_think":
         return "（假模型）先接住上一章，再让他翻开手册，末了听见有人敲门。"
     if role == "chapter_check":

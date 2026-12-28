@@ -13,6 +13,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
+from novel_platform import recall
 from novel_platform.jobs import Job
 from novel_platform.llm.client import ask, load_prompt, stream_text
 from novel_platform.llm.models import Task
@@ -31,6 +32,7 @@ from novel_platform.storage import (
     refs,
 )
 from novel_platform.userskills.offer import Offer
+from novel_platform.writing import recall_ask
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import BLOCK, TARGET_WORDS
 from novel_platform.writing.desk import Desk
@@ -47,13 +49,14 @@ _log = logging.getLogger(__name__)
 @dataclass
 class Order:
     """要写的一章。mode 是实际的写法：new 新写、continue 接着写、rewrite 重写。
-    thought、looked、skills_taken 是停下以前已经想好的，和想的时候用上的 Skill。"""
+    thought、looked、recalled、skills_taken 是停下以前已经想好的，和想的时候查过、搜到、用上的。"""
 
     mode: str
     chapter: dict
     idea: str = ""
     thought: str = ""
     looked: list[dict] = ()
+    recalled: list[dict] = ()
     skills_taken: list[dict] = ()
 
     @property
@@ -80,7 +83,7 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
         order.chapter = chapterstore.read_card_chapter(*desk.at, order.chapter_id)  # 那段话可能刚写出来
         draft.material, draft.offer = _think(desk, order)
         _tell_lost(desk, draft.offer.drop_lost())
-        thinking = {"thought": draft.material.thought, "looked": draft.material.looked, **_used(draft.offer)}
+        thinking = {**_thinking(draft.material), **_used(draft.offer)}
         desk.job.progress("writing", target_words=TARGET_WORDS, **thinking)
         _stream(desk, order, draft, pace)
         title, body = draft.parts()
@@ -98,11 +101,15 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
 def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
     """动笔前先想一遍，返回带着打算的写章材料，和记着用上了哪几个的 Skill。接着写的、停下以前想过的，不再想第二遍。"""
     work = chapterstore.read_work(*desk.at, order.chapter_id) if order.mode == "continue" else chapterstore.NEW_WORK
-    thought = order.thought or work["thought"]
-    looked = order.looked if order.thought else work["looked"]
+    if order.thought:
+        given = {"thought": order.thought, "looked": order.looked, "recalled": order.recalled}
+    else:
+        given = {key: work[key] for key in ("thought", "looked", "recalled")}
+    # 停下的这段时间里，他可能挪了卡、删了章
+    given["recalled"] = recall.still_before(desk.root, desk.novel_id, order.chapter_id, given["recalled"])
     offer = desk.offer(taken=order.skills_taken if order.thought else work["skills_taken"])
-    material = desk.material(order.chapter_id, idea=order.idea or work["idea"], thought=thought, looked=looked)
-    if thought:
+    material = desk.material(order.chapter_id, idea=order.idea or work["idea"], **given)
+    if material.thought:
         return material, offer
 
     @tool
@@ -110,12 +117,23 @@ def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
         """看几样设定的全文。names 照抄「其他设定」名单上的名字，一次可以看几样。"""
         return material.look_up(names)
 
-    look_up.handle_validation_error = True
+    @tool
+    def look_back(words: list[str]) -> str:
+        """去更早的章里搜原文。words 每项写一件想知道的事，用当时正文里会写到的词，一次可以搜几件。"""
+        return material.look_back(words)
+
+    look_up.handle_validation_error = look_back.handle_validation_error = True
     desk.job.progress("thinking")
+    material.look_back(recall_ask.questions(desk, material))
     model = desk.model(Task.WRITING)
-    given = {"block": BLOCK, "tools": [look_up], "offer": offer}
+    given = {"block": BLOCK, "tools": [look_up, look_back], "offer": offer}
     material.thought = ask(model, "chapter_think", material.text(), str.strip, **given)
     return material, offer
+
+
+def _thinking(material: Material) -> dict:
+    """想的时候定下的几格，记在活和章上，接着写时要。"""
+    return {"thought": material.thought, "looked": material.looked, "recalled": material.recalled}
 
 
 # ---- 写 ----
@@ -216,8 +234,7 @@ class _Draft:
         desk, material = self._desk, self.material
         work = {
             "idea": material.idea,
-            "thought": material.thought,
-            "looked": material.looked,
+            **_thinking(material),
             **_used(self.offer),
         }
         work |= chapterstore.kept_work(*desk.at, self._order.chapter_id)

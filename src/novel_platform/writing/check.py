@@ -12,6 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from novel_platform import recall
 from novel_platform.config import PROMPTS_DIR
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask, load_prompt
@@ -173,13 +174,14 @@ def chapter_problems(
     facts: Facts,
     body: str,
     *,
+    recalled: list[recall.Passage],
     previous: dict | None,
     earlier: list[str],
     end_state: str,
     seen: str,
     offer: Offer,
 ) -> list[dict]:
-    """刚写好的一章里的毛病，要紧的在前。previous 是上一章；earlier 是这张卡前面各章的概述；
+    """刚写好的一章里的毛病，要紧的在前。recalled 是为了对这一章的说法去前文里搜到的；previous 是上一章；earlier 是这张卡前面各章的概述；
     seen 是写章的人看得到的全部文字：交出去的毛病里不会有他没看过的秘密。"""
     chapter_id = facts.chapter["id"]
     user = joined(
@@ -187,6 +189,7 @@ def chapter_problems(
         section("停在", end_state),
         section("这一章里会发生的变化", bulleted(facts.planned())),
         section("前面几章讲了什么", bulleted(earlier)),
+        section("前文里相关的原文", recall.render(recalled)),
         section("上一章", f"{previous['title']}\n\n{previous['body']}".strip() if previous else ""),
         section("人物和设定（这一章开始前的样子）", facts.settings),
         section("谁知道什么", bulleted(facts.known())),

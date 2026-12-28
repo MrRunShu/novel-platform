@@ -37,6 +37,12 @@ def stop_on(signal: threading.Event) -> Iterator[None]:
         _signal.reset(token)
 
 
+def check() -> None:
+    """不经过 invoke / stream 的慢事，做完一截调一次：被叫停了就抛 Stopped。"""
+    if (signal := _signal.get()) and signal.is_set():
+        raise Stopped
+
+
 _loop: asyncio.AbstractEventLoop | None = None
 _loop_lock = threading.Lock()
 

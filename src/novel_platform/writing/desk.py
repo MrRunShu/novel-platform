@@ -52,8 +52,8 @@ class Desk:
         return self.service.book_skills.offer(self.novel_id, taken)
 
     def material(self, chapter_id: str, **thinking) -> Material:
-        """这一章的写章材料；不给 thinking（idea、thought、looked）就用章上存着的那份。"""
+        """这一章的写章材料；不给 thinking（idea、thought、looked、recalled）就用章上存着的那份。"""
         if not thinking:
             work = chapterstore.read_work(*self.at, chapter_id)
-            thinking = {key: work[key] for key in ("idea", "thought", "looked")}
+            thinking = {key: work[key] for key in ("idea", "thought", "looked", "recalled")}
         return Material(*self.at, chapter_id, **thinking)

@@ -8,7 +8,7 @@
 
 import sys
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -256,6 +256,22 @@ def chapter_numbers(root: Path, novel_id: str) -> dict[str, int]:
     """章 id -> 全书第几章，只含占章号的章。"""
     with novels.session(root, novel_id) as s:
         return {chapter_id: n for n, (_, chapter_id) in enumerate(Timeline(s).chapters, 1)}
+
+
+def written_before(root: Path, novel_id: str, chapter_id: str) -> tuple[dict | None, Iterable[dict]]:
+    """故事里排在这一章前面、写完了的章：(上一章, 更早的，从近到远)，不管在不在卷里；形状同 chapterstore.read_card_chapters。
+    没有上一章是 None。别的卡只算已认可的。更早的用到哪一章才读到哪张卡：只要上一章的，不用读整本书。"""
+    chapters = _back_from(root, novel_id, chapter_id)
+    return next(chapters, None), chapters
+
+
+def _back_from(root: Path, novel_id: str, chapter_id: str) -> Iterator[dict]:
+    card_id = chapterstore.read_chapter(root, novel_id, chapter_id)["card_id"]
+    near = chapterstore.read_card_chapters(root, novel_id, card_id, before_id=chapter_id)
+    yield from (x for x in reversed(near) if x["status"] == chapterstore.DONE)
+    for card in reversed(approved_cards_before(root, novel_id, card_id)):
+        chapters = chapterstore.read_card_chapters(root, novel_id, card["id"])
+        yield from (x for x in reversed(chapters) if x["status"] == chapterstore.DONE)
 
 
 def approved_cards_before(root: Path, novel_id: str, card_id: str) -> list[dict]:

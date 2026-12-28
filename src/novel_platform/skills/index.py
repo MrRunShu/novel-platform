@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from novel_platform.skills import library
+from novel_platform.stopping import Stopped
 
 _log = logging.getLogger(__name__)
 
@@ -33,68 +34,89 @@ class IndexUnavailable(Exception):
 _embed_documents: Callable[[list[str]], list[list[float]]] | None = None
 _embed_query: Callable[[str], list[float]] | None = None
 _identity = ""  # 向量模型的名字：换了模型，旧向量和新向量不能放在一起比
-_failed_at: float | None = None
+_installed = 0  # 装上、卸下过几回
 _lock = threading.Lock()  # 多个请求线程同时进来，只建一次索引
 
 
 def set_embedder(
     embed_documents: Callable[[list[str]], list[list[float]]], embed_query: Callable[[str], list[float]], identity: str
 ) -> None:
-    global _embed_documents, _embed_query, _identity, _failed_at
-    _embed_documents, _embed_query, _identity, _failed_at = embed_documents, embed_query, identity, None
+    global _embed_documents, _embed_query, _identity, _installed
+    _embed_documents, _embed_query, _identity, _installed = embed_documents, embed_query, identity, _installed + 1
 
 
 def clear_embedder() -> None:
-    global _embed_documents, _embed_query, _identity, _failed_at
-    _embed_documents, _embed_query, _identity, _failed_at = None, None, "", None
+    global _embed_documents, _embed_query, _identity, _installed
+    _embed_documents, _embed_query, _identity, _installed = None, None, "", _installed + 1
 
 
 def has_embedder() -> bool:
     return _embed_documents is not None
 
 
-def _guarded(call: Callable, *args):
-    """调一次向量接口。没配、或刚失败过（还在 RETRY_AFTER 内）直接抛 IndexUnavailable；调失败了记下时间再抛。"""
-    global _failed_at
-    if call is None:
-        raise IndexUnavailable("没有配置向量化器（要连接 Google Gemini）")
-    if _failed_at is not None and time.monotonic() - _failed_at < RETRY_AFTER:
-        raise IndexUnavailable("向量接口刚失败过，稍后再试")
-    try:
-        return call(*args)
-    except Exception as exc:  # 接口会抛什么取决于背后的库和网络，这里统一当作「不可用」
-        _failed_at = time.monotonic()
-        raise IndexUnavailable(f"向量接口调用失败：{exc}") from exc
+def identity() -> str:
+    """现在用的向量模型的名字；存下来的向量要记着它，换了模型就不能用了。"""
+    return _identity
 
 
-def _unusable(message: str) -> IndexUnavailable:
-    """向量接口返回的东西不对（形状不规整、个数不对、维数对不上）：和接口调不通一样记下时间，等 RETRY_AFTER 再试，
-    不然每次检索都重新花钱建一遍同样会失败的索引。"""
-    global _failed_at
-    _failed_at = time.monotonic()
-    return IndexUnavailable(message)
+class Access:
+    """用向量接口的一处。失败后的等待期各处记各处的：前文没变成向量，不该让技巧也跟着找不了。换了接口就不用再等。"""
+
+    def __init__(self) -> None:
+        self._failed: tuple[int, float] | None = None  # 装的是第几个接口时失败的，什么时候
+
+    def documents(self, texts: list[str], dim: int | None = None) -> np.ndarray:
+        """一批资料的向量，一行一个；dim 是每行该有几个数，不给就不管。用不了抛 IndexUnavailable，embed_query 也是。"""
+        raw = self._guarded(_embed_documents, texts)
+        try:
+            matrix = np.asarray(raw, dtype=np.float32)
+        except (ValueError, TypeError) as exc:  # 各条向量长度不一样时 numpy 会抛 ValueError
+            raise self._unusable(f"向量接口返回的文档向量形状不规整：{exc}") from exc
+        if matrix.ndim != 2 or matrix.shape[0] != len(texts) or matrix.shape[1] == 0:
+            raise self._unusable(f"向量接口返回的文档向量形状是 {matrix.shape}，应是 ({len(texts)}, 维数)")
+        if not np.isfinite(matrix).all():
+            raise self._unusable("向量接口返回的文档向量里有的不是数")
+        if dim is not None and matrix.shape[1] != dim:
+            raise self._unusable(f"文档向量是 {matrix.shape[1]} 维，query 向量是 {dim} 维")
+        return matrix
+
+    def query(self, text: str) -> np.ndarray:
+        """拿去搜的一句话的向量。"""
+        raw = self._guarded(_embed_query, text)
+        try:
+            vector = np.asarray(raw, dtype=np.float32)
+        except (ValueError, TypeError) as exc:
+            raise self._unusable(f"向量接口返回的 query 向量形状不规整：{exc}") from exc
+        if vector.ndim != 1 or vector.size == 0:
+            raise self._unusable(f"向量接口返回的 query 向量形状是 {vector.shape}，应是一维")
+        return vector
+
+    def _guarded(self, call: Callable | None, given):
+        """调一次向量接口。没配、或刚失败过（还在 RETRY_AFTER 内）直接抛 IndexUnavailable；调失败了记下时间再抛。"""
+        if call is None:
+            raise IndexUnavailable("没有配置向量化器（要连接 Google Gemini）")
+        if self._failed and self._failed[0] == _installed and time.monotonic() - self._failed[1] < RETRY_AFTER:
+            raise IndexUnavailable("向量接口刚失败过，稍后再试")
+        try:
+            return call(given)
+        except Stopped:
+            raise
+        except Exception as exc:  # 接口会抛什么取决于背后的库和网络，这里统一当作「不可用」
+            raise self._unusable(f"向量接口调用失败：{exc}") from exc
+
+    def _unusable(self, message: str) -> IndexUnavailable:
+        """返回的东西不对（形状不规整、个数不对、维数对不上），和接口调不通一样记下时间，等 RETRY_AFTER 再试，
+        不然每次检索都重新花钱建一遍同样会失败的索引。"""
+        self._failed = _installed, time.monotonic()
+        return IndexUnavailable(message)
 
 
-def _as_matrix(raw, rows: int) -> np.ndarray:
-    """接口返回的文档向量 -> rows 行的二维矩阵；长短不齐、不是二维、行数不对都当作不可用。"""
-    try:
-        matrix = np.asarray(raw, dtype=np.float32)
-    except (ValueError, TypeError) as exc:  # 各条向量长度不一样时 numpy 会抛 ValueError
-        raise _unusable(f"向量接口返回的文档向量形状不规整：{exc}") from exc
-    if matrix.ndim != 2 or matrix.shape[0] != rows or matrix.shape[1] == 0:
-        raise _unusable(f"向量接口返回的文档向量形状是 {matrix.shape}，应是 ({rows}, 维数)")
-    return matrix
+_skills = Access()
 
 
 def embed_query(text: str) -> np.ndarray:
-    raw = _guarded(_embed_query, text)
-    try:
-        vector = np.asarray(raw, dtype=np.float32)
-    except (ValueError, TypeError) as exc:
-        raise _unusable(f"向量接口返回的 query 向量形状不规整：{exc}") from exc
-    if vector.ndim != 1 or vector.size == 0:
-        raise _unusable(f"向量接口返回的 query 向量形状是 {vector.shape}，应是一维")
-    return vector
+    """拿去搜技巧的一句话的向量。"""
+    return _skills.query(text)
 
 
 def _read_cache(path: Path, stamp: tuple, ids: list[str], dim: int | None) -> np.ndarray | None:
@@ -148,9 +170,7 @@ def ensure(root: Path, skills: list[library.Skill], *, dim: int | None = None, w
         cached = _read_cache(path, stamp, ids, dim)  # 等锁期间别的线程可能已经建好了
         if cached is not None:
             return cached
-        vectors = _as_matrix(_guarded(_embed_documents, [s.search_text for s in skills]), len(skills))
-        if dim is not None and vectors.shape[1] != dim:
-            raise _unusable(f"文档向量是 {vectors.shape[1]} 维，query 向量是 {dim} 维")
+        vectors = _skills.documents([s.search_text for s in skills], dim)
         _write_cache(path, stamp, ids, vectors)
         return vectors
     finally:

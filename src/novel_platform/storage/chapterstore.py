@@ -337,7 +337,7 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
         return chapter_row(s, card_id, chapter_id).bundle
 
 
-# 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。
+# 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；recalled 是那时搜到的前文 [recall.Passage]；checked 是这一章自己的检查和修改做完了没有。
 # skills 是想和写时用上了作者装的哪几个 Skill，skills_taken 是接着写时要的 [{id, name, files}]，见 Offer.taken；check_skills 是检查时用上的 {scope: [名字]}，没用上的 scope 没有这一项。
 # checks 是写完查过哪几样 [{what, found 查出几处, left 留下几处, failed 没查成}]，见 writing/check.py 的 tally。
 # names 是开写前他点过头的新名字 [{name, what}]；left 是那段话装得太满、拆开以后留给后面几章的话。这两格重写也留着，见 kept_work。
@@ -349,6 +349,7 @@ NEW_WORK = {
     "idea": "",
     "thought": "",
     "looked": [],
+    "recalled": [],
     "checked": False,
     "checks": [],
     "rounds": [],

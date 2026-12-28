@@ -10,6 +10,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from novel_platform import recall
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
@@ -34,6 +35,7 @@ _TITLES = {
     "skill": "写作技巧",
     "settings": "相关设定",
     "roster": "其他设定（每样一句话）",
+    "recalled": "前文里相关的原文",
     "previous": "上一章",
     "spec": "这次要写",
     "title": "章名",
@@ -47,6 +49,9 @@ _TITLES = {
     "idea": "作者的要求",
 }
 
+_MOST_RECALLED = 10  # 一章最多攒几块前文，没实测过：给多了，写的人会忙着照应旧事
+_RECALLED_ENOUGH = "前文已经够了，不再给你搜。照手上有的想。"
+
 
 class Material:
     def __init__(
@@ -59,11 +64,13 @@ class Material:
         idea: str = "",
         thought: str = "",
         looked: list[dict] = (),
+        recalled: list[recall.Passage] = (),
     ) -> None:
         """idea 是作者这次的要求；thought、looked 是动笔前想好的打算、
-        那时查过全文的设定 [{ref, name}]。"""
+        那时查过全文的设定 [{ref, name}]；recalled 是那时搜到的前文。"""
         self._book, self._card_id = (root, novel_id), card_id
         self.idea, self.thought, self.looked = idea, thought, list(looked)
+        self.recalled = list(recalled)
         self.chapter = chapterstore.read_card_chapter(root, novel_id, card_id, chapter_id)
         with novels.session(root, novel_id) as s:
             self._route = route.look(s, card_id)
@@ -93,6 +100,26 @@ class Material:
             self._settings = self._read_settings(s)
         missing = [f"名单上没有「{x}」。" for x in names if x not in {y["name"] for y in found}]
         return "\n\n".join([*filter(None, [self._settings.text([x["ref"] for x in found])]), *missing])
+
+    def look_back(self, queries: list[str]) -> str:
+        """去前文里搜，返回这一回搜到的，给模型看。搜到过的，动笔时照样给；攒满了，先到的留着，后面的不要。"""
+        if len(self.recalled) >= _MOST_RECALLED:
+            return _RECALLED_ENOUGH
+        found = recall.find(*self._book, self.chapter["id"], queries)
+        new = [x for x in found if x not in self.recalled]
+        kept = new[: _MOST_RECALLED - len(self.recalled)]
+        self.recalled = sorted([*self.recalled, *kept], key=recall.place)
+        shown = recall.render([x for x in found if x in self.recalled]) or "前文里没有搜到。"
+        return joined(shown, _RECALLED_ENOUGH if len(kept) < len(new) else "")
+
+    def gist(self) -> str:
+        """这一章的大概，想去前文里问什么时看：上一章只说概述，设定每样一句话，给了全文的也在内。"""
+        last = self._previous_chapter
+        return joined(
+            section("名单（每样一句话）", "\n".join(_roster_line(x, self._previous) for x in self._settings.roster())),
+            section("上一章", f"{last['title']}：{last['summary']}" if last and last["summary"] else ""),
+            self.text("story", "end_state"),
+        )
 
     def sections(self, *keys: str) -> list[dict]:
         """[{key, title, text}]，空的不出现；keys 是只要哪几段，不给是全部。"""
@@ -128,6 +155,7 @@ class Material:
             "roster": lambda: "\n".join(
                 _roster_line(x, self._previous) for x in self._settings.roster() if x["ref"] not in self._chosen
             ),
+            "recalled": lambda: recall.render(self.recalled),
             "previous": lambda: self._previous,
             "spec": lambda: f"{LENGTH}，最多不超过 {HARD_LIMIT}。",
             "title": lambda: chapter["title"],
@@ -152,8 +180,12 @@ class Material:
         return self.chapter["end_state"].strip() if self.chapter["story_synced"] else ""
 
     @cached_property
+    def _previous_chapter(self) -> dict | None:
+        return previous(*self._book, self.chapter["id"])
+
+    @property
     def _previous(self) -> str:
-        return _whole(previous(*self._book, self._card_id, self.chapter["id"]))
+        return _whole(self._previous_chapter)
 
     # ---- 技巧 ----
 
@@ -194,14 +226,6 @@ def _whole(chapter: dict | None) -> str:
     return f"{chapter['title']}\n\n{chapter['body'].strip()}" if chapter else ""
 
 
-def previous(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict | None:
-    """故事里排在这一章前面、最近写完的一章：先找这张卡里的，没有就往前找别的卡的（按故事的先后，不管在不在卷里）。"""
-
-    def last_done(card: str, before_id: str | None = None) -> dict | None:
-        chapters = chapterstore.read_card_chapters(root, novel_id, card, before_id=before_id)
-        return next((c for c in reversed(chapters) if c["status"] == chapterstore.DONE), None)
-
-    if found := last_done(card_id, chapter_id):
-        return found
-    earlier = reversed(timeline.approved_cards_before(root, novel_id, card_id))
-    return next((found for card in earlier if (found := last_done(card["id"]))), None)
+def previous(root: Path, novel_id: str, chapter_id: str) -> dict | None:
+    """故事里排在这一章前面、最近写完的一章。"""
+    return timeline.written_before(root, novel_id, chapter_id)[0]

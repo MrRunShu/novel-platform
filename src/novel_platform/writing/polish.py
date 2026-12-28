@@ -11,13 +11,14 @@ from functools import partial
 
 from sqlalchemy.orm import Session
 
+from novel_platform import recall
 from novel_platform.errors import AgentOutputError, LLMError, NotFound
 from novel_platform.llm.models import Task
 from novel_platform.storage import authors, chapterstore, issues, mdsections, novels, paragraphs, refs, reviews
 from novel_platform.storage.mdsections import bare
 from novel_platform.storage.timeline import Timeline
 from novel_platform.userskills.offer import Offer
-from novel_platform.writing import bundle, check, review, route_ideas
+from novel_platform.writing import bundle, check, recall_ask, review, route_ideas
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.facts import Facts
 from novel_platform.writing.revise import Revision, revise
@@ -32,8 +33,11 @@ _log = logging.getLogger(__name__)
 def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
     """刚写好的一章。返回要写进交代的话。"""
     material = desk.material(chapter_id)
-    seen = material.text("settings", "roster", "previous", "story", "thought", "idea")
-    before = bundle.previous(*desk.at, chapter_id)
+    seen = material.text("settings", "roster", "recalled", "previous", "story", "thought", "idea")
+    before = bundle.previous(desk.root, desk.novel_id, chapter_id)
+    written = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
+    asked = recall_ask.questions(desk, material, written)
+    recalled = recall.find(desk.root, desk.novel_id, chapter_id, asked)  # 改几轮都用这一份：改的只是几句话
     earlier = chapterstore.read_card_chapters(*desk.at, before_id=chapter_id)
 
     rounds = [x for x in chapterstore.read_work(*desk.at, chapter_id)["rounds"] if x["scope"] == CHAPTER]
@@ -46,6 +50,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
             desk.model(Task.REVIEW),
             Facts(*desk.at, chapter_id, body),
             body,
+            recalled=recalled,
             previous=before,
             earlier=[x["summary"] for x in earlier if x["summary"]],
             end_state=material.end_state,

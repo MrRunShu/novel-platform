@@ -15,6 +15,8 @@ MARK = "【测试补充，不属于这本书】"
 # 想看写章的提示词，写完用 GET .../requests?chapter=<章id> 看真发出去的那一份。
 NO_DRY_RUN_ROLES = frozenset(
     {
+        "recall_ask",
+        "recall_check",
         "chapter_think",
         "chapter_write",
         "chapter_title",

@@ -98,6 +98,7 @@ SIDES = {
     "chapter_brief": brief_reply,
     "newcomers": '{"新的": []}',
 } | dict.fromkeys(("chapter_check", "card_check"), NO_PROBLEMS)
+SIDES |= dict.fromkeys(("recall_ask", "recall_check"), '{"问话": []}')  # 不用去前文里找
 
 
 class FakeChat(FakeListChatModel):
