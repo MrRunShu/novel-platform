@@ -783,6 +783,19 @@ class Newcomers(Base):
     created: Mapped[str] = mapped_column(Text, default="")
 
 
+class BookSkill(Base):
+    """这本书加载过的一个 Skill。读写都在 bookskills.py。撤销、退回都不碰它（changelog 不记这张表）。"""
+
+    __tablename__ = "book_skills"
+
+    skill_id: Mapped[str] = mapped_column(Text, primary_key=True)  # 装在全软件那一份清单里的 id，那边可能已经删了
+    name: Mapped[str] = mapped_column(Text)  # 加载时的名字：装的那一份删掉了，还说得出是哪一个
+    loaded_by: Mapped[str] = mapped_column(Text)  # 取值见 bookskills
+    dropped: Mapped[bool] = mapped_column(Boolean, default=False)  # 作者去掉了：留着这一行，别的谁都不许再加回来
+    told: Mapped[str] = mapped_column(Text, default="")  # 用不了了，已经告诉过他的原因；又能用了就清空
+    added: Mapped[str] = mapped_column(Text, default="")
+
+
 class PageEdit(Base):
     """作者在页面上直接动手的一次改动，AI 读到了没有。读写都在 page_edits.py。撤销、退回都不碰它（changelog 不记这张表）。"""
 

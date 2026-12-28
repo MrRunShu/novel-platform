@@ -195,10 +195,12 @@ class Blending:
             templates = self._templates(plan, s)
             mine = [x["name"] for x in Sheet(s).entries.values() if x["mine"]]
         model = self.model_for(job.novel_id, Task.WORLD)
+        offer = self.opening.skills.offer(job.novel_id)
         job.progress("定骨架", stage=1)
-        plan = {**plan, **readable("出方案", lambda: blend_plan.think(model, background, templates, plan))}
+        plan = {**plan, **readable("出方案", lambda: blend_plan.think(model, background, templates, plan, offer))}
         job.progress("合写要换的几类", stage=2)
-        plan = {**plan, **readable("合写", lambda: blend_plan.spell_out(model, background, templates, plan, mine))}
+        filled = readable("合写", lambda: blend_plan.spell_out(model, background, templates, plan, mine, offer))
+        plan = {**plan, **filled}
         with job.saving(), novels.session(self.root, job.novel_id) as s:
             novels.get_book(s, job.novel_id).blend_plan = {**plan, "at": READY}
 
@@ -286,18 +288,16 @@ class Blending:
         wanted = blend_plan.wanted(plan, templates, names, known, systems)
         asked = [{"name": n, "purpose": purpose} for n, purpose in batch.items()]
         model, powers = self.model_for(job.novel_id, Task.WORLD), not batch
-        return readable(
-            label,
-            lambda: build.write(
-                model, background, wanted, asked, known=list(known), powers=powers, agreed=agreed, ladder=ladder
-            ),
-        )
+        given = {"known": list(known), "powers": powers, "agreed": agreed, "ladder": ladder}
+        offer = self.opening.skills.offer(job.novel_id)
+        return readable(label, lambda: build.write(model, background, wanted, asked, **given, offer=offer))
 
     def _check(self, job: Job, background: str, now: Sheet, refs: list[str], hints: list[str]) -> list[dict]:
         job.progress("检查有没有对不上的地方")
         changed = [{"ref": ref} for ref in refs]
         model = self.model_for(job.novel_id, Task.WORLD)
-        return readable("检查", lambda: check.find(model, background, now, changed, hints=hints))
+        offer = self.opening.skills.offer(job.novel_id)
+        return readable("检查", lambda: check.find(model, background, now, changed, offer=offer, hints=hints))
 
     def _rehearse(self, novel_id: str, lay: Callable[[], list[str]]) -> tuple[list[str], Sheet]:
         """先铺一遍看铺完是什么样，再整个退掉：查打架要看铺完的，而查完之前书不能变。"""

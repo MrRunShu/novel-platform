@@ -7,7 +7,7 @@ const MB = 1024 * 1024;
 const SIZE_MAX = 20; // MB。和后端一样：太大的传到一半会被掐断，那时只看得到「连不上」，所以先在这里说清
 const COUNT_MAX = 500;
 
-// 作者装的写作 Skill，全软件一份：{ skills: [{ id, name, when, category, on, from_where }], categories 真有 Skill 的, builtin_categories 自带的,
+// 作者装的写作 Skill，全软件一份：{ skills: [{ id, name, when, category, use 用在哪, on, from_where }], categories 真有 Skill 的, builtin_categories 自带的,
 //   recommended 跟着软件放的推荐 [{ id, name, when, category, added 装过没有 }], sorting AI 正在归类的那几个的 id }
 export const skills = resource(() => api("GET", "/skills"));
 
@@ -18,6 +18,17 @@ watch(() => skills.data, (now) => {
   clearTimeout(again);
   if (now?.sorting.length) again = setTimeout(skills.load, SORTING_MS);
 });
+
+// 一本书在用的几个：{ skills: [{ id, name, use 用在哪, by 谁加载的 author｜auto｜ai, why 现在为什么用不了 }] }；drop(id) 去掉一个
+export function bookSkills(bookId) {
+  const root = `/novels/${encodeURIComponent(bookId)}/skills`;
+  const it = resource(() => api("GET", root));
+  it.drop = async (id) => {
+    await api("DELETE", `${root}/${encodeURIComponent(id)}`);
+    await it.load();
+  };
+  return it;
+}
 
 const at = (id, tail = "") => `/skills/${encodeURIComponent(id)}${tail}`;
 async function changed(work) {

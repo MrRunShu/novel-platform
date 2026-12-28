@@ -153,7 +153,8 @@ def ask_review(
     user: str,
     bodies: dict[str, str],
     tool: BaseTool | None = None,
-    offer: Offer | None = None,
+    *,
+    offer: Offer,
 ) -> tuple[list[dict], dict]:
     """问一次审核，返回 (问题, 整份回复)。原句引不到的重问一次，还引不到就丢掉那一条。
     offer 是带着的 Skill：只多给它看的角度，类别和格式照旧由 parse 查。"""
@@ -163,10 +164,7 @@ def ask_review(
         return read_problems(data, bodies, strict=strict), data
 
     system = f"{load_prompt(role)}{load_prompt('check_rules')}"
-    given = {"system": system, "tools": [tool] if tool else [], "lenient": partial(parse, strict=False)}
-    if offer:
-        user = joined(offer.section(), user)
-        given |= {"tools": [*given["tools"], *offer.tools()], "looked": offer.again}
+    given = {"system": system, "tools": [tool] if tool else [], "lenient": partial(parse, strict=False), "offer": offer}
     return ask(model, role, user, parse, 1, block=BLOCK, **given)
 
 

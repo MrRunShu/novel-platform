@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from novel_platform.asking import Option
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.client import ask, load_prompt
-from novel_platform.llm.context import joined
 from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import abilities, entries, ids, kinds, novels, setting_edit, setting_fields
 from novel_platform.storage.book_style import Style
@@ -33,10 +32,10 @@ def create(
     role: str,
     text: str,
     parse: Callable[[str], Any],
-    offer: Offer | None = None,
+    offer: Offer,
     lenient: Callable[[str], Any] | None = None,
 ) -> Any:
-    """开书里往书里写东西的那几次提问：带上作者装的 Skill（不给 offer 就不带），不合格的重问一次，lenient 同 ask。
+    """开书里往书里写东西的那几次提问：带上这本书的 Skill，不合格的重问一次，lenient 同 ask。
     中文里夹了英文单词的也请它改一次；没改好、改坏了，都用合格的那一份，不为这个卡住。"""
     asked_again, usable = False, []
 
@@ -54,9 +53,7 @@ def create(
             raise AgentOutputError(f"中文里夹了英文单词：{'、'.join(odd)}。都换成中文")
         return made
 
-    skills = {"tools": offer.tools(), "looked": offer.again} if offer else {}
-    sent = joined(offer.section(), text) if offer else text
-    return ask(model, role, sent, read, format_retries=1, block=BLOCK, **skills)
+    return ask(model, role, text, read, format_retries=1, block=BLOCK, offer=offer)
 
 
 class _Match(Reply):
@@ -288,7 +285,7 @@ def write(
     with_style: bool = False,
     agreed: dict[str, list[str]] | None = None,
     ladder: list[str] = (),
-    offer: Offer | None = None,
+    offer: Offer,
 ) -> Template:
     """照 wanted（要写成什么样）写出这几类，和模板同一种形状，交给 lay 铺。
     known 是书里会有的别的条目，新写的可以连到它们。powers：力量体系要写、不写，None 是由模型看着办。
@@ -354,7 +351,9 @@ class _Answers(Reply):
     options: dict[str, list[_Answer]]
 
 
-def answers(model: BaseChatModel, background: str, material: str, need: list[dict]) -> dict[str, list[Option]]:
+def answers(
+    model: BaseChatModel, background: str, material: str, need: list[dict], offer: Offer
+) -> dict[str, list[Option]]:
     """need 是表单要的那几格（asking 返回的 need），给每一格想两三个候选。混进来的他不要过的，由 asking.offer 去掉。"""
 
     def parse(reply: str) -> dict[str, list[Option]]:
@@ -368,4 +367,4 @@ def answers(model: BaseChatModel, background: str, material: str, need: list[dic
         asked.append(f"- {x['key']}：{x['title']}")
         asked += [f"  - 他只说了半句：{h}" for h in x["halves"]] + [f"  - 他不要：{r}" for r in x["refused"]]
     text = f"{background}\n\n## 现在的样子\n{material or '还没有'}\n\n## 要想的\n" + "\n".join(asked)
-    return ask(model, "slot_options", text, parse, format_retries=1, block=BLOCK)
+    return ask(model, "slot_options", text, parse, format_retries=1, block=BLOCK, offer=offer)

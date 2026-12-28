@@ -3,6 +3,7 @@ import { COMMON } from "../labels/base.js";
 import { SKILLS } from "../labels/skills.js";
 import { Glyph, StateBlock, reasonOf } from "../ui/index.js";
 import { choices, named } from "./model.js";
+import BookSkills from "./BookSkills.js";
 import SkillAdd from "./SkillAdd.js";
 import SkillForm from "./SkillForm.js";
 import SkillList from "./SkillList.js";
@@ -16,10 +17,11 @@ const FRESH_MS = 1700; // 刚装上的那一行亮这么久
 // 设置里的「Skill」这一页，自己带标题行。一个都没装时，打开就是添加那一屏。
 // 这里管现在是哪一屏、怎么退回去；每一屏自己画、自己等结果。左上角返回和 Esc 是同一件事。
 export default {
-  components: { Glyph, SkillAdd, SkillForm, SkillList, SkillPreview, SkillView, StateBlock },
+  components: { BookSkills, Glyph, SkillAdd, SkillForm, SkillList, SkillPreview, SkillView, StateBlock },
   props: {
     shelf: { type: Object, required: true }, // app/skills.js 的 skills：{ data, error, load }
     actions: { type: Object, required: true }, // app/skills.js 的 skillActions
+    inBook: { type: Object, default: null }, // 开着的这本书在用的，app/skills.js 的 bookSkills；没开着书是空
   },
   emits: ["close"],
   setup(props) {
@@ -34,6 +36,8 @@ export default {
       return now.name === "list" && !all.value.length ? { name: "add" } : now;
     });
     watch(() => props.shelf.data?.categories, (now) => now?.includes(shown.category) || (shown.category = "")); // 空的分类自己消失
+
+    watch(() => props.shelf.data, () => props.inBook?.load()); // 停用、改名、删掉了一个，那边也变
 
     // ---- 走到哪一屏 ----
     const go = (name, more = {}) => (wanted.value = { name, ...more });
@@ -144,7 +148,9 @@ export default {
         <button type="button" class="ui-icon ui-icon--s" :aria-label="COMMON.close" :title="COMMON.close" @click="$emit('close')"><Glyph name="close" :size="13" /></button></header>
       <div v-if="shelf.data && (rowError || shelf.error)" class="sk-err sk-err--top" role="alert">{{ rowError || shelf.error }}</div>
       <StateBlock v-if="!shelf.data" class="st-wait" :kind="shelf.error ? 'error' : 'loading'" :text="shelf.error" @retry="shelf.load()" />
-      <SkillList v-else-if="view.name === 'list'" :shelf="shelf.data" :shown="shown" :fresh-id="freshId" :saving="saving" @open="go('see', { id: $event })" @turn="turn" @sort="sort" />
+      <SkillList v-else-if="view.name === 'list'" :shelf="shelf.data" :shown="shown" :fresh-id="freshId" :saving="saving" @open="go('see', { id: $event })" @turn="turn" @sort="sort">
+        <div v-if="inBook?.error" class="sk-err" role="alert">{{ inBook.error }}</div>
+        <BookSkills v-if="inBook?.data" :rows="inBook.data.skills" :drop="inBook.drop" /></SkillList>
       <SkillAdd v-else-if="view.name === 'add'" :state="adding" :shelf="shelf.data" :look="actions.look" :install="install" :saving="saving" @sort="sort" @open="(looked, found) => go('look', { looked, found })" @write="go('form')" />
       <SkillView v-else-if="view.name === 'see'" :key="seen.id" :skill="seen" :categories="options" :sorting="shelf.data.sorting.includes(seen.id)" :actions="actions" :remove="() => remove(seen)" @edit="go('form', { skill: $event })" />
       <SkillPreview v-else-if="view.name === 'look'" :looked="view.looked" :found="view.found" :skills="all" :install="(cells) => install(view.looked, view.found, cells)" :read-file="readFound" @back="go('add')" />

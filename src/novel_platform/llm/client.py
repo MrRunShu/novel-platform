@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -16,6 +16,10 @@ from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.context import joined
 from novel_platform.llm.usage import block_tag
+from novel_platform.userskills import roles
+
+if TYPE_CHECKING:
+    from novel_platform.userskills.offer import Offer
 
 _log = logging.getLogger(__name__)
 
@@ -131,8 +135,13 @@ def _look_up(tools: Sequence[BaseTool], call: dict, turn: int) -> ToolMessage:
     return ToolMessage(_ENOUGH, tool_call_id=call["id"], name=call["name"])
 
 
-def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> Iterator[str]:
-    """流式调用一次模型，逐块给出文本。出错、被叫停和一块文本都没有的空回复，规则和 invoke_text 相同。"""
+def stream_text(
+    model: BaseChatModel, messages: list, *, tags: list[str], role: str = "", offer: "Offer | None" = None
+) -> Iterator[str]:
+    """流式调用一次模型，逐块给出文本。出错、被叫停和一块文本都没有的空回复，规则和 invoke_text 相同。
+    offer 是带着的 Skill，该带的没给就报错；它的全文由调用方放进 messages。"""
+    if role:
+        roles.require(role, offer is not None)
     messages = test_input.apply(role, messages)
     got_text = False
     try:
@@ -164,18 +173,22 @@ def ask(
     block: str = "",
     system: str | None = None,
     tools: Sequence[BaseTool] = (),
-    looked: Callable[[], str] | None = None,
     lenient: Callable[[str], Any] | None = None,
     heard: Callable[[str], None] | None = None,
+    offer: "Offer | None" = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问时把它上次写的原样还给它，指出哪几处不对，让它只改那几处：不给它看，它只能从头另编一份。原因也记一条日志。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
     tools 是回答之前能用来查资料的几样工具，每查一回就多一次调用。
-    looked 返回到现在为止查到过、重问时要另外带上的，没有是空串：重问是从头另问一次，看不到上次查的。
     lenient 是最后一次回复改用它来读：再问也没有机会了，不合规矩的那几处丢掉，别的照收。
     heard 边写边收到现在为止的回复，好说做到哪了；带着工具时不会叫它。
+    offer 是带着的 Skill（BookSkills.offer 给的）：这一步该给哪几个、怎么说由它定，放在材料最前面，取全文的工具也从它来。
+    哪份提示词要带列在 userskills/roles.py，该带的没给就报错，不悄悄漏掉。
     所在的活被叫停时，正在等的这次调用当场断开，抛 Stopped。"""
+    roles.require(role, offer is not None)
+    if offer:
+        user, tools = joined(offer.section(role), user), [*tools, *offer.tools(role)]
     system = load_prompt(role) if system is None else system
     message = user
     for attempt in range(format_retries + 1):
@@ -184,7 +197,7 @@ def ask(
             reply = _with_tools(model, messages, tools, tags=tags, role=role)
         elif heard:
             reply = ""
-            for piece in stream_text(model, messages, tags=tags, role=role):
+            for piece in stream_text(model, messages, tags=tags, role=role, offer=offer):
                 reply += piece
                 heard(reply)
         else:
@@ -196,5 +209,5 @@ def ask(
             if attempt == format_retries:
                 raise
             _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
-            again = joined(user, looked() if looked else "")
+            again = joined(user, offer.again() if offer else "")
             message = f"{again}{_LAST.format(reply=reply.strip())}\n\n上次输出不合格：{exc}\n{_AGAIN}"

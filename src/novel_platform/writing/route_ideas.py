@@ -251,7 +251,8 @@ def merge(desk: Desk, idea: dict) -> dict:
         return title.strip(), body.strip()
 
     model = desk.model(Task.WRITING)
-    title, body = ask(model, "chapter_merge", user, parse, 1, block=BLOCK, lenient=lambda x: parse(x, strict=False))
+    given = {"block": BLOCK, "lenient": lambda x: parse(x, strict=False), "offer": desk.offer()}
+    title, body = ask(model, "chapter_merge", user, parse, 1, **given)
     return {"title": title or chapters[0]["title"], "body": body, "of": {x["id"]: _print(x["body"]) for x in chapters}}
 
 

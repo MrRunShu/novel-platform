@@ -6,7 +6,7 @@ import { choices, listed } from "./model.js";
 import SkillRow from "./SkillRow.js";
 import SkillSwitch from "./SkillSwitch.js";
 
-// 装好的清单。shown 是 { category, word } 正看着哪一类、搜什么，换到别的页再回来还是它
+// 装好的清单，上面能插一块。shown 是 { category, word } 正看着哪一类、搜什么，换到别的页再回来还是它
 export default {
   components: { CategoryBar, CategoryPick, SkillRow, SkillSwitch },
   props: { shelf: { type: Object, required: true }, shown: { type: Object, required: true }, freshId: { type: String, default: "" }, saving: { type: Set, required: true } }, // saving 是正在存开关、分类的那几个的 id
@@ -18,6 +18,7 @@ export default {
   },
   template: `
     <div class="sk-body sk-body--list">
+      <slot />
       <CategoryBar v-model="shown.category" :categories="shelf.categories" />
       <div class="sk-list" data-scroll="list">
         <SkillRow v-for="s in rows" :key="s.id" :skill="s" :off="!s.on" :fresh="s.id === freshId" @open="$emit('open', s.id)">

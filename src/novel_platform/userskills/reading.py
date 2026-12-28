@@ -55,7 +55,7 @@ class Found:
     """一个还没装的 Skill。when 空着是没写，作者补上才能装。files 是参考文件 {相对路径: 文字}，programs 只有名字。
     license 是开头写的那一句。kept 是要原样留着的 {在 KEPT 里的相对路径: 原来的字节}：原来的 SKILL.md 和许可证，自己写的没有。
     from_file 是正文取自哪个文件，取自 SKILL.md 时是空的。notes 是要让作者看着改的几句话。
-    category 只有推荐的才有。"""
+    category、use（用在哪几步，见 roles.USES）只有推荐的才有。"""
 
     name: str
     when: str
@@ -67,6 +67,7 @@ class Found:
     license: str = ""
     kept: dict[str, bytes] = field(default_factory=dict)
     category: str = ""
+    use: str = ""
 
 
 def read(files: list[tuple[str, bytes]], inside: str = "") -> tuple[list[Found], list[dict]]:

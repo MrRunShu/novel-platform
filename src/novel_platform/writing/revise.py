@@ -18,7 +18,6 @@ from novel_platform.skills import library, retrieve
 from novel_platform.storage import paragraphs
 from novel_platform.storage.mdsections import bare
 from novel_platform.userskills.offer import Offer
-from novel_platform.userskills.store import Shelf
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import BLOCK, HARD_LIMIT, TOO_LONG, han_count
 
@@ -50,14 +49,14 @@ def revise(
     problems: list[dict],
     *,
     allowed: Collection[int],
-    shelf: Shelf,
+    offer: Offer,
     more: str = "",
     heard: Callable[[list[int]], None] | None = None,
 ) -> Revision:
-    """problems 见 check，审核挑的另有 sort 哪一类内容；allowed 是能动哪几段；shelf 是作者装的 Skill；more 是接在后面的另一份提示词；
-    heard 边写边收到现在写到了哪几段（从 0 数），最后一段还在写；带着 Skill 时说不出。
+    """problems 见 check，审核挑的另有 sort 哪一类内容；allowed 是能动哪几段；offer 是带着的 Skill；more 是接在后面的另一份提示词；
+    heard 边写边收到现在写到了哪几段（从 0 数），最后一段还在写；有 Skill 可取时说不出。
     写得不够好的，拿那个毛病去搜技巧；写错了的不搜。"""
-    skills, offer = _skills([x for x in problems if not x["wrong"]]), Offer(shelf)
+    skills = _skills([x for x in problems if not x["wrong"]])
     blocks = paragraphs.split(body)
     listed = [
         f"{n}. {_where(x)}{f'（{sort}）' if (sort := x.get('sort')) else ''}{x['text']}"
@@ -65,7 +64,6 @@ def revise(
     ]
     numbered = [f"［{i + 1}］{'' if i in allowed else '（不能动）'}{x}" for i, x in enumerate(blocks)]
     user = joined(
-        offer.section(),
         material.text(*_GIVEN),
         section("可以参考的写法", library.render(skills)),
         section("正文", "\n\n".join(numbered)),
@@ -76,7 +74,7 @@ def revise(
     parse = partial(_read, body=body, blocks=blocks, allowed=allowed, asked=len(problems), most=most)
     lenient = partial(parse, strict=False)
     system = load_prompt("chapter_revise") + (load_prompt(more) if more else "")
-    given = {"system": system, "block": BLOCK, "lenient": lenient, "tools": offer.tools(), "looked": offer.again}
+    given = {"system": system, "block": BLOCK, "lenient": lenient, "offer": offer}
     if heard:
         given["heard"] = lambda reply: heard([int(x[2]) - 1 for x in _HEAD.finditer(reply) if x[2]])
     found = ask(model, "chapter_revise", user, parse, format_retries=1, **given)

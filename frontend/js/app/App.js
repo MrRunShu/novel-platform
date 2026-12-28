@@ -8,7 +8,7 @@ import { ConfirmDialog, CreateForm, Dialog, Glyph, emptyDraft, isDirty, useTask 
 import { hush, notice, say } from "./notice.js";
 import { books, createBook } from "./shelf.js";
 import { doing, settings, settingsEvents } from "./settings.js";
-import { skillActions, skills } from "./skills.js";
+import { bookSkills, skillActions, skills } from "./skills.js";
 import { change, storage, storageEvents } from "./storage.js";
 
 // 底下说的一句，能带一个「撤销」。
@@ -36,6 +36,8 @@ export default {
     const open = ref(""); // settings｜new-book
     use(() => (open.value === "settings" ? storage : null));
     use(() => (open.value === "settings" ? skills : null));
+    const inBook = computed(() => (open.value === "settings" && route.params.book ? bookSkills(route.params.book) : null));
+    use(() => inBook.value);
     watch(() => change.done, (done) => done && router.push("/")); // 书换了地方，开着的那本先收起来
     watch(() => change.busy, (busy) => {
       if (!busy && open.value !== "settings" && (change.error || change.done)) say(change.error || STORAGE.done(change.done));
@@ -61,11 +63,11 @@ export default {
     });
     provide("newBook", () => (open.value = "new-book"));
     const names = computed(() => (books.data || []).map((b) => b.name).filter(Boolean));
-    return { route, notice, open, startAt, draft, busy, error, names, create, closeNew, isDirty, settings, doing, settingsEvents, skills, skillActions, storage, change, storageEvents, closeSettings, CREATE };
+    return { route, notice, open, startAt, draft, busy, error, names, create, closeNew, isDirty, settings, doing, settingsEvents, skills, skillActions, inBook, storage, change, storageEvents, closeSettings, CREATE };
   },
   template: `
     <RouterView v-slot="{ Component }"><component :is="Component" :key="route.params.book || ''" /></RouterView>
-    <SettingsDialog v-if="open === 'settings'" :settings="settings.data" :storage="storage.data" :change="change" :skills="skills" :skill-actions="skillActions" :failed="settings.error || storage.error" :busy="doing.busy" :outcome="doing.outcome" :refreshing="doing.refreshing"
+    <SettingsDialog v-if="open === 'settings'" :settings="settings.data" :storage="storage.data" :change="change" :skills="skills" :skill-actions="skillActions" :book-skills="inBook" :failed="settings.error || storage.error" :busy="doing.busy" :outcome="doing.outcome" :refreshing="doing.refreshing"
                     :start-page="startAt.page" :start-provider="startAt.provider"
                     v-on="{ ...settingsEvents, ...storageEvents }" @close="closeSettings" @reload="settings.load(), storage.load()" />
     <Dialog v-if="open === 'new-book'" :title="CREATE.book.title" :dirty="isDirty(draft)" @close="closeNew">

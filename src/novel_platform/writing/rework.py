@@ -28,7 +28,6 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import NonEmptyStr, Reply, read_loose
 from novel_platform.storage import changes, chapterstore, mdsections, novels, paragraphs, refs, reviews, reworks
 from novel_platform.storage.changelog import ByHand
-from novel_platform.userskills.offer import Offer
 from novel_platform.writing import review
 from novel_platform.writing.check import BLOCK
 from novel_platform.writing.desk import Desk
@@ -177,7 +176,7 @@ def _work(desk: Desk, notes: list[dict], again: str) -> None:
                     x["state"] = state
                 tell("revising")
 
-        given = {"allowed": allowed, "shelf": desk.service.skills, "heard": heard}
+        given = {"allowed": allowed, "offer": desk.offer(), "heard": heard}
         found = revise(desk.model(Task.WRITING), desk.material(chapter_id), body, problems, **given)
         skills += [x for x in found.user_skills if x not in skills]
         edits += [{"chapter_id": chapter_id, **x} for x in found.edits]
@@ -194,7 +193,7 @@ def _work(desk: Desk, notes: list[dict], again: str) -> None:
             if x["index"] not in listed
         ]
     tell("checking")
-    offer = Offer(desk.service.skills)
+    offer = desk.offer()
     others = review.knock_on(desk.model(Task.REVIEW), *desk.at, edits, offer) if edits else []
     checked = offer.used if edits else []
     result = {"edits": edits, "others": others, "stuck": stuck, "skills": skills, "check_skills": checked}

@@ -193,7 +193,12 @@ def _work_on(service: "Service", novel_id: str, volume_id: str) -> dict:
             with novels.session(service.root, novel_id) as s:
                 text = _material(s, volume_id)
             need = turn["need"]
-            found = volume_ai.options(model, text, [(x["title"], x["halves"], x["refused"]) for x in need])
+            found = volume_ai.options(
+                model,
+                text,
+                [(x["title"], x["halves"], x["refused"]) for x in need],
+                service.book_skills.offer(novel_id),
+            )
             job.check()
             with job.saving(), novels.session(service.root, novel_id) as s:
                 offered = {x["key"]: [Option(t) for t in each] for x, each in zip(need, found, strict=True)}
@@ -236,7 +241,9 @@ def write_missing(service: "Service", novel_id: str, volume_id: str, job: Job | 
         if not keys:
             return ""
         text = _material(s, volume_id)
-    made = volume_ai.fill(service.model_for(novel_id, Task.PLOT, _LABEL), text, keys)
+    made = volume_ai.fill(
+        service.model_for(novel_id, Task.PLOT, _LABEL), text, keys, service.book_skills.offer(novel_id)
+    )
     if job:
         job.check()
     label, target = "补上了卷纲里空着的、过时的几格", _scope(volume_id)

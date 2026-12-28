@@ -502,7 +502,7 @@ def test_the_card_the_chapter_and_the_answer_all_say_what_was_used(start, monkey
     app.report("写好了第 1 章").wait_for()
     process = page.locator(".cp-process__row")
     process.wait_for()
-    assert not process.locator(".ui-skills").count()  # 从卡上点的不带
+    assert process.locator(".ui-skills").inner_text() == "用了 Skill：打斗节奏"  # 从卡上点的也有：已经归这本书了
     [chapter] = chapterstore.read_card_chapters(app.svc.root, nid, card)
     again = ("write_chapter", {"chapter": f"chapter:{chapter['id']}"})
     monkeypatch.setattr(fake_app, "_asked_for", lambda text, messages: again)
@@ -823,7 +823,7 @@ def test_the_cards_of_a_new_book_say_which_were_used(start):
     used.wait_for()
     assert used.inner_text() == "用了 Skill：打斗节奏"
     settle_until(app, "主角这样写")
-    assert not app.leaf.locator(".ui-skills").count()  # 写主角时没用
+    assert used.inner_text() == "用了 Skill：打斗节奏"  # 指定过一次，写主角时也带着
     done = app.report("世界观和主角都定好了")
     app.settle(done)
     assert done.locator(".ui-skills").inner_text() == "用了 Skill：打斗节奏"
@@ -875,3 +875,38 @@ def test_history_goes_by_time_and_he_can_move_one(start):
     app.button("按时间排好").wait_for()
     app.shot("历史_挪过")
     assert app.scan() == []
+
+
+def test_what_this_book_is_using_is_shown_and_can_be_taken_off(app):
+    nid = builders.book(app.svc.root, "送货")
+    app.go("/")
+    install(app.svc, "没用过的")
+    app.page.reload()
+    assert not open_skills(app).locator(".sk-using").count()  # 没开着书，不摆
+    for name, use, by in (("末世求生", "全程", "auto"), ("节奏与爽点", "想剧情", "author"), ("去AI味", "改文字", "ai")):
+        app.svc.book_skills.load(nid, install(app.svc, name, use=use)["id"], by)
+    app.go(f"/n/{nid}/world")
+    app.page.reload()
+    dialog = open_skills(app)
+    using = dialog.locator(".sk-using__one")
+    using.first.wait_for()
+    assert [x.split("\n") for x in using.all_inner_texts()] == [
+        ["末世求生", "全程"],
+        ["节奏与爽点", "想剧情"],
+        ["去AI味", "改文字"],
+    ]
+    assert app.scan() == []
+    app.shot("这本书在用")
+    app.button("不再用「节奏与爽点」", dialog).click()
+    using.filter(has_text="节奏与爽点").wait_for(state="detached")
+    assert [x["name"] for x in app.svc.book_skills.listing(nid)] == ["末世求生", "去AI味"]
+    dialog.get_by_role("switch", name="末世求生").click()
+    using.filter(has_text="停用了").wait_for()
+
+    # 看一个的时候能改它用在哪
+    dialog.locator(".sk-row__main", has_text="去AI味").click()
+    dialog.get_by_role("radio", name="全程").click()
+    dialog.get_by_role("radio", name="全程", checked=True).wait_for()
+    assert app.svc.skills.named("去AI味")["use"] == "全程"
+    assert app.scan() == []
+    app.shot("用在哪")

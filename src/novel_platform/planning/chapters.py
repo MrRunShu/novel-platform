@@ -50,7 +50,7 @@ def _work(job: Job, service: "Service", card_id: str, model: BaseChatModel, ask:
     job.progress(notes=plan["notes"])
     items = plan["items"]
     if not items[0]["chapters"]:
-        items = chapter_ai.split(model, found, items, plan["ask"])
+        items = chapter_ai.split(model, found, items, plan["ask"], service.book_skills.offer(novel_id))
         _keep(job, service, plan["id"], items)
     for item, first in [(x, n) for x in items for n in range(0, len(x["chapters"]), _AT_ONCE)]:
         batch = item["chapters"][first : first + _AT_ONCE]
@@ -60,7 +60,8 @@ def _work(job: Job, service: "Service", card_id: str, model: BaseChatModel, ask:
         with novels.session(root, novel_id) as s:
             before = _before(s, items, item, first)
             text = chapter_ai.outline_material(s, found, item["after"], batch, before, plan["ask"])
-        written = chapter_ai.write_outlines(model, text, found, batch, _shared(found, item, batch))
+        offer = service.book_skills.offer(novel_id)
+        written = chapter_ai.write_outlines(model, text, found, batch, _shared(found, item, batch), offer)
         item["chapters"][first : first + _AT_ONCE] = written
         _keep(job, service, plan["id"], items)
     job.check()
@@ -187,7 +188,7 @@ def _rewrite_story(job: Job, service: "Service", card_id: str, chapter_id: str, 
         text = chapter_ai.outline_material(s, found, after, [mine], before, "")
     shared = {step_id for x in others for step_id in x["step_ids"]}
     model = service.model_for(novel_id, Task.PLOT, call)
-    new = chapter_ai.write_outlines(model, text, found, [mine], shared)[0]
+    new = chapter_ai.write_outlines(model, text, found, [mine], shared, service.book_skills.offer(novel_id))[0]
     with job.saving(), novels.session(service.root, novel_id) as s:
         chapterstore.set_story(s, chapter_id, new["story"], new["end_state"])
 

@@ -1,4 +1,5 @@
-"""作者指定用哪个 Skill：从他那句话到这一轮、后台活、断了接着来，每一段都带得到，也不多带。"""
+"""作者指定用哪个 Skill：从他那句话到这一轮、后台活、断了接着来，每一段都说明是他指定的，别的时候不说；
+指定过的归这本书，全文以后每一步都有（见 test_book_skills）。"""
 
 import pytest
 from conftest import (
@@ -25,9 +26,9 @@ from novel_platform.errors import InvalidInput
 from novel_platform.llm.client import load_prompt
 from novel_platform.storage import chapterstore
 from novel_platform.userskills import chosen
-from novel_platform.userskills.offer import Offer
 
 WHOLE = "听雪的全文"
+CHOSEN = "作者指定这一次用"
 
 
 class Talker(Reader):
@@ -75,13 +76,13 @@ def b(tmp_path):
 # ---- 页面 → 那句话 → 这一轮 ----
 
 
-def test_what_he_picked_goes_with_that_sentence_only(b):
+def test_what_he_picked_is_stressed_for_that_sentence_only_and_stays_with_the_book(b):
     b.say("怎么写打斗", skills=[b.skill["id"]])
     assert WHOLE in b.heard()[0] and "作者指定这一次用它" in b.heard()[0]
     said = chat_history(b.svc, b.nid, b.page)["messages"][0]
     assert said["chosen_skills"] == [{"id": b.skill["id"], "name": "听雪"}]
     b.say("那对话呢")
-    assert WHOLE not in b.heard()[-1] and "- 听雪：" in b.heard()[-1]
+    assert WHOLE in b.heard()[-1] and CHOSEN not in b.heard()[-1] and "- 听雪：" not in b.heard()[-1]
     assert "chosen_skills" not in chat_history(b.svc, b.nid, b.page)["messages"][-2]
     assert all(WHOLE not in str(m.content) for m in chat_memory(b.svc, b.nid, b.page))
     assert WHOLE not in str(chat_history(b.svc, b.nid, b.page))
@@ -183,7 +184,7 @@ def test_saying_two_out_loud_uses_both(b):
 # ---- 这一轮 → 后台活 ----
 
 
-def test_a_draft_made_over_again_uses_it_and_the_next_one_does_not(b):
+def test_a_draft_made_over_again_uses_it_and_the_next_one_still_has_it(b):
     b.begin()
     b.draft("chapter")
     b.model.sides["chapter_ideas"] = ideas_reply("一", "二", "三")
@@ -192,7 +193,8 @@ def test_a_draft_made_over_again_uses_it_and_the_next_one_does_not(b):
     assert b.last_job()["detail"]["chosen_skills"][0]["name"] == "听雪"
     b.model.sides["chapter_ideas"] = ideas_reply("四", "五", "六")
     b.say("再换一份", ("revise_draft", {}))
-    assert WHOLE not in b.model.sent("chapter_ideas")[-1] and "skills" not in b.idea()["draft"]["body"]
+    sent = b.model.sent("chapter_ideas")[-1]
+    assert WHOLE in sent and CHOSEN not in sent and b.idea()["draft"]["body"]["skills"] == ["听雪"]
     assert "chosen_skills" not in b.last_job()["detail"]
 
 
@@ -222,7 +224,7 @@ def test_writing_and_revising_from_chat_use_it(b):
     assert b.last_job()["detail"]["result"]["skills"] == ["听雪"]
 
 
-def test_reading_it_all_over_afterwards_does_not_use_it(b):
+def test_reading_it_all_over_afterwards_has_it_but_not_as_what_he_picked(b):
     b.begin()
     b.write_next()
     b.model.seen.clear()
@@ -233,14 +235,13 @@ def test_reading_it_all_over_afterwards_does_not_use_it(b):
     b.say("就第一条", settle, skills=[b.skill["id"]])
     b.act(b.idea(), "yes")
     [revised] = b.model.sent("chapter_revise")
-    assert WHOLE not in revised and "- 听雪：" in revised  # AI 还是能自己挑
+    assert WHOLE in revised and CHOSEN not in revised
     works = [chapterstore.read_work(b.root, b.nid, b.card, x["id"]) for x in b.route()["chapters"]]
     assert works[1]["skills"] == ["听雪"]
-    assert [x["user_skills"] for work in works for x in work["rounds"]] == [[]]
-    # 指定的：单章检查带，审核只给名单
-    assert WHOLE in b.model.sent("chapter_check")[0]
-    assert all(WHOLE not in x and "- 听雪：" in x for x in b.model.sent("stage_review"))
-    assert [x["check_skills"] for x in works] == [{}, {"chapter": ["听雪"]}]
+    assert [x["user_skills"] for work in works for x in work["rounds"]] == [["听雪"]]
+    assert CHOSEN in b.model.sent("chapter_check")[0]  # 单章检查跟着写的那一章，审核不算他指定的
+    assert all(WHOLE in x and CHOSEN not in x for x in b.model.sent("stage_review"))
+    assert [x["check_skills"] for x in works] == [{"stage": ["听雪"]}, {"chapter": ["听雪"], "stage": ["听雪"]}]
 
 
 # ---- 断了、停了接着来 ----
@@ -313,7 +314,7 @@ def test_one_removed_while_it_is_working_stops_the_work_and_says_why(b):
 
 
 def _use_it(b) -> None:
-    Offer(b.svc.skills).section()
+    b.svc.book_skills.offer(b.nid).section("stage_card")
 
 
 # ---- 从卡上点的 ----
@@ -343,22 +344,24 @@ def test_making_the_same_card_over_again_still_uses_it(b, role):
     assert off == [{"names": ["听雪"], "why": "停用了"}]
     b.svc.skills.turn(b.skill["id"], True)
     b.go(b.idea(), {"picked": [{"n": 1}]})
-    assert WHOLE not in b.model.sent("chapter_write")[-1]  # 写章不带
+    wrote = b.model.sent("chapter_write")[-1]
+    assert WHOLE in wrote and CHOSEN not in wrote  # 又打开了，还归这本书
 
 
-def test_buttons_on_the_card_never_use_it(b):
+def test_buttons_on_the_card_have_it_but_not_as_what_he_picked(b):
     b.begin()
     b.model.sides["chapter_ideas"] = "坏的"
     b.say("要有船", ("plan_chapter", {}), skills=[b.skill["id"]])
     assert b.last_job()["state"] == "failed"
     b.model.sides["chapter_ideas"] = THREE
-    b.draft("chapter")  # 借用上次没做成的那句要求，不借 Skill
+    b.draft("chapter")  # 借用上次没做成的那句要求，不算他又指定了一次
     sent = b.model.sent("chapter_ideas")[-1]
-    assert "要有船" in sent and WHOLE not in sent
+    assert "要有船" in sent and WHOLE in sent and CHOSEN not in sent
     b.act(b.idea(), "redo", text="换一批")
-    assert WHOLE not in b.model.sent("chapter_ideas")[-1]
+    assert CHOSEN not in b.model.sent("chapter_ideas")[-1]
     b.go(b.idea(), {"picked": [{"n": 1}]})
-    assert WHOLE not in b.model.sent("chapter_write")[-1] and b.work()["skills"] == []
+    wrote = b.model.sent("chapter_write")[-1]
+    assert WHOLE in wrote and CHOSEN not in wrote and b.work()["skills"] == ["听雪"]
 
 
 def test_the_scope_is_the_only_way_in_and_out():
@@ -378,7 +381,7 @@ def test_the_scope_is_the_only_way_in_and_out():
 def _choose(b, said: str, name: str, words: str = "") -> tuple[str, dict | None]:
     """返回 (工具说的, 指定上了的那一个)。"""
     with chosen.scope([]):
-        tool = chat_tools(b.svc, b.nid, b.page, said=said, offer=Offer(b.svc.skills))["choose_skill"]
+        tool = chat_tools(b.svc, b.nid, b.page, said=said, offer=b.svc.book_skills.offer(b.nid))["choose_skill"]
         call = {"type": "tool_call", "id": "x", "name": "choose_skill", "args": {"name": name, "words": words or said}}
         return tool.invoke(call).content, next(iter(chosen.current()), None)
 
@@ -393,7 +396,7 @@ def test_he_says_which_one_and_everything_after_uses_it(b):
     assert WHOLE not in first and WHOLE in second and WHOLE in b.model.sent("chapter_ideas")[0]
     assert all(WHOLE not in str(m.content) for m in chat_memory(b.svc, b.nid, b.page))
     b.say("下一句")
-    assert WHOLE not in b.heard()[-1]
+    assert WHOLE in b.heard()[-1] and CHOSEN not in b.heard()[-1]
 
 
 def test_a_question_asked_after_he_said_which_one_still_uses_it(b):

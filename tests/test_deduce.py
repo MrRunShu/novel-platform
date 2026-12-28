@@ -727,7 +727,8 @@ def test_card_ideas(tale):
     with t.session() as s:
         author_notes.add(s, "no", "不要恐怖片")
     ideas = deduce.card_ideas(t.svc, t.nid, wish="想要轻松点", given=["点子1"])
-    assert ideas == [{"text": "点子2", "hook": "看点2"}, {"text": "点子3", "hook": "看点3"}]
+    two, three = {"text": "点子2", "hook": "看点2"}, {"text": "点子3", "hook": "看点3"}
+    assert ideas == {"ideas": [two, three], "skills": []}
     sent = t.teller.heard("card_ideas", 0)
     assert all(x in sent for x in ("不要恐怖片", "想要轻松点", "岑野", "他要过江"))
 

@@ -15,6 +15,7 @@ from novel_platform.planning.step_text import step_text
 from novel_platform.planning.world_text import world
 from novel_platform.storage import author_notes, deduction, route, timeline, volumes, volumestore
 from novel_platform.storage.mdsections import bare
+from novel_platform.userskills.offer import Offer
 
 _BLOCK = "卷纲"
 _RETRIES = 2
@@ -75,7 +76,9 @@ class _Filled(BaseModel):
     name: str = Field("", alias="卷名", max_length=volumestore.NAME_MAX, pattern=r"^[^\r\n]*$")
 
 
-def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = "", unnamed: bool = False) -> dict:
+def fill(
+    model: BaseChatModel, text: str, keys: list[str], offer: Offer, *, not_this: str = "", unnamed: bool = False
+) -> dict:
     """补上 keys 这几格：{cells, shape, debts [{text, plan}], told 讲给作者听的几句, name}。not_this 是完结条件不能照抄的那句话；
     unnamed 是这一卷还没有名字，顺带起一个，写在 name 里。"""
     titles = {volumes.CELLS[k].title: k for k in keys}
@@ -106,7 +109,7 @@ def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = ""
             "name": x.name if unnamed else "",
         }
 
-    return ask(model, "volume_fill", user, read, _RETRIES, block=_BLOCK)
+    return ask(model, "volume_fill", user, read, _RETRIES, block=_BLOCK, offer=offer)
 
 
 # ---- 候选 ----
@@ -116,7 +119,9 @@ class _Answers(BaseModel):
     answers: dict[str, list[NonEmptyStr]] = Field(alias="答案")
 
 
-def options(model: BaseChatModel, text: str, questions: list[tuple[str, list[str], list[str]]]) -> list[list[str]]:
+def options(
+    model: BaseChatModel, text: str, questions: list[tuple[str, list[str], list[str]]], offer: Offer
+) -> list[list[str]]:
     """给几个问题各想 3 个答案。每个问题是 (问什么, 他说过的半句, 他不要的)。"""
     asked = [
         f"{n}. {title}" + "".join(f"\n　他说过：{x}" for x in halves) + "".join(f"\n　他不要：{x}" for x in refused)
@@ -133,6 +138,5 @@ def options(model: BaseChatModel, text: str, questions: list[tuple[str, list[str
             out.append(fresh)
         return out
 
-    return ask(
-        model, "volume_options", joined(text, section("要答案的问题", "\n".join(asked))), read, _RETRIES, block=_BLOCK
-    )
+    user = joined(text, section("要答案的问题", "\n".join(asked)))
+    return ask(model, "volume_options", user, read, _RETRIES, block=_BLOCK, offer=offer)

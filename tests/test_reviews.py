@@ -634,12 +634,9 @@ def test_what_a_broken_review_covered_still_counts_as_not_reviewed_when_he_asks(
 
 
 def test_the_skills_used_are_told_on_the_review(b, monkeypatch):
-    from novel_platform.writing import polish
+    from novel_platform.userskills.offer import Offer
 
-    class Offer(polish.Offer):
-        used = property(lambda self: ["收尾检查"], lambda self, value: None)
-
-    monkeypatch.setattr(polish, "Offer", Offer)
+    monkeypatch.setattr(Offer, "used", property(lambda self: ["收尾检查"]))
     chat_history(b.svc, b.nid, f"card:{b.card}")
     b.write("一", ends_stage=True)
     assert b.reviews()[0]["skills"] == ["收尾检查"]

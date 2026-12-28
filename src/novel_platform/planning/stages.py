@@ -240,7 +240,8 @@ def expand(
             m = Material(s, card_id, Progress(), [], listed)
             old = route.read_drafts(s, card_id) if stage_id else {"stages": [], "steps": []}
         text = _material(m, premise, stage_id, old, wish)
-        made = ask(model, "stage_expand", text, lambda x: _parse(x, m.lines), format_retries=2, block="展开梗概")
+        given = {"format_retries": 2, "block": "展开梗概", "offer": service.book_skills.offer(novel_id)}
+        made = ask(model, "stage_expand", text, lambda x: _parse(x, m.lines), **given)
         job.check()
         record = changes.recording(
             root, novel_id, who="ai", summary="展开了一段梗概", target=ids.make_ref("card", card_id)

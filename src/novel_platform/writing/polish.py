@@ -158,7 +158,7 @@ def _polish(
             bodies = {i: chapterstore.read_chapter(desk.root, desk.novel_id, i)["body"] for i in chapter_ids}
         if not bodies:
             return []
-        offer = Offer(desk.service.skills)
+        offer = desk.offer()
         try:
             left = look(bodies, offer)
             looked = True
@@ -218,7 +218,7 @@ def _revise_one(desk: Desk, scope: str, chapter_id: str, problems: list[dict], d
     allowed = {i for i, x in enumerate(who) if x == "ai"}
     rewrite = partial(revise, more="review_revise") if span and scope == STAGE else revise
     try:
-        given = {"allowed": allowed, "shelf": desk.service.skills}
+        given = {"allowed": allowed, "offer": desk.offer()}
         found = rewrite(desk.model(Task.WRITING), desk.material(chapter_id), chapter["body"], problems, **given)
     except NotFound:
         if span and not _touchable(desk, span, chapter_id):  # 正好这时候删了

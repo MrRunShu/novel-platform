@@ -32,8 +32,8 @@ def card_ideas(
     before_id: str | None = None,
     wish: str = "",
     given: list[str] = (),
-) -> list[dict]:
-    """两三个互不相同的故事卡点子 [{text 讲什么, hook 读者看什么}]。before_id 是新卡要排在哪张卡前面，不给就是最后；
+) -> dict:
+    """两三个互不相同的故事卡点子 {ideas: [{text 讲什么, hook 读者看什么}], skills 用上了作者装的哪几个 Skill 的名字}。before_id 是新卡要排在哪张卡前面，不给就是最后；
     wish 是作者说过的话，given 是已经给过的点子。"""
     root = service.root
     if volume_id:
@@ -65,4 +65,6 @@ def card_ideas(
 
     # 另一个 AI 审不审这几个点子还没定；要审就加在这里
     model = service.model_for(novel_id, Task.PLOT, "想故事卡点子")
-    return ask(model, "card_ideas", user, read, format_retries=2, block="想点子")
+    offer = service.book_skills.offer(novel_id)
+    ideas = ask(model, "card_ideas", user, read, format_retries=2, block="想点子", offer=offer)
+    return {"ideas": ideas, "skills": offer.used}

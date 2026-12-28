@@ -21,8 +21,8 @@ from novel_platform.llm.models import Task
 from novel_platform.storage import author_notes, book_style, kinds, novels, opening_steps, setting_edit
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.models import FormSlot
+from novel_platform.userskills.book import BookSkills
 from novel_platform.userskills.offer import Offer
-from novel_platform.userskills.store import Shelf
 from novel_platform.world import build, check, growth, hero, library, sheet, twist
 from novel_platform.world.sheet import Sheet
 
@@ -53,6 +53,7 @@ SKILLS = "skills"  # 一步的结果里另记的一格：做这一步用了哪�
 # 问这几件时，摆着的东西是哪几步做出来的
 _MADE_BY = {
     "twist": ("ideas",),
+    "title": ("titles",),
     "world_ok": ("build", "ideas", "rewrite"),
     **dict.fromkeys(("last_resort", "hero_ok"), ("hero",)),
 }
@@ -106,13 +107,15 @@ class Book:
     novel_id: str
     model_for: Callable[[Task], BaseChatModel]
     done: dict[str, dict]
-    skills: Shelf
+    skills: BookSkills
     mode: str = "ask"  # 见 asking：ask / key / auto
     _offer: Offer | None = field(default=None, init=False)
 
     def offer(self) -> Offer:
-        """这一步动笔时带上的 Skill。"""
-        self._offer = self._offer or Offer(self.skills, fits=self._kinds_of_book())
+        """这一步动笔时带上的 Skill。对得上这本书题材的，头一次动笔时就自动加载。"""
+        if self._offer is None:
+            self.skills.load_fitting(self.novel_id, self._kinds_of_book())
+            self._offer = self.skills.offer(self.novel_id)
         return self._offer
 
     def _kinds_of_book(self) -> list[str]:
@@ -457,7 +460,7 @@ def _check(book: Book) -> Save:
     changed = [*changed, *({"ref": ref} for ref in mixed)]
     if not changed:
         return _nothing
-    clashes = check.find(book.model_for(Task.WORLD), book.background(), now, changed)
+    clashes = check.find(book.model_for(Task.WORLD), book.background(), now, changed, offer=book.offer())
     to_ask = [x for x in clashes if len(x["fixes"]) > 1][:_ASK_AT_MOST]
     settled = [(x, x["fixes"][0]) for x in clashes if x not in to_ask]
     return lambda s: {**_settle(s, book.novel_id, settled, clashes), "ask": to_ask}
@@ -493,7 +496,9 @@ def _recheck(book: Book) -> Save:
     focus = [*before.get("changed", []), *fixed["changed"], *fixed["touched"]]
     if not focus:
         return _nothing
-    clashes = check.find(book.model_for(Task.WORLD), book.background(), book.sheet(), focus, fixed["said"])
+    clashes = check.find(
+        book.model_for(Task.WORLD), book.background(), book.sheet(), focus, fixed["said"], offer=book.offer()
+    )
     return lambda s: _settle(s, book.novel_id, [(x, x["fixes"][0]) for x in clashes], clashes)
 
 
@@ -695,7 +700,7 @@ def _titles(book: Book) -> Save:
 
 
 def _think_titles(book: Book, refused: list[str] = ()) -> list[Option]:
-    return hero.titles(book.model_for(Task.WORLD), book.background(), book.sheet(), refused)
+    return hero.titles(book.model_for(Task.WORLD), book.background(), book.sheet(), book.offer(), refused)
 
 
 def _title_question(book: Book) -> list[Slot]:
@@ -731,7 +736,7 @@ def suggest(book: Book, key: str, need: list[dict]) -> dict[str, list[Option]]:
         return own(book, need)
     answered = [f"{x['title']}{x['value']}" for step in book.done.values() for x in _slots(step)]
     material = "\n".join([*answered, book.sheet().roster()])
-    return build.answers(book.model_for(Task.WORLD), book.background(), material, need)
+    return build.answers(book.model_for(Task.WORLD), book.background(), material, need, book.offer())
 
 
 def _slots(step: dict) -> list[dict]:

@@ -34,8 +34,8 @@ class Judge(FakeChat):
         return reply
 
 
-def says(category) -> str:
-    return json.dumps({"category": category}, ensure_ascii=False)
+def says(category, **more) -> str:
+    return json.dumps({"category": category, **more}, ensure_ascii=False)
 
 
 def until(done) -> None:
@@ -107,6 +107,22 @@ def test_a_new_name_is_offered_to_the_next_one(page):
     page.add("乙")
     assert page.settled() == "诗词"
     assert "- 诗词" in page.ai.calls[1][1]
+
+
+@pytest.mark.parametrize(("said", "use"), [("改文字", "改文字"), ("「想剧情」", "想剧情"), ("别处", "全程"), ("", "全程")])
+def test_where_it_is_used_is_told_in_the_same_reply(page, said, use):
+    page.ai.answers = [says("通用", use=said)]
+    page.add()
+    assert page.settled() == "通用" and len(page.ai.calls) == 1
+    assert page.shelf()["skills"][-1]["use"] == use
+
+
+def test_where_he_said_it_is_used_stands(page):
+    page.ai.gate, page.ai.answers = threading.Event(), [says("通用", use="改文字")]
+    made = page.add()
+    assert page.client.put(f"/api/skills/{made['id']}", json={"use": "全程"}).status_code == 200
+    page.ai.gate.set()
+    assert page.settled() == "通用" and page.shelf()["skills"][-1]["use"] == "全程"
 
 
 BAD = ["", "全部", "未分类", "很长很长很长的分类名", "一,二"]

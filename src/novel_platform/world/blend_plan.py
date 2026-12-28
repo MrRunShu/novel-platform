@@ -8,6 +8,7 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import setting_text
 from novel_platform.storage.setting_fields import Name
+from novel_platform.userskills.offer import Offer
 from novel_platform.world import library
 from novel_platform.world.build import BLOCK, POWERS
 from novel_platform.world.library import Template, TemplateEntry
@@ -54,7 +55,7 @@ def offering(templates: dict[str, Template], kind: str) -> list[str]:
 # ---- 想方案 ----
 
 
-def think(model: BaseChatModel, background: str, templates: dict[str, Template], plan: dict) -> dict:
+def think(model: BaseChatModel, background: str, templates: dict[str, Template], plan: dict, offer: Offer) -> dict:
     """定骨架：方案里的 {world, bone, gives, clashes, rows, ladder}，合写的具体几条还空着。作者改过的来源照他的。"""
     numbers = {f"t{n}": template_id for n, template_id in enumerate(templates, 1)}
     listed = {
@@ -105,7 +106,7 @@ def think(model: BaseChatModel, background: str, templates: dict[str, Template],
             for no, i in numbers.items()
         ),
     ]
-    return ask(model, "blend_plan", "\n\n".join(parts), parse, format_retries=1, block=BLOCK)
+    return ask(model, "blend_plan", "\n\n".join(parts), parse, format_retries=1, block=BLOCK, offer=offer)
 
 
 def _last_time(plan: dict, numbers: dict[str, str]) -> str:
@@ -117,7 +118,7 @@ def _last_time(plan: dict, numbers: dict[str, str]) -> str:
 
 
 def spell_out(
-    model: BaseChatModel, background: str, templates: dict[str, Template], plan: dict, taken: list[str]
+    model: BaseChatModel, background: str, templates: dict[str, Template], plan: dict, taken: list[str], offer: Offer
 ) -> dict:
     """把合写的几类写到具体几条，返回补齐的 {rows, ladder}。taken 是作者自己的条目，名字不能撞。没有合写的就不调模型。"""
     both = [kind for kind, row in plan["rows"].items() if row["from"] == BOTH]
@@ -147,7 +148,7 @@ def spell_out(
             f"## 别的条目\n{'、'.join(others) or '没有'}",
         )
     )
-    return ask(model, "blend_items", text, parse, format_retries=1, block=BLOCK)
+    return ask(model, "blend_items", text, parse, format_retries=1, block=BLOCK, offer=offer)
 
 
 def _rows(templates: dict[str, Template], row: dict, kind: str) -> list[TemplateEntry]:

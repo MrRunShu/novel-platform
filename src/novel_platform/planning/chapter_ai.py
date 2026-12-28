@@ -17,6 +17,7 @@ from novel_platform.planning.world_text import refs_text
 from novel_platform.storage import chapter_plans, chapterstore, checks, kinds, setting_text, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.route import Route
+from novel_platform.userskills.offer import Offer
 
 _BLOCK = "分章"
 _RETRIES = 2
@@ -42,7 +43,7 @@ class _Split(BaseModel):
     pieces: list[_Piece] = Field(alias="段")
 
 
-def split(model: BaseChatModel, found: Route, items: list[dict], opinion: str) -> list[dict]:
+def split(model: BaseChatModel, found: Route, items: list[dict], opinion: str, offer: Offer) -> list[dict]:
     """每一段的步归成章，返回补上 chapters 的 items；每章只有 step_ids 和 about（写什么，给下一次调用看）。"""
     wanted = _wanted(found, items)
     text = joined(
@@ -50,9 +51,11 @@ def split(model: BaseChatModel, found: Route, items: list[dict], opinion: str) -
         section("已经定下来的章", "\n".join(_fixed_line(found, x) for x in found.chapters if chapter_plans.locked(x))),
         section("作者的意见", opinion),
     )
-    return ask(
-        model, "chapter_split", text, lambda reply: _checked_split(reply, found, items, wanted), _RETRIES, block=_BLOCK
-    )
+
+    def parse(reply: str) -> list[dict]:
+        return _checked_split(reply, found, items, wanted)
+
+    return ask(model, "chapter_split", text, parse, _RETRIES, block=_BLOCK, offer=offer)
 
 
 def _wanted(found: Route, items: list[dict]) -> dict[str, tuple[int, bool]]:
@@ -152,7 +155,7 @@ class _Outlines(BaseModel):
 
 
 def write_outlines(
-    model: BaseChatModel, material: str, found: Route, chapters: list[dict], shared: set[str]
+    model: BaseChatModel, material: str, found: Route, chapters: list[dict], shared: set[str], offer: Offer
 ) -> list[dict]:
     """给连着的几章写章名、那段话和停在哪；material 是 outline_material 拼好的材料，shared 是有一截讲在别的章里的步。
     返回补全的 chapters。要紧的名字漏了重问一次；再漏就收下，多半是换了个说法。"""
@@ -171,7 +174,7 @@ def write_outlines(
         cells = ("title", "story", "end_state")
         return [{**old, **new.model_dump(include=cells)} for old, new in zip(chapters, said, strict=True)]
 
-    return ask(model, "chapter_outline", material, parse, _RETRIES, block=_BLOCK)
+    return ask(model, "chapter_outline", material, parse, _RETRIES, block=_BLOCK, offer=offer)
 
 
 def outline_material(

@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from novel_platform import errors, folder_dialog
+from novel_platform.api import book_skills as api_book_skills
 from novel_platform.api import books as api_books
 from novel_platform.api import chapter_plans as api_chapter_plans
 from novel_platform.api import chat_sessions as api_chat_sessions
@@ -168,6 +169,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_settings.router)
     app.include_router(api_storage.router)
     app.include_router(api_skills.router)
+    app.include_router(api_book_skills.router)
     app.include_router(api_jobs.router)
     app.include_router(api_route.router)
     app.include_router(api_reviews.router)

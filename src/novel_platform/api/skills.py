@@ -212,12 +212,13 @@ def add(body: AddIn, svc: Svc):
 
 
 class EditIn(Body):
-    """给了的才改。category 空串是未分类。"""
+    """给了的才改。category 空串是未分类；use 是用在哪，取值见 userskills/roles.USES。"""
 
     name: str | None = None
     when: str | None = None
     body: str | None = None
     category: str | None = None
+    use: str | None = None
 
 
 @router.put("/{skill_id}")

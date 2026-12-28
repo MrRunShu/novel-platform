@@ -33,6 +33,7 @@ from novel_platform.storage import (
     state,
 )
 from novel_platform.userskills import chosen
+from novel_platform.userskills.book import BookSkills
 from novel_platform.userskills.sorting import Sorter
 from novel_platform.userskills.store import FOLDER, Shelf
 from novel_platform.world import blend, opening
@@ -47,10 +48,12 @@ class Service:
         self.root = Path(root)
         self.skills = skills or Shelf(self.root / FOLDER)
         self.sorter = Sorter(self.skills, lambda: self.models.get(Task.CHAT))
+        # 每本书加载了哪几个；一次模型调用带哪些都从这里取
+        self.book_skills = BookSkills(self.root, self.skills, lambda *said: self.chat.tell(*said))
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
         self.opening = opening.Opening(
-            self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"), self.skills
+            self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"), self.book_skills
         )
         self.blending = blend.Blending(
             self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
@@ -154,7 +157,8 @@ class Service:
         job = self.jobs.read(novel_id, job_id)
         if job is None:
             raise errors.NotFound("找不到这件活")
-        skills = job["detail"].pop(chosen.KEY, [])
+        gone = self.book_skills.dropped(novel_id)  # 他后来从这本书去掉的，接着做也不带
+        skills = [x for x in job["detail"].pop(chosen.KEY, []) if x["id"] not in gone]
         with chosen.scope(filter(None, [self._still_there(novel_id, job, x) for x in skills])):  # 新起的活自然又记上
             return self._resume(novel_id, job)
 

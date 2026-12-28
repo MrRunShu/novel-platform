@@ -19,7 +19,7 @@ from novel_platform.world import opening, sheet
 from novel_platform.world.steps import SCRATCH
 
 READ = "read_skill"
-WITH = {"world_base", "twist_ideas", "world_rewrite", "hero"}
+WITH = {"world_base", "twist_ideas", "idea_review", "world_rewrite", "world_check", "hero", "slot_options", "book_titles"}
 
 
 class Reader(AI):
@@ -98,7 +98,7 @@ def test_with_none_turned_on_everything_sent_is_word_for_word_the_same(tmp_path)
 
 
 def test_each_card_says_which_were_used_and_still_does_after_a_restart(tmp_path):
-    ai = reader({"twist_ideas": ["听雪"], "world_rewrite": ["观火"], "hero": ["听雪"]})
+    ai = reader({"twist_ideas": ["听雪"], "world_rewrite": ["观火"]})
     run = begin(tmp_path, ai, "听雪", "观火")
     to_twist(run)
     assert shown(run)["skills"] == ["听雪"]
@@ -111,7 +111,9 @@ def test_each_card_says_which_were_used_and_still_does_after_a_restart(tmp_path)
     run.pick("yes")
     run.pick("o1")
     assert run.now["step"] == "hero_ok"
-    assert shown(run)["skills"] == ["听雪"]
+    assert shown(run)["skills"] == ["听雪", "观火"]  # 前面翻过的归这本书，写主角时两份全文都在
+    [asked] = ai.got("hero")
+    assert "听雪的全文" in asked and "观火的全文" in asked
     run.pick("yes")
     now = run.pick("none")
     assert now["step"] == ""
@@ -138,13 +140,14 @@ def test_what_a_change_he_asked_for_used_is_told_when_asked_again(tmp_path):
     ai.takes["hero"] = ["听雪"]
     run.pick(text="主角话多一点")
     assert run.now["step"] == "hero_ok"
-    assert shown(run)["skills"] == ["听雪"]
+    assert shown(run)["skills"] == ["观火", "听雪"]
 
 
 def test_a_world_made_over_forgets_what_the_old_one_used(tmp_path):
     run = begin(tmp_path, reader({"world_rewrite": ["观火"]}), "观火")
     to_world_ok(run)
     assert shown(run)["skills"] == ["观火"]
+    run.book_skills.drop(run.nid, run.skills.named("观火")["id"])
     run.do("revise", "twist", option="small:欠条")
     assert run.now["step"] == "world_ok"
     assert "skills" not in shown(run)
@@ -216,7 +219,7 @@ def test_once_he_is_written_his_name_is_given(tmp_path):
 
 
 def test_a_skill_that_fits_the_template_is_laid_open_not_just_listed(tmp_path):
-    """分类和模板的大类对得上的，全文直接给，不等 AI 自己来取，也算用上了；对不上的照旧只列名字。"""
+    """分类和模板的大类对得上的，全文直接给，不等 AI 自己来取，也算用上了，从此归这本书；对不上的照旧只列名字。"""
     ai = reader(world_match={"choice": "t:jp"})
     run = begin(tmp_path, ai, "写法甲", "写法乙")
     first, second = run.skills.enabled()
@@ -226,5 +229,6 @@ def test_a_skill_that_fits_the_template_is_laid_open_not_just_listed(tmp_path):
     run.pick("small:雷")
     [sent] = ai.got("world_rewrite")
     whole = run.skills.get(first["id"])["body"].strip().splitlines()[-1]
-    assert whole in sent and second["name"] not in sent
+    assert whole in sent and f"- {second['name']}：" in sent and f"{second['name']}的全文" not in sent
+    assert [(x["name"], x["by"]) for x in run.book_skills.listing(run.nid)] == [(first["name"], "auto")]
     assert first["name"] in str(shown(run))

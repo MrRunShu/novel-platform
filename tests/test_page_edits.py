@@ -11,6 +11,7 @@ from conftest import FakeToolChat, ai_message, chat_session
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage, ToolMessage
+from skill_kit import NoSkills
 from sqlalchemy import text as sql
 
 from novel_platform.app import create_app
@@ -31,6 +32,7 @@ from novel_platform.storage import (
     setting_edit,
 )
 from novel_platform.storage.models import PageEdit
+from novel_platform.userskills import roles
 
 EMPTY = {"unread": 0, "total": 0, "last_batch": [], "items": []}
 
@@ -469,7 +471,7 @@ def test_rewinding_the_sentence_makes_them_unread_again(tmp_path):
 
 def _ask(desk, role, text, reply="好", task=Task.PLOT):
     desk.model.script = [*[None] * desk.model.i, ai_message(reply) if reply else None]
-    ask(desk.svc.model_for(desk.nid, task, "写"), role, text, str)
+    ask(desk.svc.model_for(desk.nid, task, "写"), role, text, str, offer=NoSkills() if role in roles.CARRY else None)
 
 
 def test_a_big_call_reads_only_what_was_really_in_it(desk):
@@ -495,7 +497,7 @@ def test_a_deletion_is_read_when_its_kind_is_there_without_it(desk):
     time.sleep(0.01)
     desk.call("DELETE", f"/requirements/{gone}")
     desk.model.script = [ai_message("好")] * 9
-    ask(early, "chapter_write", "结尾要在海边", str)
+    ask(early, "chapter_write", "结尾要在海边", str, offer=NoSkills())
     assert desk.edits()["unread"] == 1
     _ask(desk, "chapter_write", "一段和要求没关系的话")  # 没用到要求这一类
     assert desk.edits()["unread"] == 1
@@ -534,7 +536,7 @@ def test_a_book_of_version_33_is_upgraded_with_everything_in_place(tmp_path):
     talk = desk.svc.chat.history(desk.nid, sid)["messages"]
     db.dispose(tmp_path, desk.nid)
     conn = sqlite3.connect(tmp_path / desk.nid / "book.db")
-    tables = ("page_edits", "newcomers")
+    tables = ("page_edits", "newcomers", "book_skills")
     shape = {x: conn.execute(f"PRAGMA table_info({x})").fetchall() for x in tables}
     for x in tables:
         conn.execute(f"DROP TABLE {x}")
@@ -545,7 +547,7 @@ def test_a_book_of_version_33_is_upgraded_with_everything_in_place(tmp_path):
     assert desk.svc.chat.history(desk.nid, sid)["messages"] == talk
     assert (tmp_path / desk.nid / "book.v33.db").is_file()
     conn = sqlite3.connect(tmp_path / desk.nid / "book.db")
-    assert conn.execute("SELECT version FROM schema_info").fetchone() == (35,)
+    assert conn.execute("SELECT version FROM schema_info").fetchone() == (36,)
     for x in tables:
         now = conn.execute(f"PRAGMA table_info({x})").fetchall()
         assert [y[1:4] + y[5:] for y in now] == [y[1:4] + y[5:] for y in shape[x]]

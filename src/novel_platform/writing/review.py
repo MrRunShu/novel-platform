@@ -100,11 +100,11 @@ def span_problems(
     chapters = [x for x in chapters if x["id"] in {y["id"] for y in every}]
     text, tool = _material(root, novel_id, chapters, bodies)
     with novels.session(root, novel_id) as s:
-        user = joined(offer.section(), _around(s, card_id, chapters, every), section("要看的几章", f"\n{text}"))
+        user = joined(_around(s, card_id, chapters, every), section("要看的几章", f"\n{text}"))
     numbers = {x["position"]: x["id"] for x in every}
     parse = partial(_read_span, bodies=bodies, numbers=numbers)
-    tools = [*([tool] if tool else []), *offer.tools()]
-    given = {"block": BLOCK, "tools": tools, "looked": offer.again, "lenient": partial(parse, strict=False)}
+    tools = [tool] if tool else []
+    given = {"block": BLOCK, "tools": tools, "lenient": partial(parse, strict=False), "offer": offer}
     return ask(model, "stage_review", user, parse, 1, **given)
 
 
@@ -204,7 +204,7 @@ def knock_on(
     bodies = {x["id"]: x["body"] for x in chapters}
     changed = "\n\n".join(f"原来：{x['before']}\n改成：{x['after'] or '（删掉）'}" for x in edits)
     text, tool = _material(root, novel_id, chapters, bodies)
-    found, _ = ask_review(model, "rework_check", f"{text}\n\n## 要改的几段\n{changed}", bodies, tool, offer)
+    found, _ = ask_review(model, "rework_check", f"{text}\n\n## 要改的几段\n{changed}", bodies, tool, offer=offer)
     named = {(x["chapter_id"], x["index"]) for x in edits}
     return [
         {"chapter_id": x["chapter_id"], "index": x["index"], "before": block, "text": x["text"]}
@@ -237,7 +237,7 @@ def card_problems(
     cast = "\n".join(f"- {x['name']}（{x['tier'] or '没定档'}）：出现在第 {x['where']} 章" for x in people.values())
     text, tool = _material(root, novel_id, chapters, bodies)
     user = f"{text}\n\n## 出场的人\n{cast}" if cast else text
-    problems, reply = ask_review(model, "card_check", user, bodies, tool, offer)
+    problems, reply = ask_review(model, "card_check", user, bodies, tool, offer=offer)
     return problems, _raised(reply.get("该升档"), people)
 
 

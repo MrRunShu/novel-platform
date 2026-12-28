@@ -9,6 +9,7 @@ import builders
 import pytest
 from conftest import FakeChat
 from pydantic import Field
+from skill_kit import NoSkills
 
 from novel_platform import asking
 from novel_platform.api import opening_asks
@@ -34,6 +35,7 @@ from novel_platform.storage import (
     timeline,
     turns,
 )
+from novel_platform.userskills.book import BookSkills
 from novel_platform.userskills.store import FOLDER, Shelf
 from novel_platform.world import build, check, library, sheet, steps, twist
 from novel_platform.world import hero as hero_module
@@ -134,12 +136,13 @@ class Run:
     def __init__(self, root, ai=None):
         self.root, self.nid, self.ai = root, builders.book(root, ""), ai or usual()
         self.skills = Shelf(root / FOLDER)
+        self.book_skills = BookSkills(root, self.skills)
         self.boot()
 
     def boot(self):
         """像软件刚打开那样：后台活的登记重新来过。"""
         self.jobs = Jobs(self.root)
-        self.opening = Opening(self.root, self.jobs, lambda novel_id, task: self.ai, self.skills)
+        self.opening = Opening(self.root, self.jobs, lambda novel_id, task: self.ai, self.book_skills)
 
     def do(self, action, *args, **kw):
         self.last = getattr(self.opening, action)(self.nid, *args, **kw)
@@ -548,7 +551,7 @@ def test_small_slips_in_a_rewrite_are_tidied_instead_of_sent_back(tmp_path):
     run.ai.replies["world_rewrite"] = reply
     with run.session() as s:
         now = sheet.Sheet(s)
-    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big", with_style=True)
+    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big", with_style=True, offer=NoSkills())
     assert len(run.ai.asked("world_rewrite")) == 1 and got["style"] is None
     demon, city, casino, goddess = got["ops"]
     assert (demon["intro"], demon["rules"], demon["links"]) == ("先写的一句", ["后写的规则"], [])
@@ -570,7 +573,7 @@ def test_what_cannot_be_read_is_dropped_alone_and_the_rest_is_kept(tmp_path):
     run.ai.replies["world_rewrite"] = reply
     with run.session() as s:
         now = sheet.Sheet(s)
-    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big")
+    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big", offer=NoSkills())
     assert len(run.ai.asked("world_rewrite")) == 2, "先请它改一次"
     first, second = run.ai.asked("world_rewrite")
     assert "你上次的输出" not in first
@@ -636,7 +639,7 @@ def test_ideas_that_fail_are_not_shown_and_get_one_more_try(tmp_path):
         ]
     )
     ai = usual(twist_ideas=lambda t: next(ideas), idea_review=lambda t: next(reviews))
-    good, why, _ = twist.think(ai, ai, "", "世界", refused=["旧的"])
+    good, why, _ = twist.think(ai, ai, "", "世界", refused=["旧的"], offer=NoSkills())
     assert ([x.name for x in good], why) == (["牌", "欠条"], "新鲜")
     assert "旧的（作者不要）" in ai.asked("twist_ideas")[0] and "（太常见）" in ai.asked("twist_ideas")[1]
 
@@ -720,7 +723,7 @@ def test_the_program_points_out_old_names_and_dead_links(tmp_path):
         setting_edit.delete(s, dragon)
         entries.create(s, kinds.PLACE, "旧址", intro="从前的魔王城")
         now = sheet.Sheet(s)
-    check.find(run.ai, "", now, changed)
+    check.find(run.ai, "", now, changed, offer=NoSkills())
     text = run.ai.asked("world_check")[0]
     assert "里还写着「魔王城」" in text
 
@@ -896,7 +899,7 @@ def test_what_makes_him_special_is_a_resource_and_levels_point_into_the_system(t
             "edges": [{**hero["edges"][0], "entry": next(no for no, x in now.entries.items() if x["name"] == "魔法")}],
         },
     }
-    cast = hero_module.write(run.ai, "", now)
+    cast = hero_module.write(run.ai, "", now, offer=NoSkills())
     with run.session() as s:
         hero_module.save(s, cast)
         sheet.accept_all(s, sheet.PEOPLE, but_authors=False)
@@ -940,7 +943,7 @@ def test_a_wrong_level_is_asked_about_once_and_then_left_empty(tmp_path):
     run = _book_with_template(tmp_path)
     run.ai.replies["hero"] = {**HERO, "hero": hero}
     with run.session() as s:
-        cast = hero_module.write(run.ai, "", sheet.Sheet(s))
+        cast = hero_module.write(run.ai, "", sheet.Sheet(s), offer=NoSkills())
     asked = run.ai.asked("hero")
     assert len(asked) == 2 and "没有「英雄等级」，这一层是：战士" in asked[1]
     [ability], [edge] = cast.hero.abilities, cast.hero.edges

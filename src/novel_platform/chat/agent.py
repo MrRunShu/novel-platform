@@ -16,7 +16,7 @@
   card {type, title, options, ..., id}（问作者一件事，回答时带上 id；随后是 done）；
   skill_read {names}（搜过写作技巧：历史里只显示一行小字，不含技巧原文）；
   skill_used {names, chosen?}（AI 用上了作者装的哪几个 Skill；chosen 是作者嘴上指定的那一个 {id, name}）；
-  skill_off {names, why}（他指定过的 Skill 后来停用、删掉了，答卡时没有用上）；
+  skill_off {names, why}（他指定过的、这本书加载了的 Skill 后来停用、删掉了，没有用上）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 不在回复里、由程序随时放进历史的几种（tell）：report（一件大活做完的交代，见 reports）、done（答过的一件待处理）、
@@ -47,7 +47,7 @@ from novel_platform.chat.notices import Notice
 from novel_platform.chat.page import Page
 from novel_platform.chat.reports import chapter_row, report_of, written
 from novel_platform.chat.running import RunningReply
-from novel_platform.chat.skill_tools import also_note, off_note, skill_tools
+from novel_platform.chat.skill_tools import CHAT_ROLE, also_note, off_note, skill_tools
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
 from novel_platform.errors import Conflict, InvalidInput, NovelPlatformError
@@ -70,6 +70,7 @@ from novel_platform.storage import (
     turns,
 )
 from novel_platform.userskills import chosen
+from novel_platform.userskills.book import AUTHOR
 from novel_platform.userskills.offer import Offer
 from novel_platform.writing import reviewing
 
@@ -77,7 +78,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "聊天"
-_PROMPT = "chat_system"
+_PROMPT = CHAT_ROLE
 _HISTORY_EVENTS = (
     "changed",
     "started",
@@ -203,19 +204,20 @@ class ChatManager:
 
     # ---- 程序放进对话的 ----
 
-    def tell(self, novel_id: str, event: str, data: dict) -> None:
-        """往作者最近在用的那个对话里放一行。一个对话都没有就算了。"""
+    def tell(self, novel_id: str, event: str, data: dict) -> bool:
+        """往作者最近在用的那个对话里放一行。一个对话都没有就算了，返回 False。"""
         sessions = chat_sessions.list_sessions(self._service.root, novel_id)
         if not sessions:
-            return
+            return False
         session_id = sessions[0]["id"]  # 最近用过的排最前
         row = {"uuid": str(uuid.uuid4()), "event": event, "data": data}
         with self._lock:
             held = self._held.get(self._thread_id(novel_id, session_id))
             if held is not None:
                 held.append(row)
-                return
+                return True
         self._put(novel_id, session_id, row)
+        return True
 
     def _put(self, novel_id: str, session_id: str, row: dict) -> None:
         transcript.record(self._service.root, novel_id, session_id, row)
@@ -247,9 +249,9 @@ class ChatManager:
         """这一轮带的 Skill 在对话以外又占多少：临时加上的一段，和取它的工具。没有是 0。"""
         tools = skill_tools(ToolContext(self._service, "", Page(pages.WORLD), offer=offer))
         shown = json.dumps(loop.defined(tools), ensure_ascii=False) if tools else ""
-        return estimate_tokens(context.joined(offer.section(), also_note(self._service.skills))) + estimate_tokens(
-            shown
-        )
+        return estimate_tokens(
+            context.joined(offer.section(_PROMPT), also_note(offer, self._service.skills))
+        ) + estimate_tokens(shown)
 
     def _budget(self) -> compress.Budget:
         """聊天回复能用多少，Skill 占的没算在内；没有能用的模型时抛 LLMError。"""
@@ -423,7 +425,8 @@ class ChatManager:
         def record(message) -> None:  # 停止时已经当场收尾的回复，什么都不再记
             reply.write(lambda: transcript.append(root, novel_id, session_id, message))
 
-        model, limits, offer = self._service.models.get(Task.CHAT), self._budget(), Offer(self._service.skills)
+        model, limits = self._service.models.get(Task.CHAT), self._budget()
+        offer = self._service.book_skills.offer(novel_id)
         now = limits  # 最近一次调用按多少算的
 
         def budget() -> compress.Budget:
@@ -472,7 +475,7 @@ class ChatManager:
         off = off_note(self._service.skills, words)
 
         def skills() -> str:
-            return context.joined(offer.section(), also_note(self._service.skills), off)
+            return context.joined(offer.section(_PROMPT), also_note(offer, self._service.skills), off)
 
         return (
             yield from loop.run(
@@ -609,7 +612,7 @@ class ChatManager:
         quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。
         对话里还停着一张问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
         retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。
-        skills 是他打「/」指定的几个 Skill 的 id，只管这一句和它引出的活；停用、删掉的抛 InvalidInput。重试时照记下的那句话，不看它。"""
+        skills 是他打「/」指定的几个 Skill 的 id：这一句和它引出的活说明是他指定的，也从此归这本书；停用、删掉的抛 InvalidInput。重试时照记下的那句话，不看它。"""
         session, page = self._check_session(novel_id, session_id), self._page(novel_id, page_scope)
         said = self._said(novel_id, text, quote, modifier, notes or [])
         picked = [{"id": x} for x in dict.fromkeys(skills)]
@@ -624,7 +627,8 @@ class ChatManager:
             found = [self._service.skills.pick(**x) for x in picked]
             said.message.additional_kwargs["chat"][chosen.KEY] = found
             for x in found:
-                self._service.skills.touch(x["id"])
+                if not retry:  # 重试的那句以前加载过了；那以后他去掉的，不又加回来
+                    self._service.book_skills.load(novel_id, x["id"], AUTHOR)
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         return self._start(novel_id, page, session, said, name_from=None if session["title"] else text)
 
@@ -688,10 +692,14 @@ class ChatManager:
         words = _answer_words(card, key, text.strip())  # 先校验再记：坏值不能进记忆
         skills, events = [], []
         told = f"作者的回答：{words}" if words else "作者没有选，让你定。"
+        gone = self._service.book_skills.dropped(novel_id)
         for x in memory.skills_of(recorded):
+            if x["id"] in gone:
+                continue
             if why := self._service.skills.why_not(x["id"]):  # 不挡着他答：当没指定，说一声
                 told += f"\n（他前面指定的 Skill「{x['name']}」{why}，这次没有用上，跟他说一声。）"
                 events.append(_event("skill_off", names=[x["name"]], why=why))
+                self._service.book_skills.note_lost(novel_id, {x["id"]: why})
             else:
                 skills.append(x)
         note = ToolMessage(
@@ -759,7 +767,7 @@ class ChatManager:
             "pending": waiting[1] if waiting and not busy else None,
             "busy": busy,
             "context_summarized": recorded.compaction is not None,
-            "used_tokens": self._used(messages, recorded.compaction),
+            "used_tokens": self._used(novel_id, messages, recorded.compaction),
         }
         return {**found, "unreadable_lines": recorded.unreadable} if recorded.unreadable else found
 
@@ -772,13 +780,14 @@ class ChatManager:
 
             return [{**x, "data": shown(x["data"])} if x.get("event") in ("report", "done") else x for x in rows]
 
-    def _used(self, messages: list, cache: dict | None) -> int:
+    def _used(self, novel_id: str, messages: list, cache: dict | None) -> int:
         """这个对话占着多少上下文；还没说过话是 0。"""
         if not messages:
             return 0
         try:
             budget = self._budget()
-            budget = replace(budget, fixed=budget.fixed + self._skill_tokens(Offer(self._service.skills)))
+            offer = self._service.book_skills.offer(novel_id, quiet=True)
+            budget = replace(budget, fixed=budget.fixed + self._skill_tokens(offer))
         except NovelPlatformError:  # 没有能用的模型、Skill 的清单坏了：历史照样要看得到
             budget = compress.Budget(0, 0, self._fixed_tokens)
         return compress.used_tokens(messages, cache, budget)
@@ -798,12 +807,12 @@ class ChatManager:
                 with stop_on(claim.cancelled):
                     new = compress.compact(messages, cache, compress.summarizer(model, budget.full_at), budget)
             except Stopped:
-                return {"used_tokens": self._used(messages, cache), "stopped": True}
+                return {"used_tokens": self._used(novel_id, messages, cache), "stopped": True}
             if new is None:
                 raise InvalidInput("没有可以压缩的内容。")
             claim.write(lambda: transcript.compacted(root, novel_id, session_id, new))
             cache = cache if claim.dead else new
-            return {"used_tokens": self._used(messages, cache), "stopped": claim.dead}
+            return {"used_tokens": self._used(novel_id, messages, cache), "stopped": claim.dead}
         finally:
             self._release(thread_id, claim)
 

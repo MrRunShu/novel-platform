@@ -20,6 +20,7 @@ def _back_to_32(b) -> None:
     conn.execute("DROP TABLE page_edits")
     conn.execute("DROP TABLE reviews")
     conn.execute("DROP TABLE newcomers")
+    conn.execute("DROP TABLE book_skills")
     conn.execute("UPDATE schema_info SET version = 32")
     conn.commit()
     conn.close()
@@ -52,7 +53,7 @@ def test_a_book_from_before_opens_and_its_old_changes_can_still_be_undone(tmp_pa
     b = Book(tmp_path)
     chapter = _settled(b)
     _back_to_32(b)
-    assert b.chapter(chapter["chapter_id"])["status"] == "done" and _version(b) == 35
+    assert b.chapter(chapter["chapter_id"])["status"] == "done" and _version(b) == 36
     with novels.session(tmp_path, b.nid) as s:
         assert s.connection().exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     assert (tmp_path / b.nid / "book.v32.db").is_file()

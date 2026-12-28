@@ -371,7 +371,7 @@ def revise(service: "Service", novel_id: str, card_id: str, item: str, text: str
             said = read_reply(_Again, reply, "这一条意见")
             return said, route_ideas.read(op, said, chapter_id, numbers) if op else None
 
-        said, cells = ask(desk.model(Task.REVIEW), "opinion_revise", user, parse, 1, block=BLOCK)
+        said, cells = ask(desk.model(Task.REVIEW), "opinion_revise", user, parse, 1, block=BLOCK, offer=desk.offer())
         how = "\n".join(filter(None, [said.fix, said.clash and f"会对不上的：{said.clash}"]))
         record = changes.recording(
             desk.root, novel_id, who="ai", summary="照你的话改了一条意见", target=refs.card_ref(card_id)

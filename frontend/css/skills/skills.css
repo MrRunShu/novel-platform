@@ -29,6 +29,14 @@
 .sk-f__label { flex: none; display: flex; align-items: center; gap: 12px; font-size: var(--ui-fs-13); color: var(--ui-muted); }
 .sk-f__label > span:first-child { flex: none; }
 
+/* 开着的这本书在用的几个 */
+.sk-using__list { max-height: 116px; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; list-style: none; }
+.sk-using__one { min-width: 0; max-width: 100%; min-height: 34px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 2px 0 12px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-pill); background: var(--ui-surface); font-size: var(--ui-fs-13); }
+.sk-using__one b { max-width: 220px; }
+.sk-using__one span { flex: none; font-size: var(--ui-fs-12-5); color: var(--ui-muted); }
+.sk-using__one--off b { color: var(--ui-muted); font-weight: 400; }
+.sk-using__one--off span { color: var(--ui-err-text); }
+
 .sk > .st-wait { margin: 0 24px; }
 
 /* 一行一个 */

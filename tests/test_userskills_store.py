@@ -33,6 +33,7 @@ def test_what_is_added_is_there_after_reopening(shelf, root):
         "name": "听雪",
         "when": "写打斗",
         "category": "玄幻",
+        "use": "全程",
         "on": True,
         "from_where": "听雪.zip",
     }
@@ -154,3 +155,14 @@ def test_the_word_for_every_category_cannot_be_one(shelf):
     with pytest.raises(InvalidInput, match="不能当分类的名字"):
         shelf.edit(made["id"], category=" 全部 ")
     assert shelf.edit(made["id"], category="未分类")["category"] == "未分类"
+
+
+def test_where_it_is_used_is_kept_and_an_old_list_without_it_counts_as_everywhere(shelf, root):
+    made = put(shelf)
+    assert shelf.edit(made["id"], use="改文字")["use"] == "改文字"
+    assert put(shelf, body="新的")["use"] == "改文字"  # 换了一份，他定过的留着
+    with pytest.raises(InvalidInput, match="用在哪只能是"):
+        shelf.edit(made["id"], use="随便")
+    path = root / "清单.json"
+    path.write_text(path.read_text(encoding="utf-8").replace('"use": "改文字",', ""), encoding="utf-8")
+    assert Shelf(root).get(made["id"])["use"] == "全程"

@@ -25,6 +25,7 @@ export default {
     change: { type: Object, required: true },
     skills: { type: Object, required: true }, // 装着的 Skill 和能对它做的事，见 app/skills.js；那一页自己写在读、没读出来
     skillActions: { type: Object, required: true },
+    bookSkills: { type: Object, default: null }, // 开着的这本书在用的，见 app/skills.js；没开着书是空
     failed: { type: String, default: "" }, // 没读出来的原因
     startPage: { type: String, default: "" }, // tasks | providers | skills | storage；空是看连没连过服务商
     startProvider: { type: String, default: "" }, // 直接开哪一家
@@ -56,7 +57,7 @@ export default {
       <nav class="st-nav" :aria-label="SETTINGS.title"><b>{{ SETTINGS.title }}</b>
         <button v-for="g in GROUPS" :key="g.id" type="button" class="st-nav__item" :class="{ 'st-nav__item--on': g === group }" :aria-current="g === group ? 'page' : null"
                 @click="g !== group && open(g.pages[0])">{{ SETTINGS.groups[g.id] }}</button></nav>
-      <SkillsPane v-if="page === 'skills'" :shelf="skills" :actions="skillActions" @close="$emit('close')" />
+      <SkillsPane v-if="page === 'skills'" :shelf="skills" :actions="skillActions" :in-book="bookSkills" @close="$emit('close')" />
       <div v-else class="st-main">
         <div class="st-head">
           <button v-if="provider" type="button" class="st-back" @click="open('providers')">{{ SETTINGS.allProviders }}</button>

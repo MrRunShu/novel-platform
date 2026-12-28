@@ -44,6 +44,8 @@ from novel_platform.storage import (
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Issue
 from novel_platform.storage.route import AI, USER, Route
+from novel_platform.userskills import roles
+from novel_platform.userskills.offer import Offer
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -159,7 +161,12 @@ class Push:
             except (InvalidInput, NotFound) as exc:
                 raise AgentOutputError(str(exc)) from exc
 
-        return ask(self._plot, role, user, checked, format_retries=_RETRIES, block=_BLOCK)
+        offer = self._offer() if role in roles.CARRY else None
+        return ask(self._plot, role, user, checked, format_retries=_RETRIES, block=_BLOCK, offer=offer)
+
+    def _offer(self) -> Offer:
+        """每问一次另取一份：一次推演要问几十回，AI 翻几个的名额按一回算。"""
+        return self.service.book_skills.offer(self.novel_id)
 
     # ---- 一步 ----
 
@@ -330,7 +337,7 @@ class Push:
         faults = []
         if now.p.stretch.arrived:
             self.job.progress("review", n=now.material.n)
-            faults = review.one_step(self._reviewer, now.material, arrived=True)
+            faults = review.one_step(self._reviewer, now.material, self._offer(), arrived=True)
         with self._saving() as d:
             if not (faults and not d.p.redone and _redo(d, now, faults)):
                 _close(d, now.step, faults)
@@ -346,7 +353,7 @@ class Push:
             short = [x for x in checks.overspent(now.route) if now.route.step(x.step_id)["n"] >= first]
             self.job.progress("review", n=first)
             changed = sorted(now.route.step(i)["n"] for i in now.p.steps if i in {x["id"] for x in now.route.steps})
-            faults = review.after_rejoin(self._reviewer, now.material, first, changed, affected)
+            faults = review.after_rejoin(self._reviewer, now.material, first, changed, affected, self._offer())
         with self._saving() as d:
             p, stretch = d.p, d.p.stretch
             for step_id, fault in faults:
@@ -409,7 +416,7 @@ class Push:
             found = tips(
                 self.novel_id, self.root, "推完一张故事卡，看哪里可以更精彩", ("故事", now.material.aims["outline"])
             )
-            holes, better = review.whole(self._reviewer, now.material, found)
+            holes, better = review.whole(self._reviewer, now.material, found, self._offer())
         with self._saving() as d:
             if reviewed:
                 d.p.fixed = [x | {"checked": True} for x in d.p.fixed]
@@ -442,7 +449,7 @@ class Push:
         faults = []
         if near:
             self.job.progress("checking")
-            faults = review.clashes(self._reviewer, new, near)
+            faults = review.clashes(self._reviewer, new, near, self._offer())
         with self._saving() as d:
             for step_id, fault in faults:
                 _add_issue(d, step_id, "和新设定对不上", fault, None, about=d.p.fresh)
@@ -478,7 +485,8 @@ class Push:
         told = None
         if user:
             self.job.progress("writing")
-            told = ask(self._plot, "volume_step", user, read, format_retries=_RETRIES, block=_BLOCK)
+            given = {"format_retries": _RETRIES, "block": _BLOCK, "offer": self._offer()}
+            told = ask(self._plot, "volume_step", user, read, **given)
         with self._saving() as d:
             if told:
                 d.p.volume = volume_step.keep(d.s, self.card_id, told)

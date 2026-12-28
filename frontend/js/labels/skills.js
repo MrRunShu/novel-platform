@@ -15,7 +15,14 @@ export const SKILLS = {
   categoryOf: (name, category) => `「${name}」的分类：${category}`,
   changeCategory: (category) => `${category}，点击更换分类`,
   sorting: "归类中…", // AI 正在给刚添加的归类
-  foot: "写作时由 AI 自行选用，也可以在聊天里输入 / 指定。",
+  foot: "写作时由 AI 自行选用，也可以在聊天里输入 / 指定。用上的会一直带在那本书里。",
+  // 开着的这本书在用哪几个
+  using: "这本书在用",
+  usingNone: "还没有",
+  usingBy: { author: "你指定的", auto: "按题材自动带的", ai: "AI 选用的" },
+  usingDrop: (name) => `不再用「${name}」`,
+  use: "用在哪",
+  uses: ["全程", "想剧情", "改文字", "做检查"], // 和后端一样
   // 添加
   addTitle: "添加 Skill",
   intro: "Skill 是写好的写作方法。添加后，AI 在写作时自行选用。",

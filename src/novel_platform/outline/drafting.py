@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm.client import ask
-from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
 from novel_platform.outline.material import BACK, Material
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
@@ -97,7 +96,7 @@ def start(
     model = service.model_for(novel_id, Task.PLOT, label)
 
     def work(job: Job) -> None:
-        dropped, offer = [], Offer(service.skills)
+        dropped, offer = [], service.book_skills.offer(novel_id)
         body = think(model, dropped, offer)
         if used := list(dict.fromkeys([*body.get(SKILLS, []), *offer.used])):  # 只换一格的，别的格子用过的还算
             body = {**body, SKILLS: used}
@@ -131,13 +130,13 @@ def question(
     return ask(
         model,
         role,
-        joined(offer.section(), text),
+        text,
         lambda reply: parse(reply, None),
         _RETRIES,
         block=_BLOCK,
         system=system,
-        tools=[look_up, *offer.tools()],
-        looked=offer.again,
+        tools=[look_up],
+        offer=offer,
         lenient=lambda reply: parse(reply, dropped),
     )
 

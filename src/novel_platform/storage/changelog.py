@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import (
+    BookSkill,
     ChangeLog,
     ChangeRecord,
     ChapterPlan,
@@ -33,7 +34,7 @@ from novel_platform.storage.models import (
 )
 
 _LOG, _CHANGES = ChangeLog.__tablename__, ChangeRecord.__tablename__
-# 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活和推演进行到哪、分章的方案、等作者定的建议、审过哪几章）
+# 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活和推演进行到哪、分章的方案、等作者定的建议、审过哪几章、加载了哪几个 Skill）
 _NOT_RECORDED = {
     t.__tablename__
     for t in (
@@ -50,6 +51,7 @@ _NOT_RECORDED = {
         Review,
         PageEdit,
         Newcomers,
+        BookSkill,
     )
 }
 UNDONE = "这次改动已经撤销了，不能再接着改"

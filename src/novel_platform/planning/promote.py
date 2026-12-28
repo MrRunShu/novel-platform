@@ -109,7 +109,7 @@ def _work(service: "Service", card_id: str):
             options = now["options"]
             if not options:
                 job.progress("thinking")
-                options = volume_ai.options(model, text, [(_QUESTION, [], [])])[0]
+                options = volume_ai.options(model, text, [(_QUESTION, [], [])], service.book_skills.offer(novel_id))[0]
                 job.progress(options=options)
             shown = [{"key": f"o{n}", "text": x, "effect": ""} for n, x in enumerate(options, 1)]
             question = {"type": "question", "about": "ending", "title": _QUESTION, "body": "", "options": shown}
@@ -117,7 +117,8 @@ def _work(service: "Service", card_id: str):
             return Ask("卷纲", {**question, "free_text": True, "skippable": True, "note": False, "link": link})
         job.progress("writing")
         keys = [k for k in volume_ai.ASKED if not volume["cells"][k]["text"]]
-        made = volume_ai.fill(model, text, keys, not_this=aims["endpoint"], unnamed=not now["name"])
+        offer = service.book_skills.offer(novel_id)
+        made = volume_ai.fill(model, text, keys, offer, not_this=aims["endpoint"], unnamed=not now["name"])
         job.check()
         _put(job, service, card_id, now, made)
         return None

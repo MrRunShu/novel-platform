@@ -20,7 +20,7 @@ from novel_platform.llm.models import Task
 from novel_platform.storage import author_notes, book_style, changes, forms, kinds, novels, opening_steps
 from novel_platform.storage.models import Book as BookRow
 from novel_platform.storage.models import Character, Entry
-from novel_platform.userskills.store import Shelf
+from novel_platform.userskills.book import BookSkills
 from novel_platform.world import build, hero, library, sheet, steps
 from novel_platform.world.running import readable
 from novel_platform.world.sheet import flat
@@ -33,12 +33,14 @@ _NOT_STARTED = "还没有开始开书"
 
 
 class Opening:
-    """model_for(书, 任务) 取模型：读作者的话用 CHAT，想和写用 WORLD，筛点子用 REVIEW。skills 是作者装的，动笔的几步带上。
+    """model_for(书, 任务) 取模型：读作者的话用 CHAT，想和写用 WORLD，筛点子用 REVIEW。skills 是每本书带着的 Skill，动笔的几步带上。
 
     每个函数都返回 look 的结果。
     """
 
-    def __init__(self, root: Path, jobs: Jobs, model_for: Callable[[str, Task], BaseChatModel], skills: Shelf) -> None:
+    def __init__(
+        self, root: Path, jobs: Jobs, model_for: Callable[[str, Task], BaseChatModel], skills: BookSkills
+    ) -> None:
         self.root, self.jobs, self.model_for, self.skills = root, jobs, model_for, skills
 
     def look(self, novel_id: str) -> dict:
@@ -357,8 +359,8 @@ class Opening:
         options = readable("想几个选项", lambda: steps.suggest(book, key, form["need"]))
         with job.saving(), book.session() as s:
             asking.offer(s, form["form_id"], options)
-            if key == "twist":
-                steps.note_skills(s, "ideas", book.used)
+            if key in ("twist", "title"):  # 这两件摆着的是前一步想的，另想的也记在那一步上
+                steps.note_skills(s, {"twist": "ideas", "title": "titles"}[key], book.used)
 
     def _work(self, job: Job, book: Book, key: str) -> None:
         work = WORKS[key]

@@ -1,5 +1,6 @@
 """一件写章的活里，各步都要用的东西：哪张卡、哪个模型、在哪里存盘。"""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.llm.models import Task
 from novel_platform.storage import chapterstore
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing.bundle import Material
 
 if TYPE_CHECKING:
@@ -44,6 +46,10 @@ class Desk:
         if task not in self._models:
             self._models[task] = self.service.model_for(self.novel_id, task, self.call)
         return self._models[task]
+
+    def offer(self, taken: Iterable[dict] = ()) -> Offer:
+        """这一次提问带着的 Skill。taken 见 Offer。"""
+        return self.service.book_skills.offer(self.novel_id, taken)
 
     def material(self, chapter_id: str, **thinking) -> Material:
         """这一章的写章材料；不给 thinking（idea、thought、looked）就用章上存着的那份。"""

@@ -101,7 +101,7 @@ def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
     work = chapterstore.read_work(*desk.at, order.chapter_id) if order.mode == "continue" else chapterstore.NEW_WORK
     thought = order.thought or work["thought"]
     looked = order.looked if order.thought else work["looked"]
-    offer = Offer(desk.service.skills, taken=order.skills_taken if order.thought else work["skills_taken"])
+    offer = desk.offer(taken=order.skills_taken if order.thought else work["skills_taken"])
     material = desk.material(order.chapter_id, idea=order.idea or work["idea"], thought=thought, looked=looked)
     if thought:
         return material, offer
@@ -114,8 +114,8 @@ def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
     look_up.handle_validation_error = True
     desk.job.progress("thinking")
     model = desk.model(Task.WRITING)
-    user, tools = joined(offer.section(), material.text()), [look_up, *offer.tools()]
-    material.thought = ask(model, "chapter_think", user, str.strip, block=BLOCK, tools=tools)
+    given = {"block": BLOCK, "tools": [look_up], "offer": offer}
+    material.thought = ask(model, "chapter_think", material.text(), str.strip, **given)
     return material, offer
 
 
@@ -245,7 +245,7 @@ class _Draft:
 
 
 def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
-    user, going_on = joined(draft.offer.full(), draft.material.for_writing()), order.mode == "continue"
+    user, going_on = joined(draft.offer.full(_ROLE), draft.material.for_writing()), order.mode == "continue"
     if going_on:
         user = f"{user}\n\n## 接着写\n{_GO_ON}\n\n{order.chapter['body']}"
     splitter, shown = _TitleSplitter(), 0
@@ -266,7 +266,8 @@ def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
 
     messages = [SystemMessage(load_prompt(_ROLE)), HumanMessage(user)]
     saved_at = pace.clock()
-    for text in stream_text(desk.model(Task.WRITING), messages, tags=[block_tag(BLOCK)], role=_ROLE):
+    given = {"tags": [block_tag(BLOCK)], "role": _ROLE, "offer": draft.offer}
+    for text in stream_text(desk.model(Task.WRITING), messages, **given):
         draft.raw += text
         if not going_on:
             show(splitter.feed(text))

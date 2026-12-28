@@ -53,4 +53,4 @@ def preview(novel_id: str, card_id: str, svc: Svc, step_id: str, rejoin_id: str 
 
 @router.post("/card-ideas")
 def card_ideas(novel_id: str, body: IdeasIn, svc: Svc):
-    return {"ideas": deduce.card_ideas(svc, novel_id, **body.model_dump())}
+    return deduce.card_ideas(svc, novel_id, **body.model_dump())

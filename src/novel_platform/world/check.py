@@ -15,6 +15,7 @@ from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import changes, checks, lines, novels
 from novel_platform.storage.models import ChangeRecord
 from novel_platform.storage.setting_fields import Name
+from novel_platform.userskills.offer import Offer
 from novel_platform.world import sheet
 from novel_platform.world.build import create
 from novel_platform.world.sheet import Op, Sheet
@@ -51,6 +52,7 @@ def find(
     changed: list[dict],
     said: list[str] = (),
     *,
+    offer: Offer,
     hints: list[str] = (),
 ) -> list[dict]:
     """changed 是刚改过的几条（sheet.apply 的返回；只有 ref 也行），said 是作者对某处打架亲口说的改法，
@@ -70,7 +72,7 @@ def find(
     ]
     if said:
         parts.append("## 作者定了要这样改，照着改\n" + bulleted(said))
-    return create(model, "world_check", "\n\n".join(parts), parse)
+    return create(model, "world_check", "\n\n".join(parts), parse, offer)
 
 
 def _resolved(clash: _Clash, now: Sheet) -> dict:

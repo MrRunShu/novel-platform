@@ -4,11 +4,13 @@ import pytest
 from conftest import FakeChat
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
+from skill_kit import NoSkills
 
 from novel_platform.app import create_app
 from novel_platform.llm import test_input
 from novel_platform.llm.client import ask
 from novel_platform.service import Service
+from novel_platform.userskills import roles
 
 ROLE = "volume_fill"
 REPLY = "回复"
@@ -26,7 +28,7 @@ def _clean_state():
 def client_and_url(tmp_path, fake):
     """带一个当场调模型的接口的应用。环境变量要在调用本函数之前设好：create_app 按它决定挂不挂路由。"""
     app = create_app(Service(tmp_path, FakeModels(lambda: fake)))
-    app.router.add_api_route("/probe", lambda: ask(fake, ROLE, "写卷纲", str), methods=["POST"])
+    app.router.add_api_route("/probe", lambda: ask(fake, ROLE, "写卷纲", str, offer=NoSkills()), methods=["POST"])
     app.router.routes.insert(0, app.router.routes.pop())  # 静态文件挂在最后、什么路径都收，要排在它前面
     return TestClient(app), "/probe"
 
@@ -36,7 +38,7 @@ def test_off_unchanged(monkeypatch):
     test_input.put(ROLE, PASTED)  # 即使内存里有，功能关闭就不能生效
     test_input.set_dry_run(True)
     fake = FakeChat(responses=["好"])
-    assert ask(fake, ROLE, "用户消息", lambda r: r, system="系统消息") == "好"
+    assert ask(fake, ROLE, "用户消息", lambda r: r, system="系统消息", offer=NoSkills()) == "好"
     assert fake.calls == [("系统消息", "用户消息")]
 
 
@@ -84,8 +86,8 @@ def test_write_chain_roles_ignore_dry_run(monkeypatch, role):
     monkeypatch.setenv("NOVEL_TEST_INPUTS", "1")
     test_input.put(role, PASTED)
     test_input.set_dry_run(True)
-    fake = FakeChat(responses=["好"])
-    assert ask(fake, role, "用户消息", lambda r: r, system="系统消息") == "好"
+    fake, offer = FakeChat(responses=["好"]), NoSkills() if role in roles.CARRY else None
+    assert ask(fake, role, "用户消息", lambda r: r, system="系统消息", offer=offer) == "好"
     assert len(fake.calls) == 1  # 没抛 DryRun，模型被调了一次
     expected = "用户消息" + chr(10) * 2 + test_input.MARK + chr(10) + PASTED
     assert fake.calls[0][1] == expected  # 补充文字照样拼进去

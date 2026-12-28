@@ -68,7 +68,7 @@ def think(
     *,
     refused: list[str] = (),
     with_style: bool = False,
-    offer: Offer | None = None,
+    offer: Offer,
 ) -> tuple[list[Idea], str, Style | None]:
     """想几个点子，返回 (筛过的，最推荐的排第一；为什么推荐它；写法)。with_style：顺带猜这本书的写法，不要就是 None。refused 是作者不要的。怎么想都筛不过时是空的。"""
     query = retrieve.make_query("给网络小说想一个新鲜的点子", fields=[("这本书", background)])
@@ -90,7 +90,7 @@ def think(
         found = create(writer, "twist_ideas", text, parse, offer)
         style = style or found.style
         numbered = {f"i{n}": idea for n, idea in enumerate(found.ideas, 1)}
-        review = _review(reviewer, background, numbered)
+        review = _review(reviewer, background, numbered, offer)
         passed = {v.id for v in review.verdicts if v.ok}
         good = [*(numbered[i] for i in sorted(passed, key=lambda i: i != review.best)), *good]
         why = _by_name(review.best_why, numbered) or why
@@ -107,7 +107,7 @@ def _by_name(why: str, ideas: dict[str, Idea]) -> str:
     )
 
 
-def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) -> _Review:
+def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea], offer: Offer) -> _Review:
     def parse(reply: str) -> _Review:
         review = read_reply(_Review, reply, "筛点子的回复")
         if sorted(v.id for v in review.verdicts) != sorted(ideas):
@@ -117,7 +117,8 @@ def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) ->
         return review
 
     listed = "\n".join(f"- {no}（{x.size}）：{x.name}。{with_cost(x.one + x.play, x.cost)}" for no, x in ideas.items())
-    return ask(reviewer, "idea_review", f"{background}\n\n## 点子\n{listed}", parse, format_retries=1, block=BLOCK)
+    text = f"{background}\n\n## 点子\n{listed}"
+    return ask(reviewer, "idea_review", text, parse, format_retries=1, block=BLOCK, offer=offer)
 
 
 # ---- 改条目 ----
@@ -153,7 +154,7 @@ def rewrite(
     wishes: list[str] = (),
     *,
     with_style: bool = False,
-    offer: Offer | None = None,
+    offer: Offer,
 ) -> dict:
     """把 changes（作者定下的几处改动）落到设定里，返回 {ops, systems, style}，ops 交给 sheet.apply。
     wishes 是他写在「想要」里的：设定里已经有的、和世界无关的不用动，所以只有它们时可以一处都不改。

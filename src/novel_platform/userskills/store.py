@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novel_platform.errors import Conflict, InvalidInput, NotFound, NovelPlatformError
 from novel_platform.storage.files import read_text, stamp, write_bytes, write_text
-from novel_platform.userskills import reading
+from novel_platform.userskills import reading, roles
 from novel_platform.userskills.reading import Found
 from novel_platform.world import library
 
@@ -39,6 +39,7 @@ class _Row(BaseModel):
     name: str
     when: str
     category: str = ""  # 空是未分类
+    use: str = ""  # 用在哪，取值见 roles.USES；空是没判过，当全程：宁可多带，不悄悄漏掉
     on: bool = True
     from_where: str = ""
     files: list[str] = []
@@ -74,7 +75,7 @@ class Shelf:
     # ---- 看 ----
 
     def listing(self) -> list[dict]:
-        """[{id, name, when, category, on, from_where}]，先装的在前。没分类的 category 是「未分类」。"""
+        """[{id, name, when, category, use 用在哪, on, from_where}]，先装的在前。没分类的 category 是「未分类」。"""
         return [_shown(x) for x in self._rows()]
 
     def enabled(self) -> list[dict]:
@@ -95,6 +96,10 @@ class Shelf:
             row = self._row(self._rows(), skill_id)
             more = row.model_dump(include={"files", "programs", "license"})
             return {**_shown(row), "body": self._body(row), **more}
+
+    def files(self, skill_id: str) -> list[str]:
+        """它带的参考文件名。不读内容，文件坏了也答得出。"""
+        return self._row(self._rows(), skill_id).files
 
     def text(self, skill_id: str, file: str = "") -> str:
         """一份参考文件的全文；不给 file 是正文。"""
@@ -153,11 +158,13 @@ class Shelf:
         with self._lock:
             self._sorting[skill_id] = time.monotonic() + _SORTING_MOST
 
-    def sort_into(self, skill_id: str, category: str) -> None:
-        """AI 归好了。等的时候作者自己改过分类、删掉了，或者等得太久，就不动。"""
+    def sort_into(self, skill_id: str, category: str, use: str = "") -> None:
+        """AI 归好了，use 是它判的用在哪，空是判不出。等的时候作者自己改过分类、删掉了，或者等得太久，就不动；
+        他自己定过用在哪的，也以他的为准。"""
         with self._lock:
             if skill_id in self.being_sorted():
-                self.edit(skill_id, category=category)
+                his = self._row(self._rows(), skill_id).use
+                self.edit(skill_id, category=category, use=his or use or None)
 
     def stop_sorting(self, skill_id: str) -> None:
         with self._lock:
@@ -175,6 +182,7 @@ class Shelf:
                 name=name,
                 when=when,
                 category=category or (old.category if old else "") or found.category,
+                use=found.use or (old.use if old else ""),
                 on=old.on if old else True,
                 added=old.added if old else stamp(),
                 used=old.used if old else "",
@@ -198,6 +206,7 @@ class Shelf:
         when: str | None = None,
         body: str | None = None,
         category: str | None = None,
+        use: str | None = None,
     ) -> dict:
         """改给了的几样，返回 listing 的一项。和别的重名抛 Conflict。"""
         with self._lock:
@@ -213,6 +222,10 @@ class Shelf:
             if category is not None:
                 cells["category"] = _category(category)
                 self._sorting.pop(skill_id, None)
+            if use is not None:
+                if use not in roles.USES:
+                    raise InvalidInput(f"用在哪只能是{'、'.join(roles.USES)}")
+                cells["use"] = use
             if (name, when, body) == (old.name, old.when, text):
                 new = old.model_copy(update=cells)
                 self._save([new if x is old else x for x in rows])
@@ -305,7 +318,7 @@ class Shelf:
 
 def _shown(row: _Row) -> dict:
     cells = row.model_dump(include={"id", "name", "when", "on", "from_where"})
-    return cells | {"category": row.category or NO_CATEGORY}
+    return cells | {"category": row.category or NO_CATEGORY, "use": row.use or roles.EVERYWHERE}
 
 
 def _kept(name: str) -> str:

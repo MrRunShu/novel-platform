@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from skill_kit import NoSkills
 from test_opening import HERO, Run, _to_twist, edit
 
 from novel_platform.errors import AgentOutputError
@@ -36,7 +37,7 @@ def _rewritten(tmp_path, *intros):
 
     run.ai.replies["world_rewrite"] = reply
     with run.session() as s:
-        got = twist.rewrite(run.ai, "作者说：剑叫 Excalibur", sheet.Sheet(s), ["换个说法"], "small")
+        got = twist.rewrite(run.ai, "作者说：剑叫 Excalibur", sheet.Sheet(s), ["换个说法"], "small", offer=NoSkills())
     asked = run.ai.asked("world_rewrite")
     return got["ops"][0]["intro"], len(asked), asked[-1]
 
@@ -76,7 +77,7 @@ def test_a_hero_with_english_is_asked_again_too(tmp_path):
     replies = iter([bad, HERO])
     run.ai.replies["hero"] = lambda t: next(replies)
     with run.session() as s:
-        cast = hero.write(run.ai, "", sheet.Sheet(s))
+        cast = hero.write(run.ai, "", sheet.Sheet(s), offer=NoSkills())
     assert cast.hero.identity == "铜级冒险者" and "adventurer" in run.ai.asked("hero")[1]
 
 

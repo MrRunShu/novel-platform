@@ -50,5 +50,13 @@ def _add_newcomers(conn: sqlite3.Connection) -> None:
     )
 
 
+def _add_book_skills(conn: sqlite3.Connection) -> None:
+    """35 → 36：多一张「这本书加载了哪几个 Skill」的表。只建新表。"""
+    conn.execute(
+        "CREATE TABLE book_skills (skill_id TEXT NOT NULL, name TEXT NOT NULL, loaded_by TEXT NOT NULL, dropped BOOLEAN NOT NULL, "
+        "told TEXT NOT NULL, added TEXT NOT NULL, PRIMARY KEY (skill_id))"
+    )
+
+
 # STEPS[n] 从 db.BASE_VERSION + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记
-STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews, _add_page_edits, _add_newcomers]
+STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews, _add_page_edits, _add_newcomers, _add_book_skills]

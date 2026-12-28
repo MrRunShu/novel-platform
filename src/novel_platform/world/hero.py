@@ -89,7 +89,7 @@ def write(
     asked: str = "",
     usual: str = "",
     wish: str = "",
-    offer: Offer | None = None,
+    offer: Offer,
 ) -> Cast:
     """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。said 是作者说过的话，
     别的人要在里面找得到原话才算他提过，找不到的不收；asked 是问他想要什么样的主角时他答的；usual 是这类书的主角通常是谁；
@@ -236,7 +236,7 @@ class _Titles(Reply):
     titles: list[_Title] = Field(min_length=1)
 
 
-def titles(model: BaseChatModel, background: str, now: Sheet, refused: list[str] = ()) -> list[Option]:
+def titles(model: BaseChatModel, background: str, now: Sheet, offer: Offer, refused: list[str] = ()) -> list[Option]:
     """想几个书名，推荐的在前。混进来的他不要过的，由 asking.offer 去掉。"""
 
     def parse(reply: str) -> list[Option]:
@@ -248,4 +248,4 @@ def titles(model: BaseChatModel, background: str, now: Sheet, refused: list[str]
     text = f"{background}\n\n## 世界\n{now.roster()}\n\n## 人物\n{people}"
     if refused:
         text += "\n\n## 他不要\n" + "\n".join(f"- {x}" for x in refused)
-    return ask(model, "book_titles", text, parse, format_retries=1, block=BLOCK)
+    return ask(model, "book_titles", text, parse, format_retries=1, block=BLOCK, offer=offer)
