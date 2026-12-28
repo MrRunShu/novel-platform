@@ -1114,10 +1114,10 @@ def test_small_actions_report_failure_and_keep_state(show):
     s.kind("历史")
     s.click(".wp-card .wp-cb", "断灯那一夜")
     s.fail_next("连不上本机的服务")
-    s.click(".wp-v button", "上移")
+    s.click(".wp-v button", "往前")
     s(".ui-notice").wait_for()
     assert "连不上" in s.text(".ui-notice") and s.text(".wp-pos") == "3 / 3"
-    s.click(".wp-v button", "上移")
+    s.click(".wp-v button", "往前")
     s.page.wait_for_function("document.querySelector('.wp-pos').textContent === '2 / 3'")
     assert s(".ui-notice").count() == 0
 

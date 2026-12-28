@@ -13,11 +13,12 @@ from novel_platform.errors import InvalidInput
 from novel_platform.userskills import chosen
 from novel_platform.userskills.offer import tamed
 from novel_platform.userskills.store import Shelf, same_name
+from novel_platform.world import opening
 from novel_platform.writing import rework
 from novel_platform.writing.write_chapter import KIND as WRITE
 
 _ALSO_MOST = 40
-_USES = (outline.KIND, WRITE, rework.KIND)  # 会用到 Skill 的几种活
+_USES = (opening.KIND, outline.KIND, WRITE, rework.KIND)  # 会用到 Skill 的几种活
 
 
 def off_note(shelf: Shelf, said: str) -> str:

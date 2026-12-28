@@ -5,8 +5,8 @@ import { CHAT } from "./labels.js";
 const PLACES = ["card", "volume", "stage", "step", "chapter", "read", "line", "seed", "entry", "person", "system", "kind", "template", "blend", "inbox", "page"];
 const linkOf = (ref) => (ref && PLACES.includes(refType(ref)) ? ref : "");
 
-const reportRow = ({ title, body, link, sections = [], next, change_id, undone }) => ({
-  kind: "report", title, body, link: linkOf(link), sections, change_id, undone, step: next, next: next && { text: next.text, action: next.label },
+const reportRow = ({ title, body, link, sections = [], skills = [], next, change_id, undone }) => ({
+  kind: "report", title, body, link: linkOf(link), sections, skills, change_id, undone, step: next, next: next && { text: next.text, action: next.label },
 });
 
 const EVENTS = {

@@ -1,5 +1,6 @@
 import { computed, nextTick, ref } from "vue";
 import { COMMON } from "../labels/base.js";
+import { SkillsUsed } from "../ui/index.js";
 import OpinionCard from "../review/OpinionCard.js";
 import BlendCard from "./BlendCard.js";
 import { batchItems } from "./cardQueue.js";
@@ -51,7 +52,7 @@ const changeLines = (card) =>
 
 // 问题卡：要他看过再答的摆在前面（card.details），点子带名字（选项的 name），第一个是推荐的（card.why 是理由）。点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框。card.note：点选项时能附一句
 const QuestionCard = {
-  components: { Foot, Lines },
+  components: { Foot, Lines, SkillsUsed },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
@@ -69,6 +70,7 @@ const QuestionCard = {
   template: `
     <div class="ch-leaf__body">
       <Lines v-if="card.details" :rows="card.details" />
+      <SkillsUsed :names="card.skills" />
       <input v-if="card.note" v-model="draft.own" type="text" class="ui-in" :placeholder="CARD.note" :aria-label="CARD.note" :disabled="busy">
       <button v-for="(o, i) in card.options" :key="o.key" type="button" class="ch-opt" :disabled="busy" @click="pick(o.key)">
         <b v-if="o.name" class="ch-opt__name">{{ o.name }}</b><span>{{ o.text }}</span><span v-if="o.effect" class="ch-opt__effect">{{ o.effect }}</span>

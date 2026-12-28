@@ -225,3 +225,6 @@ button.wp-ftag { cursor: pointer; }
 .wp-addp--draft .ui-one { max-width: 100%; }
 .wp-pform { margin-top: 12px; }
 .wp-pst .wp-ref { max-width: 100%; }
+/* 历史：时间线左边、日期下面的往前、往后 */
+.wp-moves { position: absolute; left: -150px; bottom: 6px; width: 122px; display: flex; justify-content: flex-end; }
+.wp-moves .ui-lk { padding: 0 8px; }

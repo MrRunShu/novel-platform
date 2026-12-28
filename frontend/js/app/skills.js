@@ -1,3 +1,4 @@
+import { watch } from "vue";
 import { api } from "../api.js";
 import { resource } from "../book/resource.js";
 import { SKILLS } from "../labels/skills.js";
@@ -7,8 +8,16 @@ const SIZE_MAX = 20; // MB。和后端一样：太大的传到一半会被掐断
 const COUNT_MAX = 500;
 
 // 作者装的写作 Skill，全软件一份：{ skills: [{ id, name, when, category, on, from_where }], categories 真有 Skill 的, builtin_categories 自带的,
-//   recommended 跟着软件放的推荐 [{ id, name, when, category, added 装过没有 }] }
+//   recommended 跟着软件放的推荐 [{ id, name, when, category, added 装过没有 }], sorting AI 正在归类的那几个的 id }
 export const skills = resource(() => api("GET", "/skills"));
+
+// AI 在后台归类，归好了没有人来说：还有没归好的就隔一会儿再读一遍
+const SORTING_MS = 1200;
+let again = 0;
+watch(() => skills.data, (now) => {
+  clearTimeout(again);
+  if (now?.sorting.length) again = setTimeout(skills.load, SORTING_MS);
+});
 
 const at = (id, tail = "") => `/skills/${encodeURIComponent(id)}${tail}`;
 async function changed(work) {
@@ -42,6 +51,7 @@ export const skillActions = {
   read: (id) => api("GET", at(id)), // 清单里的一项，另有 body、files、programs
   file: ({ id, token, n }, path) => api("GET", (id ? at(id) : `/skills/look/${token}/${n}`) + `/file?path=${encodeURIComponent(path)}`).then((x) => x.text),
   edit: (id, cells) => changed(api("PUT", at(id), cells)),
+  sort: (id, category) => skillActions.edit(id, { category: category === SKILLS.noCategory ? "" : category }), // 换到这一类，「未分类」也行
   turn: (id, on) => changed(api("PUT", at(id, "/on"), { on })),
   remove: (id) => changed(api("DELETE", at(id))),
 };

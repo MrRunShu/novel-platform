@@ -44,6 +44,7 @@ BUILTIN = {
     SECRET: _Builtin("秘密与留白", "seal", "秘", "世界真相、谁知道、打算什么时候揭；故意不说清的东西。"),
     HISTORY: _Builtin("历史", "era", "史", "这个世界过去发生过的大事，按先后排。"),
 }
+TIMELINE = "era"  # 按「发生在」排先后的那种样子
 CARD_STYLES = tuple(b.card_style for b in BUILTIN.values() if b.card_style != _FACTION_STYLE)
 _DEFAULT_STYLE = "thing"
 _NAME_MAX = 30

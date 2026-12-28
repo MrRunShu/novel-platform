@@ -18,6 +18,7 @@ from novel_platform.storage import (
     changes,
     characters,
     entries,
+    happened,
     ids,
     kinds,
     lines,
@@ -172,7 +173,7 @@ def get_world(novel_id: str, svc: Svc):
             "requirements": requirements,
             "has_written": bool(written),
             "last_chapter": max(written, default=0),
-            "kinds": [shapes.kind(k) for k in kinds.list_kinds(s)],
+            "kinds": [{**shapes.kind(k), "out_of_order": _out_of_order(k, view.entries)} for k in kinds.list_kinds(s)],
             "entries": [{**shapes.entry(x), "clash": clash.get(x["ref"], "")} for x in view.entries],
             "people": [shapes.person(x, lines_of.get(x["id"], [])) for x in view.people],
             "systems": [shapes.system(x) for x in view.systems],
@@ -186,6 +187,12 @@ def get_world(novel_id: str, svc: Svc):
                 for p in abilities.proposals(s)
             ],
         }
+
+
+def _out_of_order(kind: dict, listed: list[dict]) -> bool:
+    """历史这样的一类，摆着的几条是不是没按时间排。"""
+    mine = [x["happened"] for x in listed if x["kind_id"] == kind["id"] and not x["spare"]]
+    return kind["card_style"] == kinds.TIMELINE and not happened.in_order(mine)
 
 
 @router.get("/changes")
@@ -217,6 +224,18 @@ def create_kind(novel_id: str, body: KindIn, svc: Svc):
 def put_kind(novel_id: str, kind_id: str, body: KindIn, svc: Svc):
     with _edit(svc, novel_id, f"修改了种类「{body.name}」") as (s, change):
         kinds.edit(s, kind_id, body.name, body.lead)
+    return {"change_id": change.id}
+
+
+@router.post("/kinds/{kind_id}/sort")
+def sort_kind(novel_id: str, kind_id: str, svc: Svc):
+    """历史照「发生在」从早到晚重排，认不出时间的放最后。"""
+    with _edit(svc, novel_id, "把历史按时间排好了") as (s, change):
+        found = kinds.row(s, kind_id)
+        if found.card_style != kinds.TIMELINE:
+            raise InvalidInput("这一类不按时间排")
+        change.summary = f"把「{found.name}」按时间排好了"
+        entries.sort_by_time(s, kind_id)
     return {"change_id": change.id}
 
 

@@ -69,8 +69,10 @@ _looked = Looked()
 @router.get("")
 def list_skills(svc: Svc):
     """skills 是清单，categories 是真有 Skill 的分类，builtin_categories 是可以选的自带分类；
-    recommended 是跟着软件放的推荐 [{id, name, when, category, added 装过同名的没有}]。"""
+    recommended 是跟着软件放的推荐 [{id, name, when, category, added 装过同名的没有}]；
+    sorting 是 AI 正在归类的那几个的 id。"""
     return {
+        "sorting": svc.skills.being_sorted(),  # 先看它再读清单：反过来的话，刚好在中间归好的那个会漏掉
         "skills": svc.skills.listing(),
         "categories": svc.skills.categories(),
         "builtin_categories": store.builtin_categories(),
@@ -197,12 +199,13 @@ class AddIn(Body):
 
 @router.post("")
 def add(body: AddIn, svc: Svc):
-    """装上 look 看过的一个，回清单里的一项。同名的换掉，开关留着，没给分类的分类也留着。"""
+    """装上 look 看过的一个，回清单里的一项。同名的换掉，开关留着，没给分类的分类也留着。
+    新装的没给分类，由 AI 在后台归一类，归好以前在 list_skills 的 sorting 里。"""
     found, from_where = _looked.take(body.token, body.n)
     if body.name is not None:
         found = replace(found, name=body.name)
     when = found.when if body.when is None else body.when
-    return svc.skills.add(found, when, body.category, from_where)
+    return svc.sorter.add(found, when, body.category, from_where)
 
 
 # ---- 改 ----

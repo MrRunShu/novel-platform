@@ -14,6 +14,7 @@ export function worldActions(book, undoBlend) {
     createKind: ({ name, lead, look }) => change("POST", "/world/kinds", { name, lead, look }),
     saveKind: put("/world/kinds"),
     removeKind: remove("/world/kinds"),
+    sortByTime: (id) => change("POST", `/world/kinds/${id}/sort`),
     createEntry: post("/world/entries"),
     saveEntry: put("/world/entries"),
     removeEntry: remove("/world/entries"),

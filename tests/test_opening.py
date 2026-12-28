@@ -32,6 +32,7 @@ from novel_platform.storage import (
     timeline,
     turns,
 )
+from novel_platform.userskills.store import FOLDER, Shelf
 from novel_platform.world import build, check, library, sheet, twist
 from novel_platform.world import hero as hero_module
 from novel_platform.world.opening import Opening
@@ -129,12 +130,13 @@ class Run:
 
     def __init__(self, root, ai=None):
         self.root, self.nid, self.ai = root, builders.book(root, ""), ai or usual()
+        self.skills = Shelf(root / FOLDER)
         self.boot()
 
     def boot(self):
         """像软件刚打开那样：后台活的登记重新来过。"""
         self.jobs = Jobs(self.root)
-        self.opening = Opening(self.root, self.jobs, lambda novel_id, task: self.ai)
+        self.opening = Opening(self.root, self.jobs, lambda novel_id, task: self.ai, self.skills)
 
     def do(self, action, *args, **kw):
         self.last = getattr(self.opening, action)(self.nid, *args, **kw)

@@ -7,6 +7,7 @@
 import logging
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -24,6 +25,7 @@ _LIST = "清单.json"
 COMMON, NO_CATEGORY = "通用", "未分类"
 ALL = "全部"  # 页面上分类那一行的头一个
 _CATEGORY_MAX = 20
+_SORTING_MOST = 90.0  # 等 AI 归类最多等几秒，过了就算未分类
 _log = logging.getLogger(__name__)
 
 
@@ -67,6 +69,7 @@ class Shelf:
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
         self._lock = threading.RLock()  # 改内容会删掉旧文件夹，读的人不能正读着它
+        self._sorting: dict[str, float] = {}  # 等着 AI 归类的 {id: 等到什么时候}；软件关了就不等了
 
     # ---- 看 ----
 
@@ -138,7 +141,27 @@ class Shelf:
         """叫这个名字的那一个，同 listing 的一项；没有是 None。"""
         return next((x for x in self.listing() if same_name(x["name"], name)), None)
 
+    def being_sorted(self) -> list[str]:
+        """正等着 AI 归类的那几个的 id。"""
+        with self._lock:
+            return [i for i, until in self._sorting.items() if time.monotonic() < until]
+
     # ---- 改 ----
+
+    def wait_for_sorting(self, skill_id: str) -> None:
+        """这一个去请 AI 归类了：归好了调 sort_into，没归成调 stop_sorting。"""
+        with self._lock:
+            self._sorting[skill_id] = time.monotonic() + _SORTING_MOST
+
+    def sort_into(self, skill_id: str, category: str) -> None:
+        """AI 归好了。等的时候作者自己改过分类、删掉了，或者等得太久，就不动。"""
+        with self._lock:
+            if skill_id in self.being_sorted():
+                self.edit(skill_id, category=category)
+
+    def stop_sorting(self, skill_id: str) -> None:
+        with self._lock:
+            self._sorting.pop(skill_id, None)
 
     def add(self, found: Found, when: str, category: str = "", from_where: str = "") -> dict:
         """装上，返回 listing 的一项。同名的换成这一份：开关留着，没给新分类的分类也留着。"""
@@ -162,6 +185,8 @@ class Shelf:
                 kept=sorted(found.kept),
                 folder=_new_folder(),
             )
+            if category:
+                self._sorting.pop(new.id, None)
             self._put(rows, old, new, body, {**found.files, **{_kept(x): data for x, data in found.kept.items()}})
             return _shown(new)
 
@@ -187,6 +212,7 @@ class Shelf:
             cells = {"name": name, "when": when}
             if category is not None:
                 cells["category"] = _category(category)
+                self._sorting.pop(skill_id, None)
             if (name, when, body) == (old.name, old.when, text):
                 new = old.model_copy(update=cells)
                 self._save([new if x is old else x for x in rows])
@@ -208,6 +234,7 @@ class Shelf:
             rows = self._rows()
             row = self._row(rows, skill_id)
             self._save([x for x in rows if x is not row])
+            self._sorting.pop(skill_id, None)
             shutil.rmtree(self._root / row.folder, ignore_errors=True)
 
     # ---- 文件 ----

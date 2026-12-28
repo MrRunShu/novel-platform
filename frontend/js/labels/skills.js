@@ -12,6 +12,9 @@ export const SKILLS = {
   turnOn: "启用",
   turnOff: "停用",
   category: "分类",
+  categoryOf: (name, category) => `「${name}」的分类：${category}`,
+  changeCategory: (category) => `${category}，点击更换分类`,
+  sorting: "归类中…", // AI 正在给刚添加的归类
   foot: "写作时由 AI 自行选用，也可以在聊天里输入 / 指定。",
   // 添加
   addTitle: "添加 Skill",
@@ -56,6 +59,7 @@ export const SKILLS = {
   // 办完说一句
   saidAdded: (name) => `已添加「${name}」`,
   saidReplaced: (name) => `已替换「${name}」`,
+  saidMoved: (name, category) => `「${name}」已移到「${category}」`,
   saidRemoved: (name) => `已删除「${name}」`,
   saidSaved: "已保存",
   // 聊天框里打「/」

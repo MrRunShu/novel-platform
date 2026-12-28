@@ -30,7 +30,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage.models import Chapter, Character, Entry, EntryRule, PersonItem
-from novel_platform.storage.setting_fields import PENDING, REJECTED, Name
+from novel_platform.storage.setting_fields import PENDING, REJECTED, TIERS, Name
 from novel_platform.world import library
 
 _log = logging.getLogger(__name__)
@@ -107,6 +107,11 @@ class Sheet:
     def named(self, text: str) -> str:
         """写给作者看的话里，模型顺手写的编号换成名字。"""
         return without_numbers(text, {no: f"「{x['name']}」" for no, x in self.entries.items()})
+
+    def about_hero(self) -> str:
+        """主角已经写好时说一声他叫什么；没写是空串，那时设定里只叫「主角」（见 world_rewrite、world_base 的提示词）。"""
+        names = [p["name"] for p in self.people if p["tier"] == TIERS[-1]]
+        return f"## 主角\n已经写好了：{'、'.join(names)}" if names else ""
 
     def roster(self) -> str:
         """只有名字和一句话的名单。"""
