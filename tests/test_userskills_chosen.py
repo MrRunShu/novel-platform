@@ -2,6 +2,7 @@
 
 import pytest
 from conftest import (
+    REVIEWED,
     FakeToolChat,
     ai_message,
     chat_answer,
@@ -10,6 +11,8 @@ from conftest import (
     chat_send,
     chat_session,
     chat_tools,
+    reviewed,
+    slip,
 )
 from pydantic import Field
 from skill_kit import install
@@ -219,13 +222,10 @@ def test_writing_and_revising_from_chat_use_it(b):
 
 def test_reading_it_all_over_afterwards_does_not_use_it(b):
     b.begin()
-    b.write_next()  # 一个阶段两章以上才连起来读
+    b.write_next()
     b.model.seen.clear()
     b.model.sides["chapter_ideas"] = ideas_reply(idea("上了岸", 阶段完了=True), "乙", "丙")
-    b.model.sides["stage_check"] = [
-        found({"类别": "对不上", "原句": "船家倒了一碗酒", "毛病": "少了", "依据": ""}),
-        found(),
-    ]
+    b.model.sides["stage_review"] = [reviewed(slip("船家倒了一碗酒", "少了")), REVIEWED]
     b.draft("chapter")
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     b.say("就第一条", settle, skills=[b.skill["id"]])
@@ -234,9 +234,9 @@ def test_reading_it_all_over_afterwards_does_not_use_it(b):
     works = [chapterstore.read_work(b.root, b.nid, b.card, x["id"]) for x in b.route()["chapters"]]
     assert works[1]["skills"] == ["听雪"]
     assert [x["user_skills"] for work in works for x in work["rounds"]] == [[]]
-    # 指定的：单章检查带，连读只给名单
+    # 指定的：单章检查带，审核只给名单
     assert WHOLE in b.model.sent("chapter_check")[0]
-    assert all(WHOLE not in x and "- 听雪：" in x for x in b.model.sent("stage_check"))
+    assert all(WHOLE not in x and "- 听雪：" in x for x in b.model.sent("stage_review"))
     assert [x["check_skills"] for x in works] == [{}, {"chapter": ["听雪"]}]
 
 
@@ -513,19 +513,19 @@ def test_removing_it_does_not_hold_up_what_no_longer_needs_it(b):
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     quick, b.model = b.model, StageBroke(responses=[], sides=b.model.sides)
     b.say("就第一条", settle, skills=[b.skill["id"]])
-    assert b.last_job()["state"] == "failed" and b.last_job()["detail"]["todo"][0]["mode"] == "stage"
+    assert (b.last_job()["state"], b.last_job()["kind"]) == ("failed", "review")
     b.model = quick
     b.svc.skills.remove(b.skill["id"])
     [broken] = b.items("job:")
     b.act(broken, "yes")
-    assert b.last_job()["state"] == "done" and b.model.sent("stage_check")
+    assert b.last_job()["state"] == "done" and b.model.sent("stage_review")
 
 
 class StageBroke(Talker):
-    """连读那一次断网。"""
+    """审核那一次断网。"""
 
     def _generate(self, messages, *args, **kwargs):
-        if messages[0].content.startswith(load_prompt("stage_check")):
+        if messages[0].content.startswith(load_prompt("stage_review")):
             raise RuntimeError("断网")
         return super()._generate(messages, *args, **kwargs)
 

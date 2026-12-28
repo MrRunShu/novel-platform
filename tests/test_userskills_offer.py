@@ -118,7 +118,7 @@ def test_with_none_turned_on_everything_sent_is_word_for_word_the_same(tmp_path)
     assert bare == off
     assert "Skill" not in bare and READ not in bare
     assert "look_up" in bare
-    for role in ("chapter_revise", "chapter_check", "stage_check", "card_check"):
+    for role in ("chapter_revise", "chapter_check", "stage_review", "card_check"):
         assert f'["{role}"' in bare, role
     on = everything_sent(tmp_path / "c", install)
     assert on != bare and READ in on
@@ -257,14 +257,14 @@ def test_checking_uses_one_and_it_is_noted_even_when_nothing_is_wrong(tmp_path):
 
 
 def test_reading_a_stage_and_a_card_uses_one_too_and_notes_it_on_every_chapter(tmp_path):
-    model = Reader(responses=[], asks={"stage_check": [reads("找矛盾")], "card_check": [reads("找矛盾", "看节奏")]})
+    model = Reader(responses=[], asks={"stage_review": [reads("找矛盾")], "card_check": [reads("找矛盾", "看节奏")]})
     b = Book(tmp_path, planned=2, model=model).ends(1, card=True)
     b.steps("一", "二", chapters=[[0], [1]])
     install(b.svc, "找矛盾")
     install(b.svc, "看节奏")
     b.write()
     b.write()
-    assert "找矛盾的全文" in model.sent("stage_check")[-1] and "看节奏的全文" in model.sent("card_check")[-1]
+    assert "找矛盾的全文" in model.sent("stage_review")[-1] and "看节奏的全文" in model.sent("card_check")[-1]
     noted = {"stage": ["找矛盾"], "card": ["找矛盾", "看节奏"]}
     assert [chapterstore.read_work(*b.at, x)["check_skills"] for x in b.ids] == [noted, noted]
 
