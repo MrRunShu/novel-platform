@@ -119,6 +119,7 @@ export const CHAPTER = {
   editing: "直接在正文上改字",
   remove: "删除这一章",
   paragraph: "这一段",
+  naming: "章名待定",
   waiting: "想好以后，正文从这里开始出现。",
   unwritten: "这一章还没写。",
   write: "写这一章",

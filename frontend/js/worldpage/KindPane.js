@@ -64,8 +64,9 @@ export default {
       if (!n) return attempt("kind", work);
       return askRemove({ title: ASK.kind.title(props.kind.name), gone: ASK.kind.gone(n), kept: ASK.kind.kept }, refOf("kind", kind.id), work, LIST.removeKind);
     }
+    const sort = () => attempt("kind", () => actions.sortByTime(kind.id));
     const toggle = (key) => (props.factionsOpen.has(key) ? props.factionsOpen.delete(key) : props.factionsOpen.add(key));
-    return { title, entries, spare, pending, meta, isFactions, about, adding, spec, add, save, renaming, rename, saveName, drop, problem, remove, toggle, readonly, decide, busyRef, LIST, PAGE };
+    return { title, entries, spare, pending, meta, isFactions, about, adding, spec, add, save, renaming, rename, saveName, drop, problem, remove, sort, toggle, readonly, decide, busyRef, LIST, PAGE };
   },
   template: `
     <div class="wp-ph">
@@ -75,6 +76,7 @@ export default {
         <template v-if="!kind.builtin">
           <button type="button" class="ui-lk ui-lk--gray" @click="rename()">{{ PAGE.rename }}</button>
           <button type="button" class="ui-lk ui-lk--gray" :disabled="busyRef" @click="remove">{{ LIST.removeKind }}</button></template>
+        <button v-if="kind.out_of_order" type="button" class="ui-lk" :disabled="busyRef" :title="LIST.sortTip" @click="sort">{{ LIST.sortByTime }}</button>
         <button type="button" class="ui-lk" @click="add()">{{ isFactions ? LIST.addFaction : LIST.addEntry }}</button>
       </template>
     </div>

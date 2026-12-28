@@ -28,6 +28,18 @@ export const AuthorRow = {
     <div v-if="error" class="ch-fail" role="alert">{{ error }}</div>`,
 };
 
+// 他在左边做完一件事、AI 主动接话时，前面那一行小字：不是他说的，不画成气泡。能做的事和他的话一样收在「⋯」里
+export const NoticeRow = {
+  components: { Glyph },
+  props: { row: { type: Object, required: true } },
+  setup: (props) => ({ ...useRowAction(props), replying: usePanel().replying, open: ref(false), ROW }),
+  template: `
+    <div class="ch-hint ch-notice"><i class="ch-mk ch-mk--dot" aria-hidden="true"></i><span>{{ row.text }}</span>
+      <button v-if="row.uuid" type="button" class="ch-u-more" :class="{ 'ch-u-more--on': open }" :title="ROW.more" :aria-label="ROW.more" :aria-expanded="open" @click="open = !open"><Glyph name="more" :size="14" /></button></div>
+    <div v-if="open" class="ch-u-tools ch-u-tools--left"><button v-for="name in row.can" :key="name" type="button" class="ch-x" :disabled="replying || busy" @click="run(name)">{{ ROW.tools[name] }}</button></div>
+    <div v-if="error" class="ch-fail" role="alert">{{ error }}</div>`,
+};
+
 // AI 的话，前面可以带一段「想的过程」，默认收着
 export const AiRow = {
   components: { AiText, Glyph },

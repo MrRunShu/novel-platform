@@ -5,8 +5,8 @@ import { CHAT } from "./labels.js";
 const PLACES = ["card", "volume", "stage", "step", "chapter", "read", "line", "seed", "entry", "person", "system", "kind", "template", "blend", "inbox", "page"];
 const linkOf = (ref) => (ref && PLACES.includes(refType(ref)) ? ref : "");
 
-const reportRow = ({ title, body, link, sections = [], next, change_id, undone }) => ({
-  kind: "report", title, body, link: linkOf(link), sections, change_id, undone, step: next, next: next && { text: next.text, action: next.label },
+const reportRow = ({ title, body, link, sections = [], skills = [], next, change_id, undone }) => ({
+  kind: "report", title, body, link: linkOf(link), sections, skills, change_id, undone, step: next, next: next && { text: next.text, action: next.label },
 });
 
 const EVENTS = {
@@ -28,6 +28,7 @@ const EVENTS = {
 
 export function toRow({ role, event, data, text, quote, uuid, chosen_skills: skills = [] }) {
   if (role === "user") return { kind: "author", text, quote: quote?.text, skills, uuid, can: ["rewind", "fork"] };
+  if (role === "notice") return { kind: "notice", text, uuid, can: ["rewind", "fork"] };
   if (role === "assistant") return { kind: "ai", text, uuid };
   return EVENTS[event]?.(data) || null;
 }
@@ -65,6 +66,9 @@ export function skillsUsed(rows, talking) {
     if (row.kind === "author") {
       close();
       turn = { names: new Set((row.skills || []).map((x) => x.name)), told: [], rows: [] };
+    } else if (row.kind === "notice") {
+      close();
+      turn = { names: new Set(), told: [], rows: [] };
     } else if (row.kind === "skills") row.names.forEach((x) => turn?.names.add(x));
     else {
       row.off?.forEach((x) => turn?.names.delete(x));

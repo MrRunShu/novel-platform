@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job, Jobs
+from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
 from novel_platform.storage import changes, kinds, novels
 from novel_platform.storage import jobs as job_store
@@ -232,6 +233,7 @@ class Blending:
         self, job: Job, plan: dict, templates: dict[str, Template], background: str, now: Sheet, kind_list: list[dict]
     ) -> tuple[dict[str, Template], Template | None]:
         """每一类用哪一份铺（只有合写的才让模型写），和力量体系换成哪一份的。已经是那一份的类不动。"""
+        background = joined(background, now.about_hero())
         rows = {kind: row for kind, row in plan["rows"].items() if kind != POWERS}
         laid = {k["name"]: k["template_id"] for k in kind_list}
         parts = {

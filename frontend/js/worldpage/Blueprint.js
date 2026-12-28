@@ -60,8 +60,7 @@ export default {
       <button v-if="canSave && !saving" type="button" class="ui-lk ui-lk--gray" :title="BLUEPRINT.saveTip" @click="saving = true">{{ BLUEPRINT.saveAs }}</button></div>
     <div class="wp-tabs" role="tablist">
       <button v-for="(name, key) in BLUEPRINT.tabs" :key="key" type="button" class="wp-tab" :class="{ 'wp-on': tab === key }" role="tab" :aria-selected="tab === key"
-              @click="$emit('update:tab', key)">{{ name }}<span v-if="counts[key]" class="wp-n">{{ counts[key] }}</span></button>
-      <span class="ui-sp"></span><span class="wp-syncnote" :title="BLUEPRINT.syncTip"><i></i>{{ BLUEPRINT.sync }}</span></div>
+              @click="$emit('update:tab', key)">{{ name }}<span v-if="counts[key]" class="wp-n">{{ counts[key] }}</span></button></div>
     <div :key="tab" class="wp-lb" :class="{ 'wt-room': tab === 'templates' }" data-scroll>
       <TemplateSave v-if="saving" :shelf="shelf" @saved="saved" @cancel="saving = false" />
       <template v-if="tab === 'templates'">
@@ -88,7 +87,7 @@ export default {
         <div class="wp-rq">{{ c.title }}</div>
         <div class="wp-erow wp-reqadd"><RefInput v-model="draft[c.side]" :plain="!canSave" :label="c.title" :placeholder="c.placeholder" @enter="add(c.side)" />
           <button type="button" class="ui-b1" :disabled="busyRef || !draft[c.side].trim()" @click="add(c.side)">{{ PAGE.add }}</button></div>
-        <div v-for="x in c.items" :key="x.id" class="wp-reqi">
+        <div v-for="x in c.items" :key="x.id" class="wp-reqi" :data-card="'requirement:' + x.id">
           <div v-if="draft.editing === x.id" class="wp-grow wp-reqedit"><RefInput v-model="draft.text" :plain="!canSave" :label="PAGE.edit" @enter="save(x)" @escape="cancel" />
             <div class="wp-erow"><button type="button" class="ui-b1" :disabled="busyRef || !draft.text.trim()" @click="save(x)">{{ PAGE.save }}</button>
               <button type="button" class="ui-b2" @click="cancel">{{ PAGE.cancel }}</button></div></div>

@@ -6,6 +6,7 @@ export { default as ConfirmDialog } from "./ConfirmDialog.js";
 export { default as CreateForm, emptyDraft, isDirty } from "./CreateForm.js";
 export { default as Dialog } from "./Dialog.js";
 export { default as EditInPlace } from "./EditInPlace.js";
+export { default as EditMark } from "./EditMark.js";
 export { default as FormActs } from "./FormActs.js";
 export { default as FormPopover } from "./FormPopover.js";
 export { default as Glyph } from "./Glyph.js";

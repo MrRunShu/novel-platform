@@ -3,6 +3,7 @@ import { COMMON } from "../labels/base.js";
 import { REVIEW } from "../review/labels.js";
 import { needsCard } from "../review/model.js";
 import OpinionBody from "../review/OpinionBody.js";
+import { isTicked } from "../chatpanel/cardQueue.js";
 import { useDraft, useTask } from "../ui/index.js";
 import { INBOX } from "./labels.js";
 
@@ -18,10 +19,11 @@ export default {
     watch(() => [props.doing, props.row.opinion?.busy, props.row.points?.map((p) => p.text).join()].join("|"), clear);
     const waits = (key) => !!props.doing && needsCard({ id: props.row.id, idea: props.row.opinion?.idea }, key);
     const tipOf = (b) => (waits(b.key) ? REVIEW.hold(props.doing) : b.tip || null);
-    const off = reactive(new Set()); // 去掉勾的
+    const off = reactive({}); // 他点过的，见 isTicked
+    const isOn = (x) => isTicked(props.row, { off }, x);
     const things = computed(() => (props.row.groups || []).flatMap((g) => g.items.map((x) => ({ ...x, kind: INBOX.group[g.kind] || "", of: g.of }))));
-    const picks = computed(() => things.value.filter((x) => !off.has(x.id)).map((x) => x.id));
-    const toggle = (id) => (off.has(id) ? off.delete(id) : off.add(id));
+    const picks = computed(() => things.value.filter(isOn).map((x) => x.id));
+    const toggle = (x) => (off[x.id] = isOn(x));
     const give = (answer) => props.perform({ type: "inbox", id: props.row.id, answer });
     const answer = (key, more = {}) => run(() => give({ key, ...more }));
     const press = (b) => (b.key === "open" ? emit("discuss", props.row.id) : answer(b.key));
@@ -42,7 +44,7 @@ export default {
       if (b.primary) return props.row.kind === "tip" ? "cp-sb cp-sb--go" : "cp-pb";
       return i === 1 && props.row.buttons.length > 2 ? "cp-sb" : "cp-tb";
     };
-    return { waits, tipOf, busy, error, off, things, picks, toggle, answer, press, words, saying, toggleSay, revise, styleOf, COMMON, INBOX, REVIEW };
+    return { waits, tipOf, busy, error, isOn, things, picks, toggle, answer, press, words, saying, toggleSay, revise, styleOf, COMMON, INBOX, REVIEW };
   },
   template: `
     <article class="cp-it" :data-todo="row.id" :data-kind="row.kind">
@@ -57,8 +59,8 @@ export default {
         <div v-for="(d, i) in row.diff" :key="'d' + i" class="rv-diff"><b>{{ d.name }}</b><dl class="rv-ba"><dt>{{ REVIEW.before }}</dt><dd class="ui-serif">{{ d.before }}</dd><dt>{{ REVIEW.after }}</dt><dd class="ui-serif">{{ d.after || REVIEW.cut }}</dd></dl></div>
         <div v-if="row.ways.length" class="cp-it__ways"><button v-for="w in row.ways" :key="w.key" type="button" class="cp-way" :disabled="busy" @click="answer(w.key)"><i aria-hidden="true"></i><span><b class="ui-serif">{{ w.text }}</b><small v-if="w.effect">{{ w.effect }}</small></span></button></div>
         <template v-if="row.groups">
-          <div v-for="x in things" :key="x.id" class="cp-lib" :class="{ 'cp-lib--off': off.has(x.id) }">
-            <button type="button" class="cp-ck" role="checkbox" :aria-checked="!off.has(x.id)" :aria-label="x.name" :disabled="busy" @click="toggle(x.id)"><i aria-hidden="true">✓</i></button>
+          <div v-for="x in things" :key="x.id" class="cp-lib" :class="{ 'cp-lib--off': !isOn(x) }">
+            <button type="button" class="cp-ck" role="checkbox" :aria-checked="isOn(x)" :aria-label="x.name" :disabled="busy" @click="toggle(x)"><i aria-hidden="true">✓</i></button>
             <span class="cp-lib__text"><small>{{ [x.kind, x.of].filter(Boolean).join(' · ') }}</small><b class="ui-serif">{{ x.name }}</b><span class="ui-serif">{{ x.text }}</span></span></div>
           <div class="cp-it__take"><button type="button" class="cp-pb" :disabled="busy || !picks.length || waits('yes')" :title="tipOf({ key: 'yes' })" @click="answer('yes', { picks })">{{ INBOX.take(row.yes || COMMON.adopt, picks.length) }}</button><button type="button" class="cp-sb" :disabled="busy" @click="answer('no')">{{ INBOX.dropAll }}</button><button v-if="row.talk" type="button" class="cp-tb" :disabled="busy" @click="$emit('discuss', row.id)">{{ INBOX.oneByOne }}</button></div>
         </template>

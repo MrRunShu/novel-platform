@@ -1,6 +1,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { COMPOSER } from "./labels.js";
-import { Reason, reasonOf, useDraft } from "../ui/index.js";
+import { EDITS } from "../labels/base.js";
+import { EditMark, Reason, reasonOf, useDraft } from "../ui/index.js";
 import NotesTray from "./NotesTray.js";
 import SkillInput from "./SkillInput.js";
 import { chosenIn } from "./skillWords.js";
@@ -12,7 +13,7 @@ const STOP_AFTER_MS = 600; // 停止钮刚在发送钮的位置上出现时不�
 // 输入框：标签、引用、要交给 AI 的清单、文字、发送或停止。
 // 打到一半的话按对话记着，换到别的对话、刷新、关掉软件再回来都还在。AI 回复时照样能打字，只是不能发。发出去立刻清空；没发成（send 抛错）字放回来，原因写在下面。
 export default {
-  components: { NotesTray, Reason, SkillInput },
+  components: { EditMark, NotesTray, Reason, SkillInput },
   props: {
     conversationId: { type: String, required: true }, // 空 = 新对话
     context: { type: Object, required: true }, // {place, quotes:[{id,label}], notes, handoff}；有意见时左下角是「改完接着做」，handoff 是它的说明
@@ -20,10 +21,11 @@ export default {
     stopping: Boolean,
     blocked: { type: String, default: "" }, // 「改完接着做」现在不能点的原因
     jobRunning: Boolean,
+    edits: { type: Object, required: true }, // 左边改过的几处，没读的随这句话带去
     skills: { type: Object, default: null }, // 装着的 Skill，见 SkillInput.js
     send: { type: Function, required: true }, // (文字, 指定的 Skill [{ id, name }]) => Promise，收下了才 resolve
   },
-  emits: ["sent", "stop", "handoff", "only-notes", "drop-note", "drop-quote"],
+  emits: ["open-edits", "sent", "stop", "handoff", "only-notes", "drop-note", "drop-quote"],
   setup(props, { emit, expose }) {
     const { draft } = useDraft(() => `chat:${props.conversationId}/say`, () => "", { always: true, saved: true });
     const text = computed({ get: () => draft.value.now, set: (now) => (draft.value.now = now) });
@@ -74,13 +76,14 @@ export default {
     let replyingSince = 0;
     watch(() => props.replying, (now) => now && (replyingSince = Date.now()), { immediate: true, flush: "sync" });
     const stop = () => Date.now() - replyingSince >= STOP_AFTER_MS && emit("stop");
-    return { text, input, error, trayOpen, notes, over, canSend, hint, submit, stop, COMPOSER };
+    return { text, input, error, trayOpen, notes, over, canSend, hint, submit, stop, COMPOSER, EDITS };
   },
   template: `
     <div class="ch-in">
       <NotesTray v-if="trayOpen" :notes="notes" @drop="$emit('drop-note', $event)" />
       <div class="ch-tags">
-        <span v-if="context.place" class="ch-tag" :title="context.place"><span class="ui-one">{{ context.place }}</span></span>
+        <div class="ch-tags__first" :class="{ 'ch-tags__first--mark ui-mark-row': edits.unread }">
+          <span v-if="context.place" class="ch-tag" :title="context.place"><span class="ui-one">{{ context.place }}</span></span><EditMark :edits="edits" :say="EDITS.onSend" @open="$emit('open-edits', $event)" /></div>
         <span v-for="q in context.quotes" :key="q.id" class="ch-tag ch-tag--quote" :title="q.label"><span class="ui-one">{{ q.label }}</span>
           <button type="button" :title="COMPOSER.dropQuote" :aria-label="COMPOSER.dropQuote" @click="$emit('drop-quote', q.id)">×</button></span>
         <template v-if="notes.length">

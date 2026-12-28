@@ -80,7 +80,7 @@ ROLES += (
 )
 ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
 ROLES += ("stage_card", "stage_turn", "chapter_ideas", "turning_point", "chapter_brief", "newcomers")
-ROLES += ("chat_title", "chat_system")
+ROLES += ("chat_title", "chat_system", "skill_category")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
 TASKS = ("改完能降到 3000 字以内的长章", "改完仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
@@ -297,6 +297,12 @@ def _newcomers(user: str) -> str:
 _teller = fake_story.Teller()
 
 
+def _sorts(user: str) -> str:
+    """说到仙侠归仙侠，说到诗词起一个新的，别的归不出来。"""
+    said = user.split("## 现有的分类")[0]
+    return "仙侠" if "仙侠" in said else "诗词" if "诗词" in said else ""
+
+
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
     if role in fake_story.ROLES:  # 推演
@@ -353,6 +359,8 @@ def reply_for(role: str, user: str) -> str:
         return _json({"要改": [{"第几段": int(n), "改什么": "照意见改这一段"} for n in free]})
     if role == "chapter_title":
         return "短章"
+    if role == "skill_category":
+        return _json({"category": _sorts(user)})
     if role == "chat_title":  # 聊天第一句话之后起名
         return f"第{n}次聊的话题"
     if role == "chat_system":  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型

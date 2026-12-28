@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _COUNT = 3
+_LONG = 50  # 一条建议超过这么多字就请它写短：作者要一眼扫过三条，细节后面再补
 
 
 class _Idea(Point):
@@ -161,6 +162,10 @@ def _ask(
             if not dropped:
                 tell(dropped, f"{count - len(new)} 条建议", "", "只给了这么几条")
         ideas = [{**x.model_dump(), "uses": m.refs(x.uses, dropped)} for x in new]
+        if dropped is None and (long := [x.text for x in new if len(x.text) > _LONG]):
+            raise AgentOutputError(
+                f"「{long[0][:12]}……」太长了。每条只写一句话，三十个字上下，说清是哪件事，不写经过和细节"
+            )
         if m.waiting and not (
             used or asked or dropped is not None or any(m.waiting.intersection(x["uses"]) for x in ideas)
         ):

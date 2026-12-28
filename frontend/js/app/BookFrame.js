@@ -11,6 +11,7 @@ import Sidebar from "../shell/Sidebar.js";
 import { CreateForm, FormPopover, StateBlock, TwoPane, dropDrafts, emptyDraft, isDirty, openDraftsOf, reasonOf, refId, refType, useDraft, useTask } from "../ui/index.js";
 import { landHere } from "../ui/land.js";
 import { useShelf } from "../worldtemplates/useShelf.js";
+import { openAnswerBack } from "./answerBack.js";
 import { provideBook, useGoTo } from "./bookContext.js";
 import ChatSide from "./ChatSide.js";
 import { openDesk } from "./desk.js";
@@ -23,6 +24,8 @@ import { offerUndo } from "./undo.js";
 
 const FORM_LEFT = { open: 256, folded: 72 }; // 新建框贴着侧栏的右边
 const FORM_TOP = 150;
+const ARRIVE_MS = 3000; // 走到一页、等它的东西读出来，最多这么久
+const LOOK_MS = 60;
 
 // 模板库全软件一份；自己另存过模板以后要重取
 const templates = resource(() => api("GET", "/templates"));
@@ -47,12 +50,14 @@ export default {
     book.readAt = usePref(`read:${id}`, { key: "", no: 0 });
     const tree = use(() => book.tree);
     const inbox = use(() => book.inbox);
+    use(() => book.edits); // 没有聊天栏的页也读着：回来时，在别的页改过的不会当成刚改的
     const connect = () => Promise.all([book.connect(), api("POST", `/novels/${id}/opened`)]).catch(() => {}); // 打不开时树也读不到，原因写在那里
     onMounted(connect);
     // 先让这一页出来，聊天的几样随后再读
     const ready = computed(() => !!tree.value.data);
     watch(ready, (now) => now && chat.start().catch(() => {}), { once: true });
-    onBeforeUnmount(() => (chat.close(), book.close()));
+    const answerBack = openAnswerBack(book, chat);
+    onBeforeUnmount(() => (answerBack.close(), chat.close(), book.close()));
 
     const story = computed(() => book.story.value || []);
     const nodes = computed(() => story.value.flatMap((n) => [n, ...n.children]));
@@ -102,7 +107,8 @@ export default {
       if (!made) return;
       form.value = null;
       flash(made.id);
-      goTo(`${kind}:${made.id}`);
+      await goTo(`${kind}:${made.id}`);
+      if (kind === "card") desk.leadOn(made.id);
     }
     const where = computed(() => whereOf(form.value?.volumeId));
 
@@ -141,6 +147,21 @@ export default {
       await nextTick();
       requestAnimationFrame(() => landHere(document.querySelector(".ui-two__main"), refType(ref)));
     }
+    // 清单里的「定位」：在哪一页都走过去，到了闪一下
+    async function locate(ref) {
+      try {
+        await goTo(ref === "page:world" ? "kind:" : ref, { fresh: true });
+      } catch (e) {
+        return say(reasonOf(e));
+      }
+      await nextTick();
+      const until = Date.now() + ARRIVE_MS;
+      const look = () => {
+        if (Date.now() > until) return;
+        if (wish.value || !landHere(document.querySelector(".ui-two__main"), refType(ref))) setTimeout(look, LOOK_MS);
+      };
+      setTimeout(look, LOOK_MS);
+    }
     const cardIds = () => nodes.value.find((n) => n.id === nowId.value)?.children.map((n) => n.id) || [];
     function leaveChapters(cardId, gone) {
       if (!gone.length) return;
@@ -158,7 +179,7 @@ export default {
     // 正在新建的故事卡，打到一半的梗概
     const typing = computed(() => desk.typing.value || (form.value && draft.value ? { volumeId: form.value.volumeId, text: draft.value.now.premise } : null));
     provideBook({
-      book, chat, desk, place, ready, goTo, show, cardView, lineView, wish, seek, title, flash, flashId, shelf, templates, openForm, removeNode, nameOf,
+      book, chat, desk, place, ready, goTo, show, locate, answerBack, cardView, lineView, wish, seek, title, flash, flashId, shelf, templates, openForm, removeNode, nameOf,
       cards: computed(() => cardNodes(story.value)),
       closable: computed(() => pane.value === "both"),
       closePage: () => (pane.value = "chat"),

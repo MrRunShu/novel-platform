@@ -328,6 +328,62 @@ def test_changes_are_chained_by_chapter(show):
     assert s(".wp-hvr").nth(2).locator(".wp-ra").count() == 0  # 开场那一行不能改不能删
 
 
+# 一张卡里，「留下」「删除」那一行的框，和其它画出来的文字的框：相交的、伸出卡外的
+COVERED = """() => {
+  const bad = [];
+  const cut = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
+  const real = (r) => r.right - r.left > 1 && r.bottom - r.top > 1;
+  for (const row of document.querySelectorAll('.wp-acts, .wp-facacts, .wp-pacts')) {
+    const card = row.closest('.wp-card, .wp-p, .wp-fach');
+    const box = card.getBoundingClientRect();
+    const say = (why, e) => bad.push([why, card.closest('[data-card]').dataset.card, e.className, e.textContent.slice(0, 12)]);
+    const parts = [...row.children].map((e) => [e, e.getBoundingClientRect()]);
+    for (const [e, r] of parts) {
+      if (r.left < box.left - 1 || r.right > box.right + 1 || r.bottom > box.bottom + 1) say('伸出卡外', e);
+      if (e.tagName === 'BUTTON' && e.scrollWidth > e.clientWidth + 1) say('按钮上的字放不下', e);
+      if (e.tagName === 'BUTTON' && r.height < 24) say('按钮太矮', e);
+    }
+    for (const e of card.querySelectorAll('*')) {
+      const texts = [...e.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim());
+      if (row.contains(e) || !texts.length || getComputedStyle(e).position === 'absolute' && e.className === 'wp-when') continue;
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      for (let seen of [...range.getClientRects()]) {
+        for (let a = e; a !== card.parentElement; a = a.parentElement) if (getComputedStyle(a).overflowY !== 'visible') seen = cut(seen, a.getBoundingClientRect());
+        if (!real(seen)) continue;
+        for (const [, r] of parts) if (real(cut(seen, r))) say('盖住了', e);
+        if (seen.bottom > box.bottom + 1) say('字伸出卡外', e);
+      }
+    }
+  }
+  return bad;
+}"""
+
+
+@pytest.mark.parametrize("many", [3, 8, 30], ids=["不分密度", "中", "小"])
+def test_keep_and_delete_never_cover_anything(show, many):
+    """等他确认的卡：八种样子、派系、小人物卡，规矩、关联、角标都塞满时，按钮和字互不盖住、不伸出卡外。"""
+    s = show(f"world-waiting-{many}")
+    for name in (
+        "世界前提",
+        "威胁",
+        "规则",
+        "地点",
+        "物品与资源",
+        "日常与社会运转",
+        "秘密与留白",
+        "历史",
+        "势力与种族",
+    ):
+        s.kind(name)
+        if name == "势力与种族":
+            s.click(".wp-fach", "南渡口")
+        s.settle()
+        s.g.shot(f"待确认_{many}_{name}", s(".wp-pane"))
+        assert s(".wp-acts, .wp-facacts, .wp-pacts").count() >= 3
+        assert s.page.evaluate(COVERED) == [], name
+
+
 def test_what_the_ai_rewrote_is_either_kept_or_deleted_whole(show):
     """只有两个键：留下、删除。原来就有、AI 改过的，点删除也是整条没了，不是退回原样。"""
     s = show("world")
@@ -1114,10 +1170,10 @@ def test_small_actions_report_failure_and_keep_state(show):
     s.kind("历史")
     s.click(".wp-card .wp-cb", "断灯那一夜")
     s.fail_next("连不上本机的服务")
-    s.click(".wp-v button", "上移")
+    s.click(".wp-v button", "往前")
     s(".ui-notice").wait_for()
     assert "连不上" in s.text(".ui-notice") and s.text(".wp-pos") == "3 / 3"
-    s.click(".wp-v button", "上移")
+    s.click(".wp-v button", "往前")
     s.page.wait_for_function("document.querySelector('.wp-pos').textContent === '2 / 3'")
     assert s(".ui-notice").count() == 0
 

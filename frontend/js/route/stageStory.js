@@ -74,6 +74,7 @@ export function storyOf(route, { writing = "", finished = false, draft = null, f
       stageId: c.stage_id,
       state,
       title: c.title || unstop(first?.event_short || first?.event || ""),
+      named: !!c.title, // 假的话 title 是这一章的打算，不是章名
       point: unstop(first?.event_short || first?.event || ""),
       content: main.map((s) => s.event).join("\n"),
       rise,

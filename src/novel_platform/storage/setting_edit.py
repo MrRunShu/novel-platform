@@ -3,6 +3,9 @@
 prev 的形状：改之前行上每一格的样子 {格子: 值}，和那时的 mine；条目另有 rules（那时的整组小规则）。
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
@@ -31,12 +34,26 @@ def edit(s: Session, ref: str, changed: dict) -> None:
         now[field] == value for field, value in cells.items()
     ):  # 点了保存却什么都没改，不算改过
         return
-    for field, value in cells.items():
-        if field in last:
-            last[field].value = value
-        else:
-            setattr(found, field, value)
-    fields.settle(s, found, {field: value for field, value in cells.items() if field not in last})
+    with _in_time(s, found):
+        for field, value in cells.items():
+            if field in last:
+                last[field].value = value
+            else:
+                setattr(found, field, value)
+        fields.settle(s, found, {field: value for field, value in cells.items() if field not in last})
+
+
+@contextmanager
+def _in_time(s: Session, found) -> Iterator[None]:
+    """里面收下的改动要是换了「发生在」，历史里的这一条就照新的时间重新放。AI 提的、还没点头的不算换了。"""
+
+    def agreed() -> str:
+        return (found.prev or {}).get("happened", found.happened) if isinstance(found, Entry) else ""
+
+    before = agreed()
+    yield
+    if agreed() != before:
+        entries.put_in_time(s, found)
 
 
 def _cells_of(found: Entry | Character) -> dict:
@@ -58,8 +75,9 @@ def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = No
         raise InvalidInput("有的栏后来变过，改它要记成一次变化")
     if found.state == "":
         found.state, found.prev = fields.PENDING, _snapshot(s, found)
-    for field, value in cells.items():
-        setattr(found, field, value)
+    with _in_time(s, found):  # AI 新写的一条还没点头又改了时间，没有「改之前」，当场就算
+        for field, value in cells.items():
+            setattr(found, field, value)
     if rules is not None:
         entries.replace_rules(s, found.id, rules)
     found.updated_at = stamp()
@@ -162,7 +180,8 @@ def accept(s: Session, *obj_ids: str, by_author: bool = True) -> None:
         if isinstance(found, SettingChange):
             found.auto = not by_author
         by_hand = by_author and not isinstance(found, (PersonItem, SettingChange))  # 点头收下一项，不算亲手改过它
-        fields.settle(s, found, by_author=by_hand)
+        with _in_time(s, found):
+            fields.settle(s, found, by_author=by_hand)
         item = found if isinstance(found, PersonItem) else None
         if item:
             theirs = select(SettingChange).where(SettingChange.item_id == item.id)
@@ -197,7 +216,8 @@ def decide_cells(s: Session, obj_id: str, take: bool, chosen: set[str], offered:
         found.prev = _snapshot(s, found) | {c: _blank(found, c) for c in offered}
     if take:
         now = {c: entries.rules_snapshot(s, found.id) if c == "rules" else getattr(found, c) for c in chosen}
-        fields.settle(s, found, now)
+        with _in_time(s, found):
+            fields.settle(s, found, now)
         return
     for field in chosen:
         if field == "rules":

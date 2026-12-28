@@ -32,11 +32,12 @@ async function ask(method, path, body, signal) {
 export const api = async (method, path, body) => (await ask(method, path, body)).json().catch(() => ({}));
 
 /**
- * 发一句话，回复一件一件地来。后端收下了才返回；返回的是 [事件名, 内容] 的异步序列。
+ * 发一句话，回复一件一件地来。后端收下了才返回；返回的是 [事件名, 内容] 的异步序列，没有可说的（204）是 null。
  * 中途断了就到头，不抛错：有没有说完，看最后来的是不是 done、error。
  */
 export async function apiStream(path, body, signal) {
   const reply = await ask("POST", path, body, signal);
+  if (reply.status === 204) return null;
   return events(reply.body.pipeThrough(new TextDecoderStream()).getReader());
 }
 

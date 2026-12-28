@@ -88,9 +88,10 @@
 .wp-ft { margin-top: auto !important; display: flex; align-items: center; gap: 8px; min-height: 22px; font-size: 13px; color: var(--ui-muted); }
 .wp-fplan { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; border: 1px dashed var(--wp-plan-line); color: var(--wp-tan-ink); font-size: 13px; line-height: 1; white-space: nowrap; }
 .wp-byai { margin-left: auto; color: var(--ui-ai-ink); font-size: 13px; }
-.wp-acts { position: absolute; right: 6px; bottom: 3px; display: flex; align-items: center; }
-.wp-acts .ui-lk { min-height: 40px; }
-.wp-acts .wp-byai { margin: 0 4px 0 0; }
+/* 自己占一行，不盖在卡的字上；往上借的 8 像素是卡底下的留白 */
+.wp-acts { flex: none; display: flex; align-items: center; justify-content: flex-end; min-width: 0; margin-top: -8px; padding: 0 6px 2px; }
+.wp-acts .ui-lk { flex: none; min-height: 36px; }
+.wp-acts .wp-byai { flex: 0 1 auto; min-width: 0; margin: 0 4px 0 12px; overflow: hidden; text-overflow: ellipsis; }
 .wp-when { display: none; }
 .wp-ref { display: inline-flex; align-items: stretch; vertical-align: middle; height: 24px; margin: 0 3px; padding: 0; border: 0; border-radius: 7px; background: var(--ui-surface); box-shadow: inset 0 0 0 1px var(--wp-leaf-line); overflow: hidden; white-space: nowrap; font-family: var(--ui-font); font-size: 13px; line-height: 24px; font-weight: 400; color: var(--ui-ink); cursor: pointer; position: relative; top: -1px; user-select: none; text-decoration: none; }
 .wp-ref .wp-c1 { padding: 0 12px 0 7px; }
@@ -186,8 +187,6 @@
 .wp-tab:hover { background: var(--ui-hover-card); }
 .wp-tab.wp-on { background: var(--ui-ink-3); color: #FFFFFF; font-weight: 700; }
 .wp-tab .wp-n { font-family: var(--ui-font-num); font-weight: 700; font-size: 13px; opacity: 0.7; }
-.wp-syncnote { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ui-muted); padding-right: 6px; }
-.wp-syncnote i { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-mid-green); }
 .wp-lock { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 12px; background: var(--wp-tan); color: var(--ui-ink-2); font-size: 14px; line-height: 1.6; }
 .wp-lock b { color: var(--ui-ink); }
 .wp-set { display: flex; flex-direction: column; gap: 12px; padding: 18px 20px 16px; border-radius: 18px; background: var(--ui-surface); box-shadow: inset 0 0 0 1px var(--wp-slate-line),0 3px 0 var(--wp-slate-line),0 8px 20px rgba(31,42,36,0.06); }

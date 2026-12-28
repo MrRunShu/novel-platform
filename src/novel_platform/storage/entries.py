@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import checks, ids, kinds, setting_changes
+from novel_platform.storage import checks, happened, ids, kinds, setting_changes
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Entry, EntryRule
@@ -28,7 +28,7 @@ def create(
     pending: bool = False,
     **cells,
 ) -> str:
-    """新建一条，排在这一类最后，返回 id。cells 是其余的格子，见 setting_fields.EntryCells。
+    """新建一条，排在这一类最后（历史按时间放，见 put_in_time），返回 id。cells 是其余的格子，见 setting_fields.EntryCells。
     template 是 (世界模板 id, 模板里的原样)。born 是从哪一章起才有，不给就是开场就有。重名不拦。"""
     kinds.row(s, kind_id)
     now = stamp()
@@ -53,6 +53,7 @@ def create(
         _add_rule(s, entry.id, text)
     if born:
         setting_changes.add(s, fields.ref_of(entry), setting_changes.BORN, born)
+    put_in_time(s, entry)
     return entry.id
 
 
@@ -77,6 +78,26 @@ def move(s: Session, entry_id: str, before_id: str | None = None) -> None:
     row.insert(at, entry)
     for position, each in enumerate(row, 1):
         each.position = position
+
+
+def put_in_time(s: Session, entry: Entry) -> None:
+    """历史里的一条，照「发生在」放到该在的位置；新建的、改了「发生在」的才调，所以作者自己挪过的不会被排回去。别的类不管。"""
+    if kinds.row(s, entry.kind_id).card_style != kinds.TIMELINE:
+        return
+    others = select(Entry).where(Entry.kind_id == entry.kind_id, Entry.id != entry.id).order_by(Entry.position)
+    row = list(s.scalars(others))
+    at = happened.spot([e.happened for e in row], entry.happened)
+    if at < len(row):
+        move(s, entry.id, row[at].id)
+    elif row and row[-1].position >= entry.position:
+        move(s, entry.id)
+
+
+def sort_by_time(s: Session, kind_id: str) -> None:
+    """作者点了「按时间排好」：整类照「发生在」重排。"""
+    row = list(s.scalars(select(Entry).where(Entry.kind_id == kind_id).order_by(Entry.position)))
+    for position, i in enumerate(happened.order([e.happened for e in row]), 1):
+        row[i].position = position
 
 
 def step(s: Session, entry_id: str, d: Literal[-1, 1]) -> None:

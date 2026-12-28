@@ -12,6 +12,8 @@ export function queueCards(cards, first = "") {
 }
 
 export const batchItems = (card) => card.groups.flatMap((g) => g.items);
+// 批量卡里这一样勾没勾上。一次采纳一批的先全勾上；他说了要逐条确认的（one_by_one），由他自己勾
+export const isTicked = (card, draft, it) => !(draft.off[it.id] ?? !!(it.one_by_one ?? card.one_by_one));
 
 // 作者在这张卡上填到一半的东西。收起、换到下一张再回来都还在
 export function newDraft(card) {
@@ -20,7 +22,7 @@ export function newDraft(card) {
   return {
     own: "",
     reason: "",
-    off: {}, // 批量卡里去掉勾的
+    off: {}, // 批量卡里他点过的：true 去掉了，false 勾上了，见 isTicked
     notes: {}, // 批量卡里对哪一样写了什么意见
     value: card.input?.value || "",
   };

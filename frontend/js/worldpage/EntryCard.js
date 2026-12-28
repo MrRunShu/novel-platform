@@ -1,20 +1,20 @@
-import { computed } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { COMMON } from "../labels/base.js";
 import { refOf } from "../ui/index.js";
 import { useWorld } from "./context.js";
-import { LATER, LIST, NAV, PAGE } from "./labels.js";
+import { LATER, LIST, NAV, PAGE, SHEET } from "./labels.js";
 import SmallDecide from "./SmallDecide.js";
 
 const RULES_SHOWN = 4;
 const BADGES_SHOWN = 2;
 
-// 一张条目卡。八种样子（look）共用这一份内容，长相全在 css 里。点了抛 open（带小卡的位置，拿起动画用）。
+// 一张条目卡。八种样子（look）共用这一份内容，长相全在 css 里；历史（era）旁边另有往前、往后。点了抛 open（带小卡的位置，拿起动画用）。
 export default {
   components: { SmallDecide },
   props: { entry: { type: Object, required: true }, kind: { type: Object, required: true }, index: { type: Number, required: true }, fresh: Boolean },
   emits: ["open"],
   setup(props) {
-    const { book, readonly, opened } = useWorld();
+    const { book, readonly, opened, actions, attempt, busyRef } = useWorld();
     const view = computed(() => {
       const { entry, kind } = props;
       const b = book.value;
@@ -45,7 +45,17 @@ export default {
     });
     const self = computed(() => refOf("entry", props.entry.id));
     const pending = computed(() => props.entry.pending && !readonly.value);
-    return { view, self, pending, opened, LIST, COMMON, PAGE };
+    const moves = computed(() => props.kind.look === "era" && !readonly.value && { up: props.index > 0, down: props.index < book.value.entriesOf(props.kind.id).length - 1 });
+    // 挪了以后卡换了地方，焦点跟着它：用键盘的人能接着按
+    const mover = ref(null);
+    async function move(d) {
+      await attempt(self.value, () => actions.moveEntry(props.entry.id, d));
+      await nextTick();
+      const [up, down] = mover.value?.children || [];
+      const next = d < 0 ? [up, down] : [down, up];
+      next.find((x) => x && !x.disabled)?.focus();
+    }
+    return { view, self, pending, moves, mover, move, busyRef, opened, LIST, COMMON, PAGE, SHEET };
   },
   template: `
     <div class="wp-card" :class="{ 'wp-pend': pending, 'wp-out': opened && opened.ref === self }" :data-card="self">
@@ -59,6 +69,9 @@ export default {
         <span v-if="view.extra" class="wp-ex" :title="view.extra">{{ view.extra }}</span>
         <span class="wp-ft"><span v-for="b in view.badges" :key="b.cls" :class="b.cls" :title="b.tip || null">{{ b.text }}</span></span>
       </button>
-      <SmallDecide v-if="pending" class="wp-acts" :target="self" :revised="entry.revised"><span class="wp-byai">{{ entry.revised ? PAGE.aiRevised : COMMON.aiWrote }}</span></SmallDecide>
+      <div v-if="moves" ref="mover" class="wp-moves">
+        <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="!moves.up || busyRef" :aria-label="LIST.earlier(entry.name)" @click="move(-1)">{{ SHEET.up }}</button>
+        <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="!moves.down || busyRef" :aria-label="LIST.later(entry.name)" @click="move(1)">{{ SHEET.down }}</button></div>
+      <SmallDecide v-if="pending" class="wp-acts" :target="self" :revised="entry.revised"><span class="wp-byai" :title="entry.revised ? PAGE.aiRevised : null">{{ entry.revised ? PAGE.aiRevised : COMMON.aiWrote }}</span></SmallDecide>
     </div>`,
 };

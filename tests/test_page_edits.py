@@ -662,3 +662,7 @@ def test_a_deletion_counts_even_when_the_page_says_which_chat_is_open(desk):
     desk.http.headers["X-Chat-Session"] = chat_session(desk.svc, desk.nid)
     desk.call("POST", "/world/decide", {"verb": "reject", "refs": [f"entry:{entry}"]})
     assert desk.told() == [("del", "「白塔」")]
+
+
+def test_a_new_story_card_is_told_without_the_section_name():
+    assert page_edits._words("body", "# 送箱子\n\n## 核心\n阿吉送箱子") == "送箱子\n\n阿吉送箱子"

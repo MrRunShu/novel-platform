@@ -122,7 +122,8 @@ def _opening(service: "Service", novel_id: str, job: dict) -> dict | None:
     opened = [{"text": f"故事线「{name}」，先放在线库里当候选"} for name in now["report"]["lines"]]
     kept = "你点过头、改过的主角没有跟着世界重写，有对不上的请直接改。" if now["report"]["hero_kept"] else ""
     sections = [*_section("picked", by_ai), *_section("added", opened)]
-    return {"title": "世界观和主角都定好了", "body": kept, "link": "page:world", "sections": sections}
+    used = now["report"]["skills"]  # 他说都交给 AI 时没有确认卡，只有这里看得到
+    return {"title": "世界观和主角都定好了", "body": kept, "link": "page:world", "sections": sections, "skills": used}
 
 
 def _blend(service: "Service", novel_id: str, job: dict) -> dict | None:

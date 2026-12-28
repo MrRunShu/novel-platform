@@ -5,12 +5,13 @@ from sqlalchemy.orm import Session
 from novel_platform import asking
 from novel_platform.service import Service
 from novel_platform.storage import kinds, novels, opening_steps, setting_view, timeline
+from novel_platform.world import steps
 
 _NAMED = 2  # 每一类说出头几条的名字
 
 
 def more(svc: Service, novel_id: str, ask_id: str) -> dict:
-    """这一问（编号 ask_id）另带的 {details: [{label, text}], options, why 推荐第一个的理由}，用得着的才有。
+    """这一问（编号 ask_id）另带的 {details: [{label, text}], options, why 推荐第一个的理由, skills 用了哪几个 Skill}，用得着的才有。
     读清单到这里的一会儿里，它也许已经答过、换成下一问了：那就什么都不带，页面马上会重读。"""
     now = svc.opening.look(novel_id)
     question = now["question"] and now["question"]["question"]
@@ -23,7 +24,9 @@ def more(svc: Service, novel_id: str, ask_id: str) -> dict:
     if make is None:
         return {}
     with novels.session(svc.root, novel_id) as s:
-        return make(s, question)
+        shown = make(s, question)
+        used = steps.skills_used(opening_steps.read(s), now["step"])
+    return {**shown, steps.SKILLS: used} if used else shown
 
 
 def _template(found: dict) -> dict:
@@ -58,11 +61,11 @@ def _count(names: list[str], unit: str) -> str:
 
 
 def _hero(s: Session, _) -> dict:
-    steps, view = opening_steps.read(s), setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
-    hero = next((x for x in view.people if x["ref"] == steps.get("hero", {}).get("hero")), None)
+    rows, view = opening_steps.read(s), setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
+    hero = next((x for x in view.people if x["ref"] == rows.get("hero", {}).get("hero")), None)
     if hero is None:  # 他把主角删了、撤了
         return {}
-    asked = steps.get("last_resort", {}).get("form_id")  # 选好的底牌要等他点头才写到人物上
+    asked = rows.get("last_resort", {}).get("form_id")  # 选好的底牌要等他点头才写到人物上
     chosen = asking.look(s, asked)["slots"][0]["value"] if asked else hero["last_resort"]
     told = [
         ("名字", hero["name"]),

@@ -10,14 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.llm.client import ask
 from novel_platform.llm.context import bulleted
 from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import changes, checks, lines, novels
 from novel_platform.storage.models import ChangeRecord
 from novel_platform.storage.setting_fields import Name
 from novel_platform.world import sheet
-from novel_platform.world.build import BLOCK
+from novel_platform.world.build import create
 from novel_platform.world.sheet import Op, Sheet
 
 KEEP, KEPT = "keep", "保留，我是故意的"  # 两条都不动，也是一种定法
@@ -71,7 +70,7 @@ def find(
     ]
     if said:
         parts.append("## 作者定了要这样改，照着改\n" + bulleted(said))
-    return ask(model, "world_check", "\n\n".join(parts), parse, format_retries=1, block=BLOCK)
+    return create(model, "world_check", "\n\n".join(parts), parse)
 
 
 def _resolved(clash: _Clash, now: Sheet) -> dict:

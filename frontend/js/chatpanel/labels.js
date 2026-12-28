@@ -98,7 +98,6 @@ export const CARD = {
   writeNote: "修改",
   changeNote: "修改",
   takeBack: "要回来",
-  noneOf: "都不要",
   notePlaceholder: "想怎么改",
   noteFor: (name) => `对「${name}」的意见`,
   noteOn: (of, name, text) => `${of ? `${of}的` : ""}${name}：${text}`,

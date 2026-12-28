@@ -86,7 +86,7 @@ export default {
       </header>
       <div ref="body" class="cp-read__body" data-scroll="text"><div class="cp-read__in">
         <div class="cp-read__title"><span class="cp-sub">{{ COMMON.chapter(chapter.no) }}</span>
-          <EditInPlace ref="titleBox" class="cp-read__rename" :keep="'chapter:' + chapter.id + '/title'" :value="chapter.title || ''" :label="CHAPTER.name" :placeholder="COMMON.unnamed" :save="(value) => act('edit-chapter', { field: 'title', value })" :max="40" buttons work><template #view><h2 class="ui-serif">{{ chapter.title || COMMON.unnamed }}</h2></template></EditInPlace>
+          <EditInPlace ref="titleBox" class="cp-read__rename" :keep="'chapter:' + chapter.id + '/title'" :value="chapter.named ? chapter.title : ''" :label="CHAPTER.name" :placeholder="COMMON.unnamed" :save="(value) => act('edit-chapter', { field: 'title', value })" :max="40" buttons work><template #view><h2 class="ui-serif">{{ chapter.named ? chapter.title : live ? CHAPTER.naming : COMMON.unnamed }}</h2></template></EditInPlace>
           <em v-if="chapter.turning" class="cp-tag cp-tag--turn">{{ CHAPTERS.turn }}</em>
           <em v-if="live" class="cp-tag cp-tag--ai">{{ CHAPTERS.writing }}</em><em v-else-if="broke" class="cp-tag cp-tag--broke">{{ CHAPTERS.broken }}</em><span v-else-if="words" class="cp-sub">{{ CHAPTER.words(words) }}</span>
           <button v-if="!live" type="button" class="cp-ib cp-read__pen" :aria-label="COMMON.rename" :title="COMMON.rename" @click="titleBox.edit()"><Glyph name="edit" /></button></div>

@@ -20,6 +20,7 @@ from novel_platform.llm.models import Task
 from novel_platform.storage import author_notes, book_style, changes, forms, kinds, novels, opening_steps
 from novel_platform.storage.models import Book as BookRow
 from novel_platform.storage.models import Character, Entry
+from novel_platform.userskills.store import Shelf
 from novel_platform.world import build, hero, library, sheet, steps
 from novel_platform.world.running import readable
 from novel_platform.world.sheet import flat
@@ -32,13 +33,13 @@ _NOT_STARTED = "还没有开始开书"
 
 
 class Opening:
-    """model_for(书, 任务) 取模型：读作者的话用 CHAT，想和写用 WORLD，筛点子用 REVIEW。
+    """model_for(书, 任务) 取模型：读作者的话用 CHAT，想和写用 WORLD，筛点子用 REVIEW。skills 是作者装的，动笔的几步带上。
 
     每个函数都返回 look 的结果。
     """
 
-    def __init__(self, root: Path, jobs: Jobs, model_for: Callable[[str, Task], BaseChatModel]) -> None:
-        self.root, self.jobs, self.model_for = root, jobs, model_for
+    def __init__(self, root: Path, jobs: Jobs, model_for: Callable[[str, Task], BaseChatModel], skills: Shelf) -> None:
+        self.root, self.jobs, self.model_for, self.skills = root, jobs, model_for, skills
 
     def look(self, novel_id: str) -> dict:
         """现在到哪了 {fresh, step, question, about, job, report, hand_over}。
@@ -279,7 +280,7 @@ class Opening:
                 return
             with novels.session(self.root, job.novel_id) as s:
                 mode = _manner(s)["mode"]
-            book = Book(self.root, job.novel_id, partial(self.model_for, job.novel_id), done, mode)
+            book = Book(self.root, job.novel_id, partial(self.model_for, job.novel_id), done, self.skills, mode)
             if waiting:
                 self._suggest(job, book, waiting["key"], waiting["form"])
             elif key == BASE:
@@ -351,6 +352,8 @@ class Opening:
         options = readable("想几个选项", lambda: steps.suggest(book, key, form["need"]))
         with job.saving(), book.session() as s:
             asking.offer(s, form["form_id"], options)
+            if key == "twist":
+                steps.note_skills(s, "ideas", book.used)
 
     def _work(self, job: Job, book: Book, key: str) -> None:
         work = WORKS[key]
@@ -367,6 +370,7 @@ class Opening:
                 for each, value in {key: result, **result.pop("also", {})}.items():
                     if each not in again and not (again and each == key):
                         opening_steps.put(s, each, value)
+                steps.note_skills(s, work.noted_in or key, book.used)
 
     # ---- 改主意 ----
 

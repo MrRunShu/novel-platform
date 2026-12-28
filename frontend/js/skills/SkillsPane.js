@@ -27,7 +27,7 @@ export default {
     const all = computed(() => props.shelf.data?.skills || []);
     const wanted = ref({ name: "list" }); // list｜add｜see { id }｜look { looked, found } 装之前看｜form { skill } 写和改
     const shown = reactive({ category: "", word: "" });
-    const adding = reactive({ linking: false, url: "", looked: null, done: [], category: "" });
+    const adding = reactive({ linking: false, url: "", looked: null, done: {}, category: "" });
     const seen = computed(() => all.value.find((x) => x.id === wanted.value.id));
     const view = computed(() => {
       const now = wanted.value.name === "see" && !seen.value ? { name: "list" } : wanted.value; // 看着的那一个没了
@@ -38,7 +38,7 @@ export default {
     // ---- 走到哪一屏 ----
     const go = (name, more = {}) => (wanted.value = { name, ...more });
     function home() {
-      Object.assign(adding, { linking: false, url: "", looked: null, done: [], category: "" });
+      Object.assign(adding, { linking: false, url: "", looked: null, done: {}, category: "" });
       go("list");
     }
     const back = computed(() => {
@@ -88,10 +88,10 @@ export default {
     }
     // 一份里有好几个的、推荐的：装了一个，回去接着挑；一份里的都装完了才回清单
     async function install(looked, found, { name = found.name, when } = {}) {
-      await put(name, () => props.actions.add({ token: looked.token, n: found.n, name, when }));
+      const made = await put(name, () => props.actions.add({ token: looked.token, n: found.n, name, when }));
       if (looked.origin) return go("add");
-      adding.done.push(found.n);
-      if (looked.found.some((x) => !adding.done.includes(x.n))) go("add");
+      adding.done[found.n] = made.id;
+      if (looked.found.some((x) => !(x.n in adding.done))) go("add");
       else home();
     }
     async function write(cells) {
@@ -106,22 +106,30 @@ export default {
       home();
       say(SKILLS.saidRemoved(name));
     }
-    // 每个开关各存各的，前一个还没存完也能按下一个
-    const turning = reactive(new Set());
-    const turnError = ref("");
-    async function turn(id, on) {
-      turning.add(id);
-      turnError.value = "";
+    // 行上的开关、分类：各行存各行的，前一个还没存完也能按下一个
+    const saving = reactive(new Set());
+    const rowError = ref("");
+    async function onRow(id, work) {
+      saving.add(id);
+      rowError.value = "";
       try {
-        await props.actions.turn(id, on);
+        await work();
       } catch (e) {
-        turnError.value = reasonOf(e);
+        rowError.value = reasonOf(e);
       } finally {
-        turning.delete(id);
+        saving.delete(id);
       }
     }
+    const turn = (id, on) => onRow(id, () => props.actions.turn(id, on));
+    // 正看着某一类时换走，那一行就不见了：说一声去了哪
+    const sort = ({ id, name }, category) =>
+      onRow(id, async () => {
+        const { category: from } = shown;
+        const made = await props.actions.sort(id, category);
+        if (from && view.value.name === "list" && made.category !== from) say(SKILLS.saidMoved(name, made.category));
+      });
     return {
-      root, all, view, seen, shown, adding, back, go, home, said, freshId, install, write, remove, turn, turning, turnError,
+      root, all, view, seen, shown, adding, back, go, home, said, freshId, install, write, remove, turn, sort, saving, rowError,
       searchable: computed(() => all.value.length >= SEARCH_FROM), options: computed(() => choices(props.shelf.data)), COMMON, SKILLS,
       readFound: (path) => props.actions.file({ token: view.value.looked.token, n: view.value.found.n }, path),
     };
@@ -134,11 +142,11 @@ export default {
           <input v-if="searchable" v-model="shown.word" type="text" class="sk-in sk-in--search" :placeholder="SKILLS.search" :aria-label="SKILLS.search">
           <button type="button" class="ui-b1" @click="go('add')">{{ SKILLS.add }}</button></template>
         <button type="button" class="ui-icon ui-icon--s" :aria-label="COMMON.close" :title="COMMON.close" @click="$emit('close')"><Glyph name="close" :size="13" /></button></header>
-      <div v-if="shelf.data && (turnError || shelf.error)" class="sk-err sk-err--top" role="alert">{{ turnError || shelf.error }}</div>
+      <div v-if="shelf.data && (rowError || shelf.error)" class="sk-err sk-err--top" role="alert">{{ rowError || shelf.error }}</div>
       <StateBlock v-if="!shelf.data" class="st-wait" :kind="shelf.error ? 'error' : 'loading'" :text="shelf.error" @retry="shelf.load()" />
-      <SkillList v-else-if="view.name === 'list'" :shelf="shelf.data" :shown="shown" :fresh-id="freshId" :turning="turning" @open="go('see', { id: $event })" @turn="turn" />
-      <SkillAdd v-else-if="view.name === 'add'" :state="adding" :shelf="shelf.data" :look="actions.look" :install="install" @open="(looked, found) => go('look', { looked, found })" @write="go('form')" />
-      <SkillView v-else-if="view.name === 'see'" :key="seen.id" :skill="seen" :categories="options" :actions="actions" :remove="() => remove(seen)" @edit="go('form', { skill: $event })" />
+      <SkillList v-else-if="view.name === 'list'" :shelf="shelf.data" :shown="shown" :fresh-id="freshId" :saving="saving" @open="go('see', { id: $event })" @turn="turn" @sort="sort" />
+      <SkillAdd v-else-if="view.name === 'add'" :state="adding" :shelf="shelf.data" :look="actions.look" :install="install" :saving="saving" @sort="sort" @open="(looked, found) => go('look', { looked, found })" @write="go('form')" />
+      <SkillView v-else-if="view.name === 'see'" :key="seen.id" :skill="seen" :categories="options" :sorting="shelf.data.sorting.includes(seen.id)" :actions="actions" :remove="() => remove(seen)" @edit="go('form', { skill: $event })" />
       <SkillPreview v-else-if="view.name === 'look'" :looked="view.looked" :found="view.found" :skills="all" :install="(cells) => install(view.looked, view.found, cells)" :read-file="readFound" @back="go('add')" />
       <SkillForm v-else :key="view.skill?.id || 'new'" :skill="view.skill" :skills="all" :work="write" @back="back.go()" />
       <div v-if="said" class="sk-said" role="status">{{ said }}</div>

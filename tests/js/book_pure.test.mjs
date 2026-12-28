@@ -1,11 +1,13 @@
 // 取数层的纯函数：后端给的几份 → 页面要的样子。node --test 跑，由 tests/test_frontend_js.py 带起来。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeRows, toRow, waitingCard } from "../../frontend/js/book/chatRows.js";
+import { mergeRows, skillsUsed, toRow, waitingCard } from "../../frontend/js/book/chatRows.js";
 import { toCardPage, toChapterDetail, toRun, toVolume } from "../../frontend/js/book/cardShapes.js";
 import { refGroups } from "../../frontend/js/book/refGroups.js";
 import { countInbox, homeOf, inboxAt, toItem } from "../../frontend/js/book/inbox.js";
 import { jobText, nodeName } from "../../frontend/js/labels/base.js";
+import { freshOf, sentOf, toEdits } from "../../frontend/js/book/edits.js";
+import { nextDots } from "../../frontend/js/ui/dotRow.js";
 import { toOverview, toTree, withWork } from "../../frontend/js/book/shapes.js";
 import { nextBox } from "../../frontend/js/app/nextBox.js";
 import { COMMON } from "../../frontend/js/labels/base.js";
@@ -232,4 +234,55 @@ test("聊天：审完的结果卡自成一种，不冒充写章的交代，也�
   assert.deepEqual(done, { kind: "review", title: "第 3～6 章审完了", body: "改好了", link: "inbox:k", review });
   assert.equal(event("report", { title: "写好了" }).kind, "report");
   assert.deepEqual(waitingCard([{ kind: "card", card: { id: "c" } }, done]), { id: "c" });
+});
+
+// ---- 左边改过的几处 ----
+
+const place = (id, more = {}) => ({ id, kind: "add", text: `第 ${id} 处`, before: "", where: "", ref: "", read: false, direct: false, changes: [`c${id}`], ...more });
+const editsData = (items, more = {}) => ({ items, total: items.length, unread: items.filter((x) => !x.read && !x.direct).length, last_batch: [], ...more });
+
+test("改动：分没读、读过、直接改好；发出去以后才改的不算在读", () => {
+  const data = editsData([place("d"), place("c", { direct: true, read: true }), place("b"), place("a", { read: true })], { last_batch: ["a"] });
+  const now = toEdits({ data, error: "" });
+  assert.deepEqual([now.unread, now.total, now.reading, now.items.map((x) => x.state).join()], [2, 4, false, "unread,direct,unread,read"]);
+  assert.deepEqual(now.last.map((x) => x.id), ["a"]);
+  assert.equal(toEdits({ data }, sentOf(data)).reading, true);
+  const more = editsData([place("e"), ...data.items]);
+  const later = toEdits({ data: more }, sentOf(data));
+  assert.deepEqual([later.reading, later.items.filter((x) => x.sending).map((x) => x.id)], [false, ["d", "b"]]);
+  assert.equal(sentOf(editsData(Array.from({ length: 85 }, (_, i) => place(`m${i}`)))).size, 30); // 一句话最多带这么多
+  assert.deepEqual([toEdits({ data: null, error: "没连上" }).ready, toEdits({ data: null, error: "没连上" }).error], [false, "没连上"]);
+});
+
+test("改动：只有新来的、又改了一次的算刚改的；撤掉以后露出来的旧的不算", () => {
+  const ids = (was, now) => freshOf(was, now).map((x) => x.id);
+  const [a, b, c] = ["a", "b", "c"].map((id) => place(id));
+  assert.deepEqual(ids([b, a], [c, b, a]), ["c"]);
+  assert.deepEqual(ids([b, a], [a]), []);
+  assert.deepEqual(ids([b, a], [{ ...b, changes: ["cb", "x"] }, a]), ["b"]);
+  assert.deepEqual(ids([{ ...b, changes: ["cb", "x"] }, a], [b, a]), []);
+  assert.deepEqual(ids([], [b, a]), ["b", "a"]);
+  assert.deepEqual(ids([c, b], [b, a]), []); // 清单最多列两百处：撤掉一处，后面补上一处旧的
+});
+
+test("改动的点：新的落下来，删的掏空，撤掉的抬起，挤出去的不算撤掉；读过的只变浅；不要动画时直接换", () => {
+  const dots = (was, items, more = {}) => nextDots(was, toEdits({ data: editsData(items) }).items, { most: 2, ...more });
+  const first = dots([], [place("b"), place("a")]);
+  assert.deepEqual(first.map((d) => [d.id, d.fx]), [["a", ""], ["b", ""]]);
+  const added = dots(first, [place("c", { kind: "del" }), place("b"), place("a")], { news: ["c"] });
+  assert.deepEqual(added.map((d) => [d.id, d.fx, d.leaving]), [["b", "", false], ["c", "hollow", false]]);
+  const undone = dots(added, [place("b"), place("a")], { news: ["c"] });
+  assert.deepEqual(undone.map((d) => [d.id, d.fx, d.leaving]), [["a", "", false], ["b", "", false], ["c", "lift", true]]);
+  assert.deepEqual(dots(added, [place("b"), place("a")], { still: true }).map((d) => d.id), ["a", "b"]);
+  const read = dots(first, [place("b", { read: true }), place("a", { read: true })]);
+  assert.deepEqual(read.map((d) => [d.state, d.turn, d.fx]), [["read", 0, ""], ["read", 45, ""]]);
+  assert.equal(dots(first, [place("b", { read: true }), place("a", { read: true })], { small: true })[1].fx, "glow");
+});
+
+test("AI 主动接话前的那一行：不是他说的话；它后面用上的 Skill 算在这一次头上", () => {
+  const row = toRow({ role: "notice", uuid: "u", why: "requirements", count: 2, text: "你加了 2 条要求", review_id: "" });
+  assert.deepEqual([row.kind, row.text, row.can], ["notice", "你加了 2 条要求", ["rewind", "fork"]]);
+  const rows = [{ id: "1", kind: "author", skills: [{ name: "钩子" }] }, { id: "2", kind: "ai" }, { id: "3", ...row }, { id: "4", kind: "ai" }];
+  assert.deepEqual([...skillsUsed(rows, false)], [["2", ["钩子"]]]);
+  assert.equal(waitingCard([{ kind: "card", card: { id: "k" } }, row]).id, "k"); // 摆着等他点头的还在
 });

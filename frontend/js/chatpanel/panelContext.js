@@ -10,6 +10,7 @@ import { useTask } from "../ui/useTask.js";
 //   next              后端说的下一步（computed），没读出来是 null
 //   refGroups         书里能引用的东西（computed，见 ui/RefPicker.js），没读出来是 null；needRefs() 说现在要用了
 //   skills            装着的 Skill（computed）：停在名字上弹的小卡要写它什么时候用
+//   edits             左边改过的几处（computed，见 book/useEdits.js）；openEdits(事件) 打开顶框的清单
 //   review            审核的结果卡要的（computed），见 app/ChatSide.js 的 review
 const KEY = Symbol("chatpanel");
 

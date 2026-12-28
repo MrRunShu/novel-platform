@@ -6,7 +6,7 @@ import { HEAD, PAGE } from "./labels.js";
 
 const SAVED_FOR = 4000; // 刚存过以后，绿点旁那句话亮多久
 
-// 页头：书名 / 世界观、流派基调（点了原地改三格）、「AI 读到的是最新的」。
+// 页头：书名 / 世界观、流派基调（点了原地改三格）、「AI 读得到什么」。刚存过、正在预览时，那个按钮上改写这件事。
 export default {
   components: { PageHeader, Popover },
   props: { closable: Boolean, justSaved: { type: String, default: "" }, previewing: Boolean },
@@ -29,7 +29,7 @@ export default {
         { key: HEAD.never, text: HEAD.neverText(entries.length - used.length), no: true },
       ];
     });
-    const status = computed(() => (props.previewing ? HEAD.preview : props.justSaved ? (hasWorld(book.value.world) ? HEAD.justSaved : HEAD.chosen)(props.justSaved) : HEAD.synced));
+    const status = computed(() => (props.previewing ? HEAD.preview : props.justSaved ? (hasWorld(book.value.world) ? HEAD.justSaved : HEAD.chosen)(props.justSaved) : HEAD.title));
     return { open, draft, edit, drop, tags, save, reads, status, book, isEscape, HEAD, PAGE };
   },
   template: `
@@ -43,7 +43,7 @@ export default {
         <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="draft.busy" @click="drop">{{ PAGE.cancel }}</button>
       </form>
       <Popover v-else :open="open" align-right :width="380" :label="HEAD.title" @close="open = false">
-        <template #trigger><button type="button" class="wp-sync" :class="{ 'wp-just': !!justSaved && !previewing }" :aria-expanded="open" @click="open = !open"><i></i><span class="ui-one">{{ status }}</span></button></template>
+        <template #trigger><button type="button" class="wp-sync" :class="{ 'wp-just': !!justSaved && !previewing }" :aria-expanded="open" @click="open = !open"><i v-if="status !== HEAD.title"></i><span class="ui-one">{{ status }}</span></button></template>
         <div class="wp-sypop"><b>{{ HEAD.title }}</b><span>{{ HEAD.about }}</span>
           <div v-for="r in reads" :key="r.key" class="wp-syr" :class="{ 'wp-no': r.no }"><span>{{ r.key }}</span><span>{{ r.text }}</span></div></div>
       </Popover>

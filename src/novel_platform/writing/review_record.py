@@ -24,6 +24,7 @@ def of_card(service: "Service", novel_id: str, card_id: str) -> list[dict]:
     with novels.session(service.root, novel_id) as s:
         order, found = Timeline(s), route.look(s, card_id)
         stage_of = {x["id"]: x["stage_id"] for x in found.chapters}
+        chapters = [x for x in chapters if x["id"] in stage_of]  # 刚读完就被删掉、合掉的
         open_ideas = {x["id"] for x in route_ideas.waiting(s)}
         rounds = {x["id"]: (s.get_one(Chapter, x["id"]).work or {}).get("rounds", []) for x in chapters}
         before = [
