@@ -16,8 +16,10 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from novel_platform import stopping
 from novel_platform.chat.memory import CHOOSE_SKILL
 from novel_platform.chat.running import RunningReply
+from novel_platform.chat.skill_tools import CHAT_ROLE
 from novel_platform.errors import LLMError, describe_errors
 from novel_platform.llm import trace
+from novel_platform.userskills.offer import Offer
 
 # 一次回复最多调这么多次模型，防它调工具停不下来
 MAX_MODEL_CALLS = 3335
@@ -77,9 +79,11 @@ def run(
     record: Callable[[BaseMessage], None],
     reply: RunningReply,
     config: RunnableConfig,
+    offer: Offer,
 ) -> Generator[dict, None, tuple[dict | None, bool]]:
     """发出事件 token、working、context_summarized 和工具产生的事件。
     window(全部消息) 返回 (交给模型的消息, 这次是否刚做了压缩)。
+    offer 是这一轮带着的 Skill，全文由 window 放进去；这里发出去以前查一遍，漏了当场报错。
     返回 (停着等作者的卡或 None, 有没有任何产出)；什么都没产出时，模型的空回复不记。
     作者点了停止抛 Stopped；模型和工具的异常原样抛出。"""
     shown = defined(tools)
@@ -95,6 +99,8 @@ def run(
         messages, summarized = window(history())
         if summarized:
             yield _event("context_summarized")
+        if offer.left_out(CHAT_ROLE, "\n".join(x.text for x in messages)):
+            raise RuntimeError("聊天这一次漏带了这本书的 Skill")
         line_id = str(uuid.uuid4())  # 停止时按它认出这段话记下了没有
         full, announced = None, set()
         # 模型调用的 run_id 就是这条回复的行 id：页面按回复找得到那次调用（见 storage/requests.py）

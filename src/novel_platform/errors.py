@@ -32,6 +32,10 @@ class LLMError(NovelPlatformError):
     """调用模型失败（网络、鉴权、空响应）。"""
 
 
+class InputTooLong(LLMError):
+    """这次要发给模型的东西太长，它收不下。"""
+
+
 class AgentOutputError(NovelPlatformError):
     """模型返回的内容不符合约定格式，无法解析。"""
 

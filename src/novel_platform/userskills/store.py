@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novel_platform.errors import Conflict, InvalidInput, NotFound, NovelPlatformError
 from novel_platform.storage.files import read_text, stamp, write_bytes, write_text
-from novel_platform.userskills import reading, roles
+from novel_platform.userskills import reading, recommended, roles
 from novel_platform.userskills.reading import Found
 from novel_platform.world import library
 
@@ -126,11 +126,6 @@ class Shelf:
                 self._save(rows)
             except NovelPlatformError:
                 _log.warning("没记下用过哪个 Skill", exc_info=True)
-
-    def why_not(self, skill_id: str) -> str:
-        """这一个现在为什么用不了：「停用了」「删掉了」；用得了是空串。"""
-        row = next((x for x in self._rows() if x.id == skill_id), None)
-        return "删掉了" if row is None else "" if row.on else "停用了"
 
     def pick(self, id: str, name: str = "") -> dict:
         """作者指定的这一个，返回 {id, name 现在的名字}；用不了的抛 InvalidInput，说清是停用了还是删掉了。"""
@@ -258,11 +253,14 @@ class Shelf:
             if not path.is_file():
                 return []
             try:
-                return _Listed.model_validate_json(read_text(path)).skills
+                rows = _Listed.model_validate_json(read_text(path)).skills
             except (ValidationError, OSError, InvalidInput) as exc:
                 raise InvalidInput(
                     f"装着的 Skill 读不出来：清单坏了，或正被别的程序占着。请修正后重试：{path}"
                 ) from exc
+        for row in rows:
+            row.use = row.use or _recommended_use(row)
+        return rows
 
     @staticmethod
     def _row(rows: list[_Row], skill_id: str) -> _Row:
@@ -319,6 +317,13 @@ class Shelf:
 def _shown(row: _Row) -> dict:
     cells = row.model_dump(include={"id", "name", "when", "on", "from_where"})
     return cells | {"category": row.category or NO_CATEGORY, "use": row.use or roles.EVERYWHERE}
+
+
+def _recommended_use(row: _Row) -> str:
+    """推荐里同名那份的用在哪，不是推荐来的是空：以前装好的推荐没有记，当成全程就每一步都带上了。"""
+    if row.from_where != recommended.FROM:
+        return ""
+    return next((x["use"] for x in recommended.listing() if same_name(x["name"], row.name)), "")
 
 
 def _kept(name: str) -> str:

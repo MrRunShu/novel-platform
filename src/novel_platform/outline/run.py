@@ -55,9 +55,8 @@ def same_skills(service: "Service", novel_id: str, draft_id: str) -> Iterator[No
     """在里面重来、照它开写，照样用作者为这一份指定过的 Skill，加上他这一回指定的。后来停用、删掉的不带，在对话里说一声；他从这本书去掉的也不带。"""
     with novels.session(service.root, novel_id) as s:
         picked = drafts.read(s, draft_id)["body"].get(drafting.CHOSEN, [])
-    left = service.book_skills.usable(novel_id, picked)
     now = chosen.current()
-    with chosen.scope([*now, *(x for x in left if x["id"] not in {y["id"] for y in now})]):
+    with chosen.scope([*now, *(x for x in picked if x["id"] not in {y["id"] for y in now})]):
         yield
 
 

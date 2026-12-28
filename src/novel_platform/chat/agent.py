@@ -50,9 +50,9 @@ from novel_platform.chat.running import RunningReply
 from novel_platform.chat.skill_tools import CHAT_ROLE, also_note, off_note, skill_tools
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
-from novel_platform.errors import Conflict, InvalidInput, NovelPlatformError
+from novel_platform.errors import Conflict, InputTooLong, InvalidInput, NovelPlatformError
 from novel_platform.llm import context, trace
-from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt
+from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt, skills_blamed
 from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
@@ -252,6 +252,14 @@ class ChatManager:
         return estimate_tokens(
             context.joined(offer.section(_PROMPT), also_note(offer, self._service.skills))
         ) + estimate_tokens(shown)
+
+    def _with_skills(self, novel_id: str, budget: compress.Budget) -> compress.Budget:
+        """不在回话的时候算：把这本书带着的 Skill 也算进去。只算，不记、不说。"""
+        try:
+            offer = self._service.book_skills.offer(novel_id, quiet=True)
+            return replace(budget, fixed=budget.fixed + self._skill_tokens(offer))
+        except NovelPlatformError:  # Skill 的清单坏了：不为它看不了历史、压缩不了
+            return budget
 
     def _budget(self) -> compress.Budget:
         """聊天回复能用多少，Skill 占的没算在内；没有能用的模型时抛 LLMError。"""
@@ -477,30 +485,38 @@ class ChatManager:
         def skills() -> str:
             return context.joined(offer.section(_PROMPT), also_note(offer, self._service.skills), off)
 
-        return (
-            yield from loop.run(
-                model,
-                build_tools(
-                    ToolContext(
-                        self._service,
-                        novel_id,
-                        page,
-                        words,
-                        said[1],
-                        may_act=reply.start_tool,
-                        seen=seen,
-                        offer=offer,
-                        only_propose=notice is not None,
-                    )
-                ),
-                load_prompt(_PROMPT),
-                history=history,
-                window=self._window(novel_id, session_id, model, budget, skills, reply, config),
-                record=record_reply,
-                reply=reply,
-                config=config,
+        try:
+            return (
+                yield from loop.run(
+                    model,
+                    build_tools(
+                        ToolContext(
+                            self._service,
+                            novel_id,
+                            page,
+                            words,
+                            said[1],
+                            may_act=reply.start_tool,
+                            seen=seen,
+                            offer=offer,
+                            only_propose=notice is not None,
+                        )
+                    ),
+                    load_prompt(_PROMPT),
+                    history=history,
+                    window=self._window(novel_id, session_id, model, budget, skills, reply, config),
+                    record=record_reply,
+                    reply=reply,
+                    config=config,
+                    offer=offer,
+                )
             )
-        )
+        except Exception as exc:
+            failed = exc if isinstance(exc, NovelPlatformError) else call_failed(exc)
+            if isinstance(failed, InputTooLong):
+                with skills_blamed(offer):
+                    raise failed from exc
+            raise
 
     def _carried(self, novel_id: str) -> tuple[str, list[str]]:
         """见 notices.carried。写不出来就这一次不带，照样回他的话。"""
@@ -566,11 +582,18 @@ class ChatManager:
         turn: _Said | _Answer,
         name_from: str | None = None,
         answered: tuple[str, ToolMessage] | None = None,
+        first: Callable[[], None] = lambda: None,
     ) -> Iterator[dict]:
-        """占住这个对话再返回事件流；流没被迭代就被丢掉时回复不会开跑，所以另外登记一次释放。"""
+        """占住这个对话再返回事件流；流没被迭代就被丢掉时回复不会开跑，所以另外登记一次释放。
+        first 是占住以后、开跑以前要做的：对话正忙被拒绝的那句，什么都不该留下。"""
         human = turn.message if isinstance(turn, _Said) else None
         thread_id = self._thread_id(novel_id, session["id"])
         reply = self._claim(thread_id)
+        try:
+            first()
+        except BaseException:
+            self._release(thread_id, reply)
+            raise
         reply.answered, reply.human = answered, human
         events = reply.follow(novel_id, self._run(novel_id, page, session, thread_id, turn, reply, name_from))
         reply.finalizer = weakref.finalize(events, self._release, thread_id, reply)
@@ -622,15 +645,19 @@ class ChatManager:
             recorded = memory.messages_of(self._recorded(novel_id, session_id))
             if (known := memory.retried_message_id(recorded, said.text)) is not None:
                 said.message.id = known  # 记过的那一句：接着它跑，不再记一条
-                picked = memory.skills_of(recorded)
-        if picked:
-            found = [self._service.skills.pick(**x) for x in picked]
+                # 那时已经加载过，不再加载；后来停用、去掉了的，这一轮里跟他说一声，照样回话
+                said.message.additional_kwargs["chat"][chosen.KEY] = memory.skills_of(recorded)
+                picked = []
+        found = [self._service.skills.pick(**x) for x in picked]
+        if found:
             said.message.additional_kwargs["chat"][chosen.KEY] = found
+
+        def load() -> None:
             for x in found:
-                if not retry:  # 重试的那句以前加载过了；那以后他去掉的，不又加回来
-                    self._service.book_skills.load(novel_id, x["id"], AUTHOR)
+                self._service.book_skills.load(novel_id, x["id"], AUTHOR)
+
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
-        return self._start(novel_id, page, session, said, name_from=None if session["title"] else text)
+        return self._start(novel_id, page, session, said, name_from=None if session["title"] else text, first=load)
 
     def respond(
         self, novel_id: str, session_id: str, page_scope: str, why: str, review_id: str = ""
@@ -690,18 +717,12 @@ class ChatManager:
             raise Conflict(_STALE_CARD)
         call_id, card = waiting  # 和 history 给页面的是同一张
         words = _answer_words(card, key, text.strip())  # 先校验再记：坏值不能进记忆
-        skills, events = [], []
         told = f"作者的回答：{words}" if words else "作者没有选，让你定。"
-        gone = self._service.book_skills.dropped(novel_id)
-        for x in memory.skills_of(recorded):
-            if x["id"] in gone:
-                continue
-            if why := self._service.skills.why_not(x["id"]):  # 不挡着他答：当没指定，说一声
-                told += f"\n（他前面指定的 Skill「{x['name']}」{why}，这次没有用上，跟他说一声。）"
-                events.append(_event("skill_off", names=[x["name"]], why=why))
-                self._service.book_skills.note_lost(novel_id, {x["id"]: why})
-            else:
-                skills.append(x)
+        skills, lost = self._service.book_skills.sort_out(novel_id, memory.skills_of(recorded))
+        for x in lost:  # 不挡着他答：当没指定，说一声
+            told += f"\n（他前面指定的 Skill「{x['name']}」{x['why']}，这次没有用上，跟他说一声。）"
+        events = [_event("skill_off", names=[x["name"]], why=x["why"]) for x in lost]
+        self._service.book_skills.note_told(novel_id, lost)
         note = ToolMessage(
             told,
             tool_call_id=call_id,
@@ -709,7 +730,7 @@ class ChatManager:
             artifact=[_event("asked", title=card["title"], answer=words or inbox.SKIPPED), *events],
             id=str(uuid.uuid4()),
         )
-        turn = _Answer(note, tuple(skills))
+        turn = _Answer(note, tuple({"id": x["id"], "name": x["name"]} for x in skills))
         return self._start(novel_id, page, session, turn, answered=(card_id, note))
 
     def stop(self, novel_id: str, session_id: str) -> dict:
@@ -786,8 +807,7 @@ class ChatManager:
             return 0
         try:
             budget = self._budget()
-            offer = self._service.book_skills.offer(novel_id, quiet=True)
-            budget = replace(budget, fixed=budget.fixed + self._skill_tokens(offer))
+            budget = self._with_skills(novel_id, budget)
         except NovelPlatformError:  # 没有能用的模型、Skill 的清单坏了：历史照样要看得到
             budget = compress.Budget(0, 0, self._fixed_tokens)
         return compress.used_tokens(messages, cache, budget)
@@ -802,7 +822,7 @@ class ChatManager:
             recorded = transcript.branch(root, novel_id, session_id)
             messages, cache = memory.messages_of(recorded.messages), recorded.compaction
             model = self._service.model_for(novel_id, Task.CHAT, trace.Job("压缩对话", session_id))
-            budget = self._budget()
+            budget = self._with_skills(novel_id, self._budget())
             try:
                 with stop_on(claim.cancelled):
                     new = compress.compact(messages, cache, compress.summarizer(model, budget.full_at), budget)

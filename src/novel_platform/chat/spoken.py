@@ -96,6 +96,13 @@ def named(words: str, said: str, names: list[str], what: str) -> list[str]:
     return list(found)
 
 
+def asks_for(said: str, name: str) -> bool:
+    """他明说了要用它：「用」「换成」「照」这类字后面紧跟着名字，至少说到名字的开头几个字。"""
+    heard, plain = _plain(said), _plain(name)
+    after = [re.sub(r"^(成|回|上|一下)+", "", heard[m.end() :]) for m in USING.finditer(heard)]
+    return any(len(_begins_in(x, plain)) >= min(_HEARD_LEAST, len(plain)) for x in after)
+
+
 def mentioned(said: str, names: list[str]) -> list[str]:
     """他这句话里完整说到的几个名字。"""
     return _whole_names(_plain(said), {x: _plain(x) for x in names})
@@ -114,7 +121,7 @@ _NOT_NOW = re.compile(
     r"不|别|没|甭|停|关掉|删|为什么|为啥|怎么|上次|上回|上一次|昨天|前天|之前|以前|刚才|刚刚|还是|除了|是否|用过|用了|假如|如果|要是"
 )
 _TURNED_DOWN = re.compile(
-    r"(不|别|甭)(再|要|想|准|能)*用|不要了|不行|不好|停(了|掉|用)|关(了|掉)|删|用过|还是(?!用|就|来)"
+    r"^用?(着|得|起来)|不顺|别扭|(不|别|甭)(再|要|想|准|能)*用|不要了|不行|不好|停(了|掉|用)|关(了|掉)|删|用过|还是(?!用|就|来)"
 )
 _ASKED = re.compile(r"(吗|么|嘛|呢|好不好|行不行|怎么样|咋样|如何|会不会.*|能不能.*)$")
 

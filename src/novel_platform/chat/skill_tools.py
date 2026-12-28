@@ -82,6 +82,12 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
         found = next(x for x in every if x["name"] == heard[0])
         if not same_name(name, found["name"]):
             raise InvalidInput(f"他说的是「{found['name']}」，不是「{name}」")
+        rows = {x["id"]: x for x in ctx.service.book_skills.rows(ctx.novel_id)}
+        had = rows.get(found["id"])
+        if had and had["dropped"] and not spoken.asks_for(ctx.said, found["name"]):
+            raise InvalidInput(
+                f"「{found['name']}」他从这本书去掉过，这句话里没有明说要用回它。先问他一句，不要替他加回来"
+            )
         skill, now = shelf.pick(found["id"]), {x["id"] for x in chosen.current()}
         if len(now | {skill["id"]}) > chosen.MOST:
             raise InvalidInput(f"一句话最多指定 {chosen.MOST} 个，「{skill['name']}」没有用上，照实跟他说")
@@ -89,8 +95,11 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
         chosen.choose(skill)
         ctx.service.book_skills.load(ctx.novel_id, skill["id"], AUTHOR)
         told = f"这一轮照「{skill['name']}」来，后面起草、写、改都会带上它，以后这本书也一直带着；它的全文已经给你了。"
-        if late:
-            told += f"刚才已经开始的{late}没有带上它：照实跟他说，要带上就得重来，问他要不要。"
+        if late and not (had and not had["dropped"]):
+            told += (
+                f"刚才已经开始的{late}，正在做的这一步没有带上它，后面用得上的步骤会带上。照实跟他说；"
+                "这一步也要照它来就得重来，问他要不要。"
+            )
         return told, [event("skill_used", names=[skill["name"]], chosen=skill)]
 
     more = any(x["id"] not in picked for x in shelf.enabled())

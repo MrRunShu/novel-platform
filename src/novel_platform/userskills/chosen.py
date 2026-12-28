@@ -16,6 +16,7 @@ class _Slot:
 
     def __init__(self, skills: Iterable[dict]) -> None:
         self.skills = list(skills)
+        self.read: set[str] = set()  # AI 自己从名单上翻了哪几个：一件活、聊天的一轮，不管问几次，合起来有个上限
         self.jobs: list[tuple[str, str, set[str]]] = []  # 开了的活：哪一种、叫什么、那时指定着哪几个
 
 
@@ -35,6 +36,19 @@ def scope(skills: Iterable[dict]) -> Iterator[None]:
 def current() -> list[dict]:
     slot = _slot.get(None)
     return list(slot.skills) if slot else []
+
+
+def give_up(skill_ids: Iterable[str]) -> None:
+    """这几个用不了了，这个 scope 里当没指定：后面几步不再为它们说一遍。"""
+    if slot := _slot.get(None):
+        gone = set(skill_ids)
+        slot.skills = [x for x in slot.skills if x["id"] not in gone]
+
+
+def read_by_ai() -> set[str]:
+    """这个 scope 里 AI 自己翻过的，加进去就算；不在 scope 里的，每次是新的一份。"""
+    slot = _slot.get(None)
+    return slot.read if slot else set()
 
 
 def started(kind: str, label: str) -> None:

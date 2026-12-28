@@ -165,7 +165,7 @@ class Push:
         return ask(self._plot, role, user, checked, format_retries=_RETRIES, block=_BLOCK, offer=offer)
 
     def _offer(self) -> Offer:
-        """每问一次另取一份：一次推演要问几十回，AI 翻几个的名额按一回算。"""
+        """每问一次另取一份：推演要跑很久，作者可能中途停用、去掉。AI 能翻几个仍按整件活算，见 chosen.read_by_ai。"""
         return self.service.book_skills.offer(self.novel_id)
 
     # ---- 一步 ----

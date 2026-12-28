@@ -18,7 +18,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from novel_platform.chat import memory
-from novel_platform.errors import LLMError
+from novel_platform.errors import InputTooLong
 from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.usage import estimate_tokens, head, length_for
 from novel_platform.stopping import Stopped
@@ -110,7 +110,7 @@ class Budget:
         return {"model": self.model, "fixed": self.fixed}
 
 
-class TooBig(LLMError):
+class TooBig(InputTooLong):
     """压到底也装不下。"""
 
     def __init__(self, needed: int, budget: Budget):
@@ -287,7 +287,7 @@ def fit(
             if used > budget.full_at:
                 if isinstance(exc, TooBig):
                     raise
-                raise LLMError(f"对话太长，压缩较早的内容时失败了。可以重试，或新建对话。原因：{exc}") from exc
+                raise InputTooLong(f"对话太长，压缩较早的内容时失败了。可以重试，或新建对话。原因：{exc}") from exc
             _log.warning("对话没压缩成，这次照原样发", exc_info=True)
     if new is None and used > budget.full_at:
         raise TooBig(used, budget)

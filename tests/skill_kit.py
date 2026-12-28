@@ -41,3 +41,5 @@ class NoSkills:
 
     def again(self) -> str:
         return ""
+
+    cost = again

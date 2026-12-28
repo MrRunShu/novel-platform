@@ -316,20 +316,6 @@ def _work_through(
             reviewing.start_due(service, job.novel_id, card_id, auto=auto)
 
 
-def needs_chosen(service: "Service", novel_id: str, job: dict) -> bool:
-    """接着做这件写章的活，剩下的里还有没有要用作者指定的 Skill 的：连读、写后更新不用它。"""
-    detail = job["detail"]
-    if detail["rest"]:
-        return True
-    for n, item in enumerate(x for x in detail["todo"] if x["mode"] not in (polish.STAGE, polish.CARD)):
-        landed = item["mode"] == FINISH or job["step"] in _AFTER_LANDING
-        if n or not landed or detail.get("chapter_id") != item.get("chapter_id"):
-            return True
-        if not chapterstore.read_work(service.root, novel_id, job["owner_id"], item["chapter_id"])["checked"]:
-            return True
-    return False
-
-
 def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
     """接着一件停了、出错、中断的写章，返回新的那件活。停下的那一项按现状决定做什么：正文已经落笔的只做剩下的，
     写到一半的接着写，还没落过笔的带着想好的打算重来。后面没做的照旧。旧版断在连读上的，改成审一次。

@@ -415,6 +415,7 @@ _AUTHOR = {
     ("POST", "/world/kinds"),
     ("PUT", "/world/kinds/{kind_id}"),
     ("DELETE", "/world/kinds/{kind_id}"),
+    ("POST", "/world/kinds/{kind_id}/sort"),
     ("POST", "/world/entries"),
     ("PUT", "/world/entries/{entry_id}"),
     ("DELETE", "/world/entries/{entry_id}"),
@@ -477,6 +478,8 @@ _UNRELATED = {
     ("POST", "/api/storage/move"),
     ("PUT", "/api/test-input-dry-run"),
     ("POST", _NOVEL + "/opened"),
+    ("POST", _NOVEL + "/skills"),  # 这本书在用哪几个 Skill：不是书的内容，撤销、退回都不碰
+    ("DELETE", _NOVEL + "/skills/{skill_id}"),
     ("POST", _NOVEL + "/chat-sessions"),
     ("PUT", _NOVEL + "/chat-sessions/{session_id}"),
     ("DELETE", _NOVEL + "/chat-sessions/{session_id}"),

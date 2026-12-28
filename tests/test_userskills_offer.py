@@ -429,8 +429,8 @@ def test_the_reference_files_of_the_chosen_one_can_be_taken(tmp_path):
         assert "没有给：刀法.md" in _offer(tmp_path).full(ROLE)  # 没取过的，动笔时没有工具
         with pytest.raises(InvalidInput, match="作者指定了用「听雪」"):
             offer.read(ROLE, "别的")
-    with pytest.raises(InvalidInput, match="听雪"), chosen.scope([{"id": "没有的", "name": "听雪"}]):
-        offer.section(ROLE)
+    with chosen.scope([{"id": "没有的", "name": "别的"}]):
+        assert "作者指定" not in offer.section(ROLE)
 
 
 class Meddler(Reader):

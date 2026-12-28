@@ -13,7 +13,8 @@ from langchain_core.tools import BaseTool, tool
 
 from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.llm.context import joined, section, unlisted
-from novel_platform.storage.bookskills import AI
+from novel_platform.llm.usage import estimate_tokens
+from novel_platform.storage.bookskills import AI, AUTHOR, SELF_MOST
 from novel_platform.userskills import chosen, roles
 from novel_platform.userskills.store import same_name
 
@@ -40,80 +41,90 @@ _UNDERLINE = re.compile(r"^[ \t]*(?:=+|-{2,})[ \t]*$", re.MULTILINE)  # 标题�
 class Offer:
     """干一件事（起草、写一章、聊天的一轮）建一份，由 BookSkills.offer 给，交给 ask：每一步带哪几个、给全文还是名单，
     它看这本书加载了什么、作者指定了什么、每个 Skill 用在哪来定。role 是提示词名，见 roles.py。
-    指定的停用了、删掉了，section 和 full 抛 InvalidInput，说清是哪一种；加载了的用不了就不带，由 BookSkills 跟他说。"""
+    用不了的（停用、删掉、去掉了，文件读不出来）就不带，由 BookSkills 跟他说，活照样做。"""
 
-    def __init__(self, book: "BookSkills", novel_id: str, taken: Iterable[dict] = ()) -> None:
-        """taken 是以前就用上的（想这一章时带着的），接着写时照样带上全文。"""
-        self._book, self._shelf, self._novel_id = book, book.shelf, novel_id
+    def __init__(self, book: "BookSkills", novel_id: str, taken: Iterable[dict] = (), *, quiet: bool = False) -> None:
+        """taken 是以前就用上的（想这一章时带着的），接着写时照样带上全文。quiet 见 BookSkills.offer。"""
+        self._book, self._shelf, self._novel_id, self._quiet = book, book.shelf, novel_id, quiet
         # 给过全文的 {id: (名字, 取过哪几份参考文件)}。按 id 记：作者中途改了名，还是那一个
         self._got: dict[str, tuple[str, list[str]]] = {x["id"]: (x["name"], list(x["files"])) for x in taken}
-        self._new: set[str] = set()  # AI 从名单上翻出来的，只有它们占名额
+        self._new = chosen.read_by_ai()  # AI 从名单上翻出来的，只有它们占名额
         self._read_now: dict[tuple[str, str], str] = {}  # 这一次提问里 AI 取过的全文
+        self._giving: list[str] | None = None  # 这一次提问该放进材料的几份全文；None 是还没拼过
 
     @property
     def used(self) -> list[str]:
-        """指定的和给过全文的名字。"""
-        return [x["name"] for x in self.taken]
+        """给过全文的名字。"""
+        return [name for name, _ in self._got.values()]
 
     @property
     def taken(self) -> list[dict]:
         """用上的 [{id, name, files 取过哪几份参考文件}]，存下来，接着写时交给下一个 Offer。"""
-        got = {i: {"id": i, "name": name, "files": files} for i, (name, files) in self._got.items()}
-        first = {x["id"]: {**x, "files": got.get(x["id"], {}).get("files", [])} for x in self._picked()}
-        return list((first | {i: x for i, x in got.items() if i not in first}).values())
+        return [{"id": i, "name": name, "files": files} for i, (name, files) in self._got.items()]
 
     def loaded(self) -> list[dict]:
         """这本书加载了、现在用得了的，不管用在哪一步。每项同 Shelf.listing。"""
-        on = {x["id"]: x for x in self._shelf.enabled()}
-        return [on[x["id"]] for x in self._book.loaded(self._novel_id) if x["id"] in on]
+        return [x["skill"] for x in self._book.rows(self._novel_id) if not x["dropped"] and not x["why"]]
 
     def section(self, role: str) -> str:
-        """放进材料的一段：指定的和加载了的给全文，没加载的列名单（指定了就不列）；都没有是空串。每问一次调一回。"""
+        """放进材料的一段：指定的和加载了的给全文，没加载的列名单（指定了、翻满了就不列）；都没有是空串。每问一次调一回。"""
         laid = self._lay(role)
-        self._read_now = {}
+        self._read_now, self._giving = {}, []
         parts = []
-        if laid.picked:
-            parts.append(_CHOSEN if len(laid.picked) == 1 else _CHOSEN_MANY.format(n=len(laid.picked)))
-            parts += [self._whole(x, _CAN_READ) for x in laid.picked]
+        if picked := self._texts(laid.picked, _CAN_READ):
+            parts += [_CHOSEN if len(picked) == 1 else _CHOSEN_MANY.format(n=len(picked)), *picked]
         if given := self._texts(laid.loaded, _CAN_READ):
             parts += [_LOADED, *given]
-        if laid.listed:
+        if laid.listed and laid.room:
             shown = laid.listed
             if len(shown) > _LISTED:
                 shown = self._shelf.lately(shown)[:_LISTED]
             rows = [f"- {tamed(x['name'])}：{tamed(x['when'])}" for x in shown]
             rows += unlisted(len(laid.listed) - len(shown), "个好久没用的")
-            parts += [_ROSTER.format(most=MOST), _wrapped("名单", "\n".join(rows))]
+            parts += [_ROSTER.format(most=laid.room), _wrapped("名单", "\n".join(rows))]
         return section(_TITLE, joined(_GUARD, *parts)) if parts else ""
 
     def full(self, role: str) -> str:
-        """同 section，只有全文没有名单，取过的参考文件也带上：动笔时没有工具可取。先调 drop_lost。"""
+        """同 section，只有全文没有名单，取过的参考文件也带上：动笔时没有工具可取。以前用上的不管用在哪，都接着带。先调 drop_lost。"""
         laid = self._lay(role)
-        texts = [self._whole(x, _LEFT_OUT, files=True) for x in laid.picked]
-        texts += self._texts(laid.loaded, _LEFT_OUT, files=True)
+        self._read_now, self._giving = {}, []
+        now = [*laid.picked, *laid.loaded]
+        before, _ = self._book.sort_out(
+            self._novel_id, [x for x in self.taken if x["id"] not in {y["id"] for y in now}]
+        )
+        texts = self._texts([*now, *before], _LEFT_OUT, files=True)
         return section(_TITLE, joined(_GUARD, *texts)) if texts else ""
 
+    def left_out(self, role: str, sent: str) -> bool:
+        """该给的全文有没有漏在外面：sent 是真要发给模型的全部文字。没拼过也算漏。自己拼消息的（聊天）发出去以前查一次。"""
+        roles.require(role, True)
+        return self._giving is None or any(x not in sent for x in self._giving)
+
+    def cost(self) -> str:
+        """这一次带的全文占多少、去哪里去掉，写给作者看；没带是空串。东西太长发不出去时说。"""
+        if not self._giving:
+            return ""
+        size = estimate_tokens("".join(self._giving))
+        return f"其中这本书带着的 Skill 约占 {size} token，可以在「设置 → Skill」的「这本书在用」里去掉几个再试。"
+
     def drop_lost(self) -> list[str]:
-        """给过、现在给不了的，不再算用上了，每个返回一句为什么，作者自己去掉的不用说；改过名的换成现在的名字。
-        指定的不在内，见类的说明。"""
-        picked, gone_from_book = {x["id"] for x in self._picked()}, self._book.dropped(self._novel_id)
-        out, told = [], {}
-        for skill_id, (name, files) in list(self._got.items()):
-            if skill_id in picked:
+        """给过、现在给不了的，不再算用上了，每个返回一句为什么，作者自己去掉的不用说；改过名的换成现在的名字。"""
+        dropped = {i for x in self._book.rows(self._novel_id) if x["dropped"] for i in (x["key"], x["id"])}
+        before, self._got, out, told = self._got, {}, [], []
+        for skill_id, (name, files) in before.items():
+            good, lost = self._book.sort_out(self._novel_id, [{"id": skill_id, "name": name}])
+            if not good:
+                if skill_id not in dropped:
+                    out.append(f"「{name}」后来{lost[0]['why']}")
+                    told += lost
                 continue
-            if skill_id in gone_from_book:
-                del self._got[skill_id]
-                continue
-            if why := self._shelf.why_not(skill_id):
-                out.append(f"「{name}」后来{why}")
-                told[skill_id] = why
-                del self._got[skill_id]
-                continue
-            now = self._shelf.get(skill_id)
-            gone = [x for x in files if x not in now["files"]]
-            out += [f"「{now['name']}」的参考文件 {x} 后来没有了" for x in gone]
-            self._got[skill_id] = now["name"], [x for x in files if x not in gone]
-        self._book.note_lost(self._novel_id, told)
+            [now] = good
+            there = self._shelf.files(now["id"])
+            out += [f"「{now['name']}」的参考文件 {x} 后来没有了" for x in files if x not in there]
+            self._got[now["id"]] = now["name"], [x for x in files if x in there]
+        if told:
+            chosen.give_up(x["id"] for x in told)
+            self._book.note_told(self._novel_id, told)
         return out
 
     def again(self) -> str:
@@ -140,7 +151,7 @@ class Offer:
     def can_read(self, role: str) -> bool:
         """有没有东西可取：名单上的，或给了全文的那几个带的参考文件。"""
         laid = self._lay(role)
-        return bool(laid.listed) or any(self._shelf.files(x["id"]) for x in (*laid.picked, *laid.loaded))
+        return bool(laid.listed and laid.room) or any(self._shelf.files(x["id"]) for x in (*laid.picked, *laid.loaded))
 
     def read(self, role: str, name: str, file: str = "") -> str:
         """取全文或一份参考文件，算用上了；从名单上翻出来的，从此归这本书。
@@ -152,53 +163,58 @@ class Offer:
             raise InvalidInput(f"作者指定了用「{names}」，只能取它的" if names else f"名单上没有「{name}」")
         new = row in laid.listed
         if new and len(self._new) >= MOST:
-            names = "」「".join(self._got[x][0] for x in self._new if x in self._got)
-            raise InvalidInput(f"一次最多用 {MOST} 个，已经取了「{names}」，照手上有的写")
+            raise InvalidInput(f"一次最多用 {MOST} 个，已经取够了，照手上有的写")
         text = self._file(row, file) if file else self._whole(row, _CAN_READ)
         if new:
+            if not self._book.load(self._novel_id, row["id"], AI):
+                raise InvalidInput("这本书带着的 Skill 够多了，不能再翻新的，照手上有的写")
             self._new.add(row["id"])
-            self._book.load(self._novel_id, row["id"], AI)
         _, files = self._got.setdefault(row["id"], (row["name"], []))
         if file and file not in files:
             files.append(file)
         self._read_now[row["id"], file] = text
         return f"{_GUARD}\n\n{text}"
 
-    def _picked(self) -> list[dict]:
-        """作者这一回指定的。指定过、后来从这本书去掉的不算：重来、接着做时不能又带上。"""
-        picked = chosen.current()
-        gone = self._book.dropped(self._novel_id) if picked else ()
-        return [x for x in picked if x["id"] not in gone]
-
     def _lay(self, role: str) -> "_Laid":
         """现查：干着活的时候作者可能去掉了一个，AI 可能刚翻出一个。指定的不看用在哪：他点了名就是要用。"""
-        picked, loaded = [self._shelf.pick(**x) for x in self._picked()], self.loaded()
-        apart = {x["id"] for x in (*picked, *loaded)} | self._book.dropped(self._novel_id)
+        picked, lost = self._book.sort_out(self._novel_id, chosen.current())
+        if lost and not self._quiet:
+            chosen.give_up(x["id"] for x in lost)
+            self._book.say_lost(self._novel_id, lost)
+        rows, named = self._book.rows(self._novel_id), {x["id"] for x in picked}
+        loaded = [x["skill"] for x in rows if not x["dropped"] and not x["why"]]
+        apart = named | {x["id"] for x in rows}
         rest = [] if picked else [x for x in self._shelf.enabled() if x["id"] not in apart]
-        named = {x["id"] for x in picked}
+        by_others = sum(not x["dropped"] and x["by"] != AUTHOR for x in rows)
         return _Laid(
             picked,
             [x for x in loaded if x["id"] not in named and roles.wants(role, x["use"])],
             [x for x in rest if roles.wants(role, x["use"])],
+            max(0, min(MOST - len(self._new), SELF_MOST - by_others)),
         )
 
     def _texts(self, rows: list[dict], note: str, *, files: bool = False) -> list[str]:
-        """加载了的那几个的全文，记下用上了。读不出来的不挡着干活，跟他说一声。"""
-        out = []
+        """这几个的全文，记下用上了。读不出来的不挡着干活，不算用上，跟他说一声。"""
+        out, lost = {}, []
         for row in rows:
             try:
-                out.append(self._whole(row, note, files=files))
+                out[row["id"]] = self._whole(row, note, files=files)
             except NovelPlatformError:
-                self._book.say_lost(self._novel_id, {row["id"]: "的文件读不出来"})
+                self._got.pop(row["id"], None)
+                lost.append({"id": row["id"], "name": row["name"], "why": "的文件读不出来"})
                 continue
             self._got.setdefault(row["id"], (row["name"], []))
-        return out
+        if not self._quiet:
+            self._book.say_lost(self._novel_id, lost)
+            self._book.note_read(self._novel_id, out.keys())
+        self._giving += out.values()
+        return list(out.values())
 
     def _file(self, row: dict, file: str) -> str:
         return _wrapped(f"{row['name']} 的 {file}", tamed(self._shelf.text(row["id"], file)))
 
     def _whole(self, row: dict, note: str, *, files: bool = False) -> str:
-        """row 有 id 就行。note 怎么说没给的参考文件；files 是把取过的参考文件也接在后面。"""
+        """note 怎么说没给的参考文件；files 是把取过的参考文件也接在后面。"""
         found = self._shelf.get(row["id"])
         given = self._got.get(row["id"], ("", []))[1] if files else []
         left = [x for x in found["files"] if x not in given]
@@ -212,9 +228,10 @@ class Offer:
 class _Laid(NamedTuple):
     """这一步摆出来的，每项同 Shelf.listing。"""
 
-    picked: list[dict]  # 作者这一回指定的，只有 id 和名字
+    picked: list[dict]  # 作者这一回指定的
     loaded: list[dict]  # 这本书加载了的
     listed: list[dict]  # 开着、没加载，只列名字的
+    room: int  # 名单上还能再翻几个，0 就不列了
 
 
 def _named(rows: list[dict], name: str) -> dict | None:

@@ -1,8 +1,9 @@
 """所有角色共用的一次模型调用 ask()，和调用失败的统一说法。"""
 
 import logging
+import re
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.language_models import BaseChatModel
@@ -12,7 +13,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform import stopping
 from novel_platform.config import PROMPTS_DIR
-from novel_platform.errors import AgentOutputError, LLMError
+from novel_platform.errors import AgentOutputError, InputTooLong, LLMError
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.context import joined
 from novel_platform.llm.usage import block_tag
@@ -54,6 +55,14 @@ _TEXT_HINTS = (
 )
 
 
+# 太长了收不下，各家的说法。限流也会提 token，所以先排除 429
+_TOO_LONG = re.compile(
+    r"context[ _](length|window)|maximum context|prompt is too long|input is too long|too many (input )?tokens|"
+    r"input token count|maximum number of tokens|reduce the length|(输入|内容|上下文).{0,8}(过长|太长|超过|超出|超长|超限)",
+    re.IGNORECASE,
+)
+
+
 def status_of(exc: Exception) -> int | None:
     """服务商返回的 HTTP 状态码；openai、anthropic 放在 status_code，google 放在 code（openai 的 code 是一段文字），
     httpx 放在 response 上。"""
@@ -73,6 +82,8 @@ def call_failed(exc: Exception) -> LLMError:
     full = trace.redact(str(exc))  # 先过滤再截断：截在 key 中间就认不出了
     original = full[:_ORIGINAL_MAX]
     code = status_of(exc)
+    if code != 429 and _TOO_LONG.search(full):
+        return InputTooLong(f"要发给模型的内容太长，它收不下（{original}）")
     by_status = (h for low, high, h in _STATUS_HINTS if code and low <= code <= high)
     by_name = (h for word, h in _NAME_HINTS if word in type(exc).__name__)
     by_text = (h for words, h in _TEXT_HINTS if any(w in original.lower() for w in words))
@@ -139,9 +150,29 @@ def stream_text(
     model: BaseChatModel, messages: list, *, tags: list[str], role: str = "", offer: "Offer | None" = None
 ) -> Iterator[str]:
     """流式调用一次模型，逐块给出文本。出错、被叫停和一块文本都没有的空回复，规则和 invoke_text 相同。
-    offer 是带着的 Skill，该带的没给就报错；它的全文由调用方放进 messages。"""
+    offer 是带着的 Skill，该带的没给就报错；它的全文由这里放在作者那段话最前面，调用方不用管。"""
     if role:
         roles.require(role, offer is not None)
+    with skills_blamed(offer):
+        if offer and (given := offer.full(role)):
+            at = next(i for i, x in enumerate(messages) if isinstance(x, HumanMessage))
+            put = HumanMessage(joined(given, messages[at].text))
+            messages = [*messages[:at], put, *messages[at + 1 :]]
+        yield from _stream(model, messages, tags=tags, role=role)
+
+
+@contextmanager
+def skills_blamed(offer: "Offer | None") -> Iterator[None]:
+    """里面因为太长发不出去时，说清其中 Skill 占了多少、去哪里去掉。"""
+    try:
+        yield
+    except InputTooLong as exc:
+        if offer and (cost := offer.cost()):
+            raise InputTooLong(f"{str(exc).rstrip('。')}。{cost}") from exc
+        raise
+
+
+def _stream(model: BaseChatModel, messages: list, *, tags: list[str], role: str) -> Iterator[str]:
     messages = test_input.apply(role, messages)
     got_text = False
     try:
@@ -191,23 +222,24 @@ def ask(
         user, tools = joined(offer.section(role), user), [*tools, *offer.tools(role)]
     system = load_prompt(role) if system is None else system
     message = user
-    for attempt in range(format_retries + 1):
-        messages, tags = [SystemMessage(system), HumanMessage(message)], [block_tag(block)] if block else []
-        if tools:
-            reply = _with_tools(model, messages, tools, tags=tags, role=role)
-        elif heard:
-            reply = ""
-            for piece in stream_text(model, messages, tags=tags, role=role, offer=offer):
-                reply += piece
-                heard(reply)
-        else:
-            reply = invoke_text(model, messages, tags=tags, role=role)
-        try:
-            return (lenient if lenient and attempt == format_retries else parse)(reply)
-        except AgentOutputError as exc:
-            # 只重试"格式不对"。调用失败（LLMError）不会走到这里：网络或鉴权问题，再试也没用。
-            if attempt == format_retries:
-                raise
-            _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
-            again = joined(user, offer.again() if offer else "")
-            message = f"{again}{_LAST.format(reply=reply.strip())}\n\n上次输出不合格：{exc}\n{_AGAIN}"
+    with skills_blamed(offer):
+        for attempt in range(format_retries + 1):
+            messages, tags = [SystemMessage(system), HumanMessage(message)], [block_tag(block)] if block else []
+            if tools:
+                reply = _with_tools(model, messages, tools, tags=tags, role=role)
+            elif heard:
+                reply = ""
+                for piece in _stream(model, messages, tags=tags, role=role):
+                    reply += piece
+                    heard(reply)
+            else:
+                reply = invoke_text(model, messages, tags=tags, role=role)
+            try:
+                return (lenient if lenient and attempt == format_retries else parse)(reply)
+            except AgentOutputError as exc:
+                # 只重试"格式不对"。调用失败（LLMError）不会走到这里：网络或鉴权问题，再试也没用。
+                if attempt == format_retries:
+                    raise
+                _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
+                again = joined(user, offer.again() if offer else "")
+                message = f"{again}{_LAST.format(reply=reply.strip())}\n\n上次输出不合格：{exc}\n{_AGAIN}"

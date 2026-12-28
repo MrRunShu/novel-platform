@@ -1,9 +1,11 @@
 """装好的 Skill 存得住：装、改、关、同名替换、重开，写到一半断了，清单坏了。"""
 
+import json
+
 import pytest
 
 from novel_platform.errors import Conflict, InvalidInput, NotFound
-from novel_platform.userskills import store
+from novel_platform.userskills import recommended, store
 from novel_platform.userskills.reading import Found
 from novel_platform.userskills.store import Shelf
 
@@ -166,3 +168,42 @@ def test_where_it_is_used_is_kept_and_an_old_list_without_it_counts_as_everywher
     path = root / "清单.json"
     path.write_text(path.read_text(encoding="utf-8").replace('"use": "改文字",', ""), encoding="utf-8")
     assert Shelf(root).get(made["id"])["use"] == "全程"
+
+
+@pytest.fixture
+def before(shelf, root):
+    """像以前的软件那样装上一个：清单里没有「用在哪」。返回重开以后读到的那一项。"""
+
+    def add(name, from_where=recommended.FROM):
+        made = shelf.add(Found(name, "写的时候", "正文"), "写的时候", "通用", from_where)
+        path = root / "清单.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        for row in rows["skills"]:
+            if row["id"] == made["id"]:
+                del row["use"]
+        path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        return Shelf(root).get(made["id"])
+
+    return add
+
+
+def test_a_recommended_one_added_before_takes_where_it_is_used_from_the_one_we_ship(before):
+    for x in recommended.listing():
+        assert before(x["name"])["use"] == x["use"], x["name"]
+
+
+def test_only_a_recommended_one_with_the_same_name_does(before):
+    assert before("去AI味", "去AI味.zip")["use"] == "全程"
+    assert before("我改过名的")["use"] == "全程"
+
+
+def test_where_he_put_a_recommended_one_stands(before, root):
+    made = before("去AI味")
+    Shelf(root).edit(made["id"], use="全程")
+    assert Shelf(root).get(made["id"])["use"] == "全程"
+
+
+def test_what_was_filled_in_is_kept_by_the_next_change(before, root):
+    made = before("去AI味")
+    Shelf(root).edit(made["id"], name="去腔")
+    assert Shelf(root).get(made["id"])["use"] == "改文字"

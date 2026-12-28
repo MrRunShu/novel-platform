@@ -174,7 +174,7 @@ def _go_on(service: "Service", novel_id: str, card_id: str) -> dict | None:
         onward = newcomers.onward(s, card_id)
     if service.jobs.holder(novel_id, card_id):
         return None
-    with chosen.scope(service.book_skills.usable(novel_id, onward.get("skills", []))):
+    with chosen.scope(onward.get("skills", [])):
         return run.draft(service, novel_id, card_id, drafts.STAGE, onward.get("wish", ""))
 
 

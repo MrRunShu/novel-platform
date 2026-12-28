@@ -15,7 +15,6 @@ from langchain_core.tools import tool
 
 from novel_platform.jobs import Job
 from novel_platform.llm.client import ask, load_prompt, stream_text
-from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.planning.chapters import sync_outline
@@ -234,7 +233,8 @@ class _Draft:
     def land(self, title: str, body: str, change: changelog.Change) -> None:
         """正文齐了：存成写完的章，标上后面的事没做完，活同时换到查这一步。"""
         desk, chapter_id = self._desk, self._order.chapter_id
-        with desk.job.saving("checking", chars=len(body), change_id=change.id):
+        used = _used(self.offer)  # 落笔时才带上的（改文字的那几个）也算进去
+        with desk.job.saving("checking", chars=len(body), change_id=change.id, **used):
             self._store()  # finish_chapter 只覆盖已有的章；写得太快还没自动存过盘时，先让这一章存在
             chapterstore.update_chapter(*desk.at, chapter_id, {"summary": "", "update_error": UNFINISHED})
             chapterstore.finish_chapter(*desk.at, chapter_id, title, body)
@@ -245,7 +245,7 @@ class _Draft:
 
 
 def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
-    user, going_on = joined(draft.offer.full(_ROLE), draft.material.for_writing()), order.mode == "continue"
+    user, going_on = draft.material.for_writing(), order.mode == "continue"
     if going_on:
         user = f"{user}\n\n## 接着写\n{_GO_ON}\n\n{order.chapter['body']}"
     splitter, shown = _TitleSplitter(), 0

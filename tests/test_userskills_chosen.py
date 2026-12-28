@@ -22,7 +22,6 @@ from test_polish import found
 from test_userskills_offer import Desk, HeldReader, Reader
 
 from novel_platform.chat import spoken
-from novel_platform.errors import InvalidInput
 from novel_platform.llm.client import load_prompt
 from novel_platform.storage import chapterstore
 from novel_platform.userskills import chosen
@@ -73,6 +72,11 @@ def b(tmp_path):
     return Room(tmp_path)
 
 
+def offs(b) -> list[dict]:
+    """对话里说过哪几个用不了。"""
+    return [x["data"] for x in chat_history(b.svc, b.nid, b.page)["messages"] if x.get("event") == "skill_off"]
+
+
 # ---- 页面 → 那句话 → 这一轮 ----
 
 
@@ -107,8 +111,9 @@ def test_trying_again_takes_it_from_the_sentence_not_from_the_page(b):
     b.model.lines.clear()
     b.say("再来", RuntimeError("断网"), skills=[b.skill["id"]])
     b.svc.skills.turn(b.skill["id"], False)
-    with pytest.raises(InvalidInput, match="停用着"):
-        b.say("再来", retry=True)
+    b.model.lines.clear()
+    b.say("再来", retry=True)  # 后来停用了：不带，说一声，照样回话
+    assert WHOLE not in b.heard()[-1] and offs(b) == [{"names": ["听雪"], "why": "停用了"}]
 
 
 def test_an_answer_goes_with_the_sentence_that_led_to_the_question(b):
@@ -291,26 +296,35 @@ class HeldTalker(HeldReader, Talker):
     pass
 
 
-def test_going_on_after_it_was_removed_says_so_and_what_to_do(b):
+@pytest.mark.parametrize(
+    ("how", "why"), [("off", "停用了"), ("gone", "删掉了"), ("dropped", "从这本书去掉了"), ("both", "从这本书去掉了")]
+)
+def test_going_on_after_it_was_taken_away_goes_without_it_and_says_so(b, how, why):
     b.begin()
     b.model.sides["chapter_ideas"] = "坏的"
     b.say("想一章", ("plan_chapter", {}), skills=[b.skill["id"]])
-    b.svc.skills.remove(b.skill["id"])
-    [broken] = b.items("job:")
-    detail = b.act(broken, "yes", status=400)["detail"]
-    assert "「听雪」已经删掉了" in detail and "不用了" in detail
-    b.act(broken, "no")
+    if how in ("dropped", "both"):
+        b.svc.book_skills.drop(b.nid, b.skill["id"])
+    if how == "gone":
+        b.svc.skills.remove(b.skill["id"])
+    if how in ("off", "both"):
+        b.svc.skills.turn(b.skill["id"], False)
     b.model.sides["chapter_ideas"] = THREE
-    assert b.draft("chapter")
+    [broken] = b.items("job:")
+    b.act(broken, "yes")
+    assert b.last_job()["state"] == "done" and WHOLE not in b.model.sent("chapter_ideas")[-1]
+    assert "skills" not in b.idea()["draft"]["body"]
+    assert offs(b) == [{"names": ["听雪"], "why": why}]
 
 
-def test_one_removed_while_it_is_working_stops_the_work_and_says_why(b):
+def test_one_removed_while_it_is_working_is_told_once_and_the_work_goes_on(b):
     b.begin()
-    with chosen.scope([{"id": "没有的", "name": "听雪"}]):
-        job = b.svc.jobs.start(b.nid, b.card, "outline", "起草", lambda job: _use_it(b))
+    b.say("在吗")
+    with chosen.scope([{"id": "没有的", "name": "观火"}]):
+        job = b.svc.jobs.start(b.nid, b.card, "outline", "起草", lambda job: [_use_it(b) for _ in range(3)] and None)
     b.wait()
-    done = b.svc.jobs.read(b.nid, job["id"])
-    assert done["state"] == "failed" and "「听雪」已经删掉了" in done["error"]
+    assert b.svc.jobs.read(b.nid, job["id"])["state"] == "done"
+    assert offs(b) == [{"names": ["观火"], "why": "删掉了"}]
 
 
 def _use_it(b) -> None:
@@ -435,6 +449,17 @@ def test_what_does_not(b, said, why):
     assert picked is None and why in told
 
 
+@pytest.mark.parametrize(
+    ("said", "back"), [("听雪", False), ("听雪用着不顺手", False), ("还是用听雪吧", True), ("换回听雪", True)]
+)
+def test_one_he_took_off_only_comes_back_when_he_says_to_use_it(b, said, back):
+    b.svc.book_skills.load(b.nid, b.skill["id"], "ai")
+    b.svc.book_skills.drop(b.nid, b.skill["id"])
+    told, picked = _choose(b, said, "听雪")
+    assert bool(picked) is back, told
+    assert bool(b.svc.book_skills.listing(b.nid)) is back
+
+
 def test_two_that_sound_alike_are_asked_about(b):
     b.svc.skills.edit(b.skill["id"], name="听雪体")
     install(b.svc, "听雪剑法")
@@ -486,7 +511,7 @@ def test_naming_it_after_the_work_started_is_told_as_it_is(b):
     b.begin()
     use = ("choose_skill", {"name": "听雪", "words": "用听雪"})
     b.say("用听雪想一章", ("plan_chapter", {}), use)
-    assert "刚才已经开始的「想这一章写什么」没有带上它" in b.heard()[2]
+    assert "刚才已经开始的「想这一章写什么」，正在做的这一步没有带上它，后面用得上的步骤会带上" in b.heard()[2]
     assert "chosen_skills" not in b.last_job()["detail"]
 
 
@@ -564,6 +589,9 @@ NOT_SETTLED = [
     "用听雪，算了，不用了",
     "嗯那个不用听雪",
     "除了听雪都行",
+    "听雪用着不顺手",
+    "听雪用着还行",
+    "用听雪不顺手",
 ]
 SETTLED = [
     "不错，用听雪",

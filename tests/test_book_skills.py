@@ -1,22 +1,29 @@
 """加载过的 Skill 归这本书：谁加载的都一样，后面每一步都给全文，直到作者去掉；手法类的只在对应的几步出现；该带没带会报错。"""
 
+import contextlib
 import json
+import threading
+from dataclasses import replace
 
 import builders
 import pytest
-from conftest import FakeChat, ai_message, chat_history, chat_send
+from conftest import FakeChat, ai_message, chat_history, chat_send, chat_session
+from langchain_core.messages import HumanMessage
 from skill_kit import NoSkills, install
 from test_outline import idea, ideas_reply
-from test_userskills_chosen import Room
+from test_userskills_chosen import Room, offs
 
 from novel_platform import deduce
+from novel_platform.chat import compress, memory
 from novel_platform.config import PROMPTS_DIR
+from novel_platform.errors import Conflict, InputTooLong, InvalidInput
 from novel_platform.llm import client
 from novel_platform.planning import stages, volume_plan
-from novel_platform.userskills import recommended, roles
+from novel_platform.userskills import chosen, recommended, roles
 from novel_platform.userskills.book import AI, AUTHOR, AUTO, BookSkills
 
 WHOLE, CHOSEN, READ = "听雪的全文", "作者指定这一次用", "read_skill"
+WRITE = "chapter_write"
 POINTS = {"点子": [{"讲什么": f"点子{i}", "看什么": f"看点{i}"} for i in (1, 2, 3)]}
 
 
@@ -129,7 +136,7 @@ def test_the_ones_it_has_do_not_count_against_what_the_ai_may_read(b):
         install(b.svc, name)
     b.model.asks["card_ideas"] = [[(READ, {"name": x}) for x in "甲乙丙"]]
     assert b.card_ideas()["skills"] == ["听雪", "甲", "乙"]
-    assert "一次最多用 2 个，已经取了" in b.model.sent("card_ideas")[-1]
+    assert "一次最多用 2 个，已经取够了" in b.model.sent("card_ideas")[-1]
 
 
 # ---- 用在哪 ----
@@ -183,6 +190,18 @@ def test_brought_by_its_kind_at_most_two_and_none_in_place_of_one_he_took_off(b)
     assert b.listed() == [("乙", AUTO, "")]
 
 
+def test_another_kind_of_book_swaps_the_ones_brought_by_the_old_one(b):
+    ids = {}
+    for name, kind in (("甲", "末日"), ("乙", "末日"), ("丙", "西幻")):
+        ids[name] = install(b.svc, name)["id"]
+        b.svc.skills.edit(ids[name], category=kind)
+    b.book.load_fitting(b.nid, ["末日"])
+    b.book.load(b.nid, ids["甲"], AUTHOR)  # 他点过名的留着
+    b.book.load(b.nid, b.skill["id"], AI)
+    b.book.load_fitting(b.nid, ["西幻"])
+    assert set(b.listed()) == {("甲", AUTHOR, ""), ("听雪", AI, ""), ("丙", AUTO, "")}
+
+
 # ---- 用不了了 ----
 
 
@@ -193,8 +212,7 @@ def test_one_that_is_gone_is_told_once_and_nothing_breaks(b, how, why):
     sent = b.all_steps()
     assert all(WHOLE not in x for texts in sent.values() for x in texts)
     b.say("在吗")
-    off = [x["data"] for x in chat_history(b.svc, b.nid, b.page)["messages"] if x.get("event") == "skill_off"]
-    assert off == [{"names": ["听雪"], "why": why}]
+    assert offs(b) == [{"names": ["听雪"], "why": why}]
     assert b.listed() == [("听雪", "author", why)]
 
 
@@ -204,17 +222,205 @@ def test_turned_on_again_it_is_back_and_turned_off_again_it_is_told_again(b):
         b.svc.skills.turn(b.skill["id"], on)
         b.card_ideas()
         assert (WHOLE in b.model.sent("card_ideas")[-1]) is on
-    said = [x for x in chat_history(b.svc, b.nid, b.page)["messages"] if x.get("event") == "skill_off"]
-    assert len(said) == 2
+    assert len(offs(b)) == 2
 
 
-def test_one_whose_file_is_lost_is_told_and_the_step_goes_on(b):
+def test_one_whose_file_is_lost_is_told_once_and_every_step_goes_on(b):
     b.say("你好", skills=[b.skill["id"]])
-    for path in b.root.rglob("SKILL.md"):
+    lost = {path: path.read_bytes() for path in b.root.rglob("SKILL.md")}
+    for path in lost:
         path.unlink()
+    assert offs(b) == [] == offs(b)  # 只看历史，什么都不写
+    b.all_steps()
     assert b.card_ideas()["skills"] == []
-    [said] = [x["data"] for x in chat_history(b.svc, b.nid, b.page)["messages"] if x.get("event") == "skill_off"]
-    assert said == {"names": ["听雪"], "why": "的文件读不出来"}
+    assert offs(b) == [{"names": ["听雪"], "why": "的文件读不出来"}]
+    for path, data in lost.items():
+        path.write_bytes(data)
+    b.card_ideas()
+    assert WHOLE in b.model.sent("card_ideas")[-1]
+    for path in lost:
+        path.unlink()
+    b.card_ideas()
+    assert len(offs(b)) == 2  # 中间读出来过，又读不出了才再说
+
+
+def test_found_lost_by_many_at_once_it_is_told_once(b):
+    b.say("你好", skills=[b.skill["id"]])
+    b.svc.skills.turn(b.skill["id"], False)
+    go = threading.Barrier(8)
+
+    def look() -> None:
+        go.wait()
+        b.book.offer(b.nid)
+
+    crowd = [threading.Thread(target=look) for _ in range(8)]
+    for x in crowd:
+        x.start()
+    for x in crowd:
+        x.join()
+    assert len(offs(b)) == 1
+
+
+def test_it_is_told_by_the_name_it_has_now(b):
+    b.say("你好", skills=[b.skill["id"]])
+    b.svc.skills.edit(b.skill["id"], name="观雪")
+    b.svc.skills.turn(b.skill["id"], False)
+    b.card_ideas()
+    assert offs(b) == [{"names": ["观雪"], "why": "停用了"}]
+
+
+def test_a_name_changed_before_it_was_deleted_is_remembered(b):
+    b.say("你好", skills=[b.skill["id"]])
+    b.svc.skills.edit(b.skill["id"], name="观雪")
+    b.card_ideas()
+    b.svc.skills.remove(b.skill["id"])
+    b.card_ideas()
+    assert offs(b) == [{"names": ["观雪"], "why": "删掉了"}]
+
+
+# ---- 删了重装 ----
+
+
+def test_deleted_and_added_again_it_is_still_with_the_book(b):
+    b.say("你好", skills=[b.skill["id"]])
+    b.svc.skills.remove(b.skill["id"])
+    b.card_ideas()
+    new = install(b.svc, "听雪")
+    assert new["id"] != b.skill["id"]
+    b.card_ideas()
+    assert WHOLE in b.model.sent("card_ideas")[-1] and b.listed() == [("听雪", "author", "")]
+    b.call("DELETE", f"/skills/{new['id']}")
+    assert b.listed() == []
+
+
+def test_taken_off_then_deleted_and_added_again_it_stays_off(b):
+    b.book.load(b.nid, b.skill["id"], AUTHOR)
+    b.book.drop(b.nid, b.skill["id"])
+    b.svc.skills.remove(b.skill["id"])
+    new = install(b.svc, "听雪")
+    b.model.asks["card_ideas"] = [[(READ, {"name": "听雪"})]]
+    install(b.svc, "观火")
+    b.card_ideas()
+    assert "名单上没有「听雪」" in b.model.sent("card_ideas")[-1]
+    assert b.book.load(b.nid, new["id"], AI) is False and b.listed() == []
+    assert b.book.load(b.nid, new["id"], AUTHOR) and b.listed() == [("听雪", "author", "")]
+
+
+# ---- 最多几个 ----
+
+
+def test_not_added_by_him_at_most_five_and_his_own_do_not_count(b):
+    ids = [install(b.svc, f"第{n}个")["id"] for n in range(8)]
+    b.book.load(b.nid, b.skill["id"], AUTHOR)
+    for i in ids[:3]:
+        b.book.load(b.nid, i, AI)
+    b.svc.skills.edit(ids[3], category="末日")
+    b.svc.skills.edit(ids[4], category="末日")
+    b.svc.skills.edit(ids[5], category="末日")
+    b.book.load_fitting(b.nid, ["末日"])
+    assert len(b.listed()) == 6
+    b.card_ideas()
+    assert "- 第" not in b.model.sent("card_ideas")[-1]  # 满了，不再给名单
+    assert b.book.load(b.nid, ids[7], AI) is False and len(b.listed()) == 6
+    assert b.book.load(b.nid, ids[7], AUTHOR) and len(b.listed()) == 7
+    b.book.load(b.nid, ids[0], AUTHOR)  # 点过名的算他加的，空出一个
+    b.card_ideas()
+    assert "最多取 1 个" in b.model.sent("card_ideas")[-1]
+
+
+def test_one_job_reads_at_most_two_however_many_times_it_asks(b):
+    for name in "甲乙丙丁":
+        install(b.svc, name)
+    with chosen.scope([]):
+        for name in "甲乙":
+            b.book.offer(b.nid).read("deduce_think", name)
+        with pytest.raises(InvalidInput, match="最多用 2 个"):
+            b.book.offer(b.nid).read("deduce_result", "丙")
+        assert "名单" not in b.book.offer(b.nid).section("deduce_result")
+    assert len(b.listed()) == 2
+
+
+def test_too_long_to_send_says_what_the_skills_take_and_where_to_take_them_off(b):
+    b.book.load(b.nid, install(b.svc, "长篇", body="长" * 3000)["id"], AUTHOR)
+    where = "约占 3\\d{3} token，可以在「设置 → Skill」的「这本书在用」里去掉"
+
+    class Full(FakeChat):
+        def _generate(self, *args, **kwargs):
+            raise RuntimeError("This model's maximum context length is 8192 tokens")
+
+        def _stream(self, *args, **kwargs):
+            raise RuntimeError("prompt is too long: 9000 tokens")
+
+    for call in (client.ask, None):
+        offer = b.book.offer(b.nid)
+        with pytest.raises(InputTooLong, match=where):
+            if call:
+                call(Full(responses=[]), "card_ideas", "写", str, offer=offer)
+            else:
+                list(client.stream_text(Full(responses=[]), [HumanMessage("写")], tags=[], role=WRITE, offer=offer))
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_a_chat_too_long_to_send_says_so_too(b, monkeypatch, ours):
+    b.book.load(b.nid, install(b.svc, "长篇", body="长" * 3000)["id"], AUTHOR)
+    if ours:
+        real = b.svc.chat._budget
+        monkeypatch.setattr(b.svc.chat, "_budget", lambda: replace(real(), full_at=3000, compact_at=2000))
+        last = b.say("在吗")[-1]
+    else:
+        last = b.say("在吗", RuntimeError("maximum context length is 8192 tokens"))[-1]
+    assert last["event"] == "error" and "「这本书在用」里去掉" in last["data"]["message"]
+
+
+def test_the_room_it_takes_is_counted_when_he_compresses_by_hand(b, monkeypatch):
+    b.say("在吗")
+    seen, real = [], compress.compact
+    monkeypatch.setattr(compress, "compact", lambda m, c, s, budget: seen.append(budget.fixed) or real(m, c, s, budget))
+    for n in range(2):
+        with contextlib.suppress(InvalidInput):
+            b.svc.chat.compact(b.nid, chat_session(b.svc, b.nid, b.page))
+        if not n:
+            b.book.load(b.nid, install(b.svc, "长篇", body="长" * 3000)["id"], AUTHOR)
+    assert seen[1] > seen[0] + 3000
+
+
+# ---- 旧版写到一半的 ----
+
+
+def test_what_a_chapter_was_thought_up_with_goes_on_with_it_though_never_loaded(b):
+    taken = [{"id": b.skill["id"], "name": "听雪", "files": []}]
+    offer = b.book.offer(b.nid, taken)
+    assert offer.drop_lost() == [] and WHOLE in offer.full(WRITE) and offer.used == ["听雪"]
+    b.book.load(b.nid, b.skill["id"], AI)
+    b.book.drop(b.nid, b.skill["id"])
+    offer = b.book.offer(b.nid, taken)
+    assert offer.drop_lost() == [] and WHOLE not in offer.full(WRITE) and offer.used == []
+
+
+# ---- 没有漏带 ----
+
+
+def test_writing_out_puts_the_whole_text_in_by_itself(b):
+    b.book.load(b.nid, b.skill["id"], AUTHOR)
+    model = FakeChat(responses=["好"])
+    list(client.stream_text(model, [HumanMessage("写吧")], tags=[], role=WRITE, offer=b.book.offer(b.nid)))
+    assert WHOLE in str(model.calls) and "写吧" in str(model.calls)
+
+
+def test_a_chat_that_forgets_it_breaks_at_once(b, monkeypatch):
+    b.book.load(b.nid, b.skill["id"], AUTHOR)
+    monkeypatch.setattr(memory, "with_section", lambda messages, text: messages)
+    assert b.say("在吗")[-1]["event"] == "error" and b.heard() == []
+
+
+def test_a_sentence_turned_away_because_it_is_busy_leaves_nothing(b):
+    session = chat_session(b.svc, b.nid, b.page)
+    thread_id = b.svc.chat._thread_id(b.nid, session)
+    held = b.svc.chat._claim(thread_id)
+    with pytest.raises(Conflict):
+        b.svc.chat.send(b.nid, session, b.page, "嗯", skills=[b.skill["id"]])
+    b.svc.chat._release(thread_id, held)
+    assert b.listed() == []
 
 
 def test_with_no_chat_to_tell_it_in_it_is_kept_until_there_is_one(b):
