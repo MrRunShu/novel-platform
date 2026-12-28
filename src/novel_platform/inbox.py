@@ -796,6 +796,7 @@ def _issues(now: _Now) -> Iterator[dict]:
                 title = "：".join(filter(None, [place, _shortened(x["text"])]))
                 text = "" if title.endswith(x["text"]) else x["text"]
             more = {
+                "titled": not text,  # 真：哪里不对已经写在标题里，body 从原文、改法写起
                 "body": _lines(text, x["quote"] and f"原文：「{x['quote']}」", said),
                 "link": link,
                 "options": [*fix, *others],

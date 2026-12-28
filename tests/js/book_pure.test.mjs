@@ -172,6 +172,8 @@ test("待处理的一件：说明拆成哪里不对、原文、改法；写清�
   const shown = toItem(item, names);
   assert.deepEqual(shown.points.map((p) => [p.label, p.text]), [["", "没说过他有船"], ["原文", "「上了船」"], ["改法", "让他借一条"]]);
   assert.deepEqual([shown.from, shown.canWait], ["送箱子 · 第 3 步", false]);
+  const titled = toItem({ id: "issue:2", kind: "issue", card_id: "", title: "第 16 章：主角没有变化", body: "原文：「他走了」\n让他学会收刀", titled: true }, names);
+  assert.deepEqual(titled.points.map((p) => [p.label, p.text]), [["原文", "「他走了」"], ["改法", "让他学会收刀"]]); // 哪里不对写在标题里了
   const later = toItem({ ...item, id: "issue:1", title: "第 3 步有个问题" }, names);
   assert.deepEqual([later.from, later.canWait], ["送箱子", true]); // 标题里写过第几步了
 });

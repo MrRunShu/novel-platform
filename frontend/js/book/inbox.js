@@ -15,15 +15,15 @@ const WORKING = ["running", "waiting"];
 const QUOTED = "原文：";
 const CLASH = "会对不上的：";
 // 问题、建议的说明是几行连着给的：哪里不对、原文、怎么改。拆成一行一样，改法前面写明是改法
-function pointsOf({ kind, body }) {
+function pointsOf({ kind, body, titled }) {
   if (!["issue", "tip"].includes(kind) || !body) return null;
-  const [wrong, ...rest] = body.split("\n");
+  const lines = body.split("\n");
   const point = (x) => {
     if (x.startsWith(QUOTED)) return { label: COMMON.original, text: x.slice(QUOTED.length) };
     if (x.startsWith(CLASH)) return { label: CLASH_NAME, text: x.slice(CLASH.length) };
     return { label: COMMON.fix, text: x, tone: "changes" };
   };
-  return [{ label: "", text: wrong }, ...rest.map(point)];
+  return titled ? lines.map(point) : [{ label: "", text: lines[0] }, ...lines.slice(1).map(point)]; // titled：哪里不对已经写在标题里
 }
 
 /**
