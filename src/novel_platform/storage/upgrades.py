@@ -42,5 +42,13 @@ def _add_page_edits(conn: sqlite3.Connection) -> None:
     )
 
 
+def _add_newcomers(conn: sqlite3.Connection) -> None:
+    """34 → 35：多一张「故事里写到、书里还没有的人和东西」的表。只建新表。"""
+    conn.execute(
+        "CREATE TABLE newcomers (card_id TEXT NOT NULL, items JSON NOT NULL, parked BOOLEAN NOT NULL, onward JSON NOT NULL, "
+        "created TEXT NOT NULL, PRIMARY KEY (card_id), FOREIGN KEY(card_id) REFERENCES cards (id) ON DELETE CASCADE)"
+    )
+
+
 # STEPS[n] 从 db.BASE_VERSION + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记
-STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews, _add_page_edits]
+STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews, _add_page_edits, _add_newcomers]

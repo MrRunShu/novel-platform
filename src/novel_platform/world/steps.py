@@ -5,6 +5,7 @@
 BASE（定底子）自成一样：可能问一次、两次，中间要认他说的是哪一份，最后只留下选了什么。
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,16 +15,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.asking import Option, Slot
+from novel_platform.errors import AgentOutputError
 from novel_platform.llm.models import Task
 from novel_platform.storage import author_notes, book_style, kinds, novels, opening_steps, setting_edit
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.models import FormSlot
-from novel_platform.world import build, check, hero, library, sheet, twist
+from novel_platform.world import build, check, growth, hero, library, sheet, twist
 from novel_platform.world.sheet import Sheet
 
 STEPS = (
     "base", "branch", "five", "build",
-    "ideas", "twist", "rewrite", "check", "clash", "fix", "recheck", "leftover", "drop_leftover", "world_ok", "accept_world",
+    "ideas", "twist", "gauge", "growth", "rewrite", "check", "clash", "fix", "recheck", "leftover", "drop_leftover", "world_ok", "accept_world",
     "who", "hero", "last_resort", "hero_ok", "accept_hero", "titles", "title", "name_book",
 )  # fmt: skip
 
@@ -34,6 +36,7 @@ CONFIRMS = ("world_ok", "hero_ok")
 CAN_CHANGE = (BASE, "branch", "five", "twist", "who", "last_resort", "title")  # 答过以后还能改主意的
 # 把特化改进世界，和后面照着世界写的主角、书名。想要什么样的主角他答过就算数，不重问
 _FROM_TWIST = tuple(x for x in STEPS[STEPS.index("rewrite") :] if x != "who")
+_GROWTH = ("gauge", "growth")  # 主角的本事靠什么变强：看他说清没有，没说清就问一句
 HERO = STEPS[STEPS.index("hero") : STEPS.index("accept_hero") + 1]
 NAMING = STEPS[STEPS.index("titles") :]
 _WORKED_IN = ("rewrite", "check", "fix", "recheck")  # 把点子改进世界、再把世界改顺的几步
@@ -79,7 +82,10 @@ def brought_by_twist(done: dict[str, dict]) -> list[str]:
 def next_step(done: dict[str, dict]) -> str:
     """第一个还没走过的；都走过了是空。"""
     written = "hero" in done  # 主角已经写好的，不倒回去问想要什么样的
-    return next((key for key in STEPS if key not in done and not (key == "who" and written)), "")
+    skip = {"who"} if written else set()
+    if "rewrite" in done:  # 加上这一问以前就走过去了的书，不倒回去问
+        skip |= {*_GROWTH}
+    return next((key for key in STEPS if key not in done and key not in skip), "")
 
 
 @dataclass
@@ -321,6 +327,46 @@ def _other_ideas(book: Book, need: list[dict]) -> dict[str, list[Option]]:
     return {"twist": ideas}
 
 
+_HAS_POWER = re.compile(r"系统|金手指|外挂|面板|签到|抽奖|异能|超能力|天赋|能力|本事|技能|功法|修为|变强|升级")
+GROWTH_ABOUT = "靠什么变强"
+
+
+def _gauge(book: Book) -> Save:
+    """他提到了系统、独有的能力一类，看他说清靠什么变强没有。没提到的不问模型；问不成也不挡着往下走。"""
+    if not _HAS_POWER.search(said := book.said()):
+        return _nothing
+    try:
+        found = growth.ask_about(book.model_for(Task.WORLD), said, book.background())
+    except AgentOutputError:
+        return _nothing
+    return lambda s: found
+
+
+def _growth_question(book: Book) -> list[Slot]:
+    gauge = book.done["gauge"]
+    if not gauge.get("title"):
+        return []
+    again = "怎么得到、怎么花、上限在哪，想到什么说什么。没想好就跳过，由 AI 来定，定完给你看。"
+    return [Slot("growth", gauge["title"], again, tuple(Option(**x) for x in gauge["options"]), how="key")]
+
+
+def _growth_change(slot: dict | None) -> list[str]:
+    """定下的靠什么变强，写成要改进设定的一条。"""
+    if not slot:
+        return []
+    who = "作者没说，由你照这个路子定" if slot["by"] == "ai" else "照作者说的写"
+    how = f"主角的本事{GROWTH_ABOUT}：{slot['value']}。{who}；怎么得到、怎么花、上限在哪都要写进设定，"
+    return [f"{how}写着这件事的每一条，note 里都带上「{GROWTH_ABOUT}」几个字"]
+
+
+def _by_ai(changed: list[dict], slot: dict | None) -> list[dict]:
+    """靠什么变强他跳过了，由 AI 定的是哪几条 [{ref, name, text}]；认不出写在哪一条的，就写定了什么。"""
+    if not slot or slot["by"] != "ai":
+        return []
+    mine = [{"ref": x["ref"], "name": x["name"], "text": ""} for x in changed if GROWTH_ABOUT in x["note"]]
+    return mine or [{"ref": "", "name": GROWTH_ABOUT, "text": slot["value"]}]
+
+
 def _rewrite(book: Book) -> Save:
     changes, size = [said for _, said in _branches(book) if said], ""
     slot = book.done["twist"].get("twist")
@@ -328,6 +374,9 @@ def _rewrite(book: Book) -> Save:
     if slot and slot["choice"] != _CLASSIC.id and not unused:
         size = "" if changes else slot["choice"].partition(":")[0]
         changes.append(slot["value"])
+    grows = book.done.get("growth", {}).get("growth")
+    if grows:
+        size, changes = "", [*changes, *_growth_change(grows)]
     wishes = book.wishes()
     if not changes and not wishes:
         return _nothing
@@ -340,7 +389,9 @@ def _rewrite(book: Book) -> Save:
     def save(s: Session) -> dict:
         if got["style"]:
             book_style.guess(s, book.novel_id, got["style"])
-        return {"changed": _apply_rewrite(s, book, got), "also": {**book.landed(wishes), **unused}}
+        changed = _apply_rewrite(s, book, got)
+        by_ai = {"by_ai": x} if (x := _by_ai(changed, grows)) else {}
+        return {"changed": changed, **by_ai, "also": {**book.landed(wishes), **unused}}
 
     return save
 
@@ -646,6 +697,7 @@ QUESTIONS = {
     "branch": Question("这类世界里还没定的事", _branch_question, may_have_said=True),
     "five": Question("从零搭一个世界，问清它的底子", _five_questions, may_have_said=True),
     "twist": Question("这本书在哪一处和同类书不一样", _twist_question, _other_ideas, may_have_said=True),
+    "growth": Question("主角的本事靠什么变强", _growth_question),
     "clash": Question("设定里互相打架的地方怎么改", _clash_question),
     "leftover": Question("旧特化加的几条设定还要不要", _leftover_question, lambda book, need: {}),
     "world_ok": Question("整套世界观要不要确认", _world_confirm),
@@ -662,6 +714,7 @@ QUESTIONS = {
 WORKS = {
     "build": Work("搭世界的底子", "搭好了世界的底子", _build),
     "ideas": Work("想不一样的地方", "先定了一份写法", _ideas),
+    "gauge": Work("看你说清靠什么变强没有", "", _gauge),
     "rewrite": Work("改设定", "把不一样的地方改进了设定", _rewrite),
     "check": Work("检查设定有没有冲突", "改了互相冲突的设定", _check),
     "fix": Work("改有冲突的设定", "按选定的办法改了冲突的设定", _fix),

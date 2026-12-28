@@ -5,7 +5,7 @@
 
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -52,8 +52,10 @@ def revise(
     allowed: Collection[int],
     shelf: Shelf,
     more: str = "",
+    heard: Callable[[list[int]], None] | None = None,
 ) -> Revision:
-    """problems 见 check，审核挑的另有 sort 哪一类内容；allowed 是能动哪几段；shelf 是作者装的 Skill；more 是接在后面的另一份提示词。
+    """problems 见 check，审核挑的另有 sort 哪一类内容；allowed 是能动哪几段；shelf 是作者装的 Skill；more 是接在后面的另一份提示词；
+    heard 边写边收到现在写到了哪几段（从 0 数），最后一段还在写；带着 Skill 时说不出。
     写得不够好的，拿那个毛病去搜技巧；写错了的不搜。"""
     skills, offer = _skills([x for x in problems if not x["wrong"]]), Offer(shelf)
     blocks = paragraphs.split(body)
@@ -75,6 +77,8 @@ def revise(
     lenient = partial(parse, strict=False)
     system = load_prompt("chapter_revise") + (load_prompt(more) if more else "")
     given = {"system": system, "block": BLOCK, "lenient": lenient, "tools": offer.tools(), "looked": offer.again}
+    if heard:
+        given["heard"] = lambda reply: heard([int(x[2]) - 1 for x in _HEAD.finditer(reply) if x[2]])
     found = ask(model, "chapter_revise", user, parse, format_retries=1, **given)
     found.skills, found.user_skills = [x.name for x in skills], offer.used
     return found

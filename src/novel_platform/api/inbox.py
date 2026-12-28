@@ -2,7 +2,7 @@
 
 下一步的 kind 对应的动作：answer 去看待处理、busy 等它做完、notes 照意见改（rework）、
 world 接着开书（opening/resume；还没开始的，走待处理里选模板的那张卡）、first_card 和 next_card 新建故事卡、
-stage 起草阶段卡、chapter 起草这一章写什么（都是 cards/{id}/outline，kind 同名）、write 写下一章（chapters/write）。
+stage 起草阶段卡（cards/{id}/outline）、chapter 摆出空框（cards/{id}/box，不起草）、write 写下一章（chapters/write）。
 """
 
 from typing import Literal

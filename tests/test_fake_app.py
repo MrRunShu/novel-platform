@@ -340,3 +340,50 @@ def test_the_review_cards_show_one_of_every_kind_and_every_button_works(tmp_path
     assert "add" in left and not {"drop", "merge"} & left.keys()  # 要删的那一章已经合没了；合好的是新稿，又审了一次
     act(left["add"], "yes")
     assert client.get(f"{book}/next", params={"card": cards["review_card"]}).json()["kind"] == "write"
+
+
+def test_a_chapter_goes_from_the_premise_to_the_text_and_an_opinion(tmp_path):
+    """建卡 → 梗概里的新内容 → 阶段卡 → 空框 → 补完给看（起了名、太满）→ 开写 → 写好了 → 提意见 → 采用。"""
+    app, made = fake_app.build(tmp_path)
+    client, book, svc = TestClient(app), f"/api/novels/{made['novel_id']}", app.state.service
+
+    def call(method: str, path: str, body: dict | None = None) -> dict:
+        got = client.request(method, f"{book}{path}", json=body)
+        assert got.status_code == 200, got.text
+        builders.finish_jobs(svc, made["novel_id"])
+        return got.json()
+
+    card = call("POST", "/cards", {"body": "# 收租\n\n## 核心\n「沈岩」替老板去「盐帮」收租"})["id"]
+
+    def waiting(kind: str) -> dict:
+        [item] = [x for x in call("GET", f"/inbox?card={card}") if x["type"] == kind]
+        return item
+
+    def act(item: dict, key: str = "yes", **body) -> dict:
+        return call("POST", f"/inbox/{item['id']}/act", {"key": key, **body})
+
+    call("POST", f"/cards/{card}/outline", {"kind": "stage"})
+    item = waiting("newcomers")
+    assert [(x["kind"], x["name"], x["named"]) for x in item["things"]] == [
+        ("人物", "沈岩", True),
+        ("势力", "盐帮", True),
+        ("人物", "老板", False),
+    ]
+    act(item, body={"things": [{"id": item["things"][0]["id"], "do": "build"}]})
+    act(waiting("stage_card"))
+    assert call("GET", f"/cards/{card}/box")["own"] == ""
+    own = "他去见另一个领主。两个人谈崩了。他放火烧仓。天亮前他跑了。"
+    call("POST", f"/cards/{card}/outline", {"kind": "brief", "box": {"own": own}})
+    item = waiting("chapter_brief")
+    assert item["draft"]["body"]["split"] and item["draft"]["body"]["names"][0]["said"] == "另一个领主"
+    act(item, "redo", text="开头紧一点")
+    item = waiting("chapter_brief")
+    assert item["draft"]["body"]["changed"][0]["wish"] == "开头紧一点"
+    chapter = act(item, body={"names": [{"name": "顾长川", "to": "顾长安"}], "only_first": False})["chapter_id"]
+    assert "顾长安" in call("GET", f"/cards/{card}/route")["chapters"][0]["story"]
+    done = call("GET", f"/chapters/{chapter}/finished")
+    assert done["checks"] and done["fixes"]
+    call("POST", f"/cards/{card}/rework", {"notes": [{"chapter_id": chapter, "text": "再紧张一点"}]})
+    item = next(x for x in call("GET", f"/inbox?card={card}") if x["id"].startswith("rework:"))
+    assert len(item["edits"]) == 2
+    assert act(item, picks=[item["edits"][0]["id"]])["change_id"]

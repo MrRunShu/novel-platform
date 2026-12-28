@@ -9,6 +9,7 @@ import builders
 import keyring
 import pytest
 import this_copy
+from fake_brief import brief_reply
 from fake_embedder import FakeEmbedder
 from fake_keys import OffLimits
 from fake_models import FakeModels
@@ -91,14 +92,17 @@ def raised(n: int, text: str, how: str = "", op: str = "", **more) -> dict:
 
 REVIEWED = reviewed()  # 什么都没挑出来
 # 写章前后陪着的几次调用默认怎么答：想好了、没有毛病。测的不是它们的测试，就不用把它们的回复排进 responses
-SIDES = {"chapter_think": "先接住上一章，再往下走。", "stage_review": REVIEWED} | dict.fromkeys(
-    ("chapter_check", "card_check"), NO_PROBLEMS
-)
+SIDES = {
+    "chapter_think": "先接住上一章，再往下走。",
+    "stage_review": REVIEWED,
+    "chapter_brief": brief_reply,
+    "newcomers": '{"新的": []}',
+} | dict.fromkeys(("chapter_check", "card_check"), NO_PROBLEMS)
 
 
 class FakeChat(FakeListChatModel):
     """按顺序返回预设文本（用完即抛错，不循环），并记下每次收到的 (系统提示词, 用户消息)。
-    sides 里的角色不占 responses，也不记进 calls：{提示词名: 回复}，回复是一串时一次用一个，最后一个一直用；
+    sides 里的角色不占 responses，也不记进 calls：{提示词名: 回复}，回复是一串时一次用一个，最后一个一直用，是函数时收用户消息现算；
     它们收到的用户消息记在 side_calls [(提示词名, 用户消息)]。"""
 
     calls: list = Field(default_factory=list)
@@ -120,7 +124,7 @@ class FakeChat(FakeListChatModel):
         reply = self.sides[role]
         if isinstance(reply, list):
             reply = reply.pop(0) if len(reply) > 1 else reply[0]
-        return reply
+        return reply(messages[-1].content) if callable(reply) else reply
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs: Any) -> str:
         if (side := self._side(messages)) is not None:

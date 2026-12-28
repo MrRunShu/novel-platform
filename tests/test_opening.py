@@ -10,6 +10,7 @@ import pytest
 from conftest import FakeChat
 from pydantic import Field
 
+from novel_platform.api import opening_asks
 from novel_platform.chat import page, todo
 from novel_platform.chat.reports import report_of
 from novel_platform.errors import AgentOutputError, InvalidInput
@@ -32,13 +33,13 @@ from novel_platform.storage import (
     timeline,
     turns,
 )
-from novel_platform.world import build, check, library, sheet, twist
+from novel_platform.world import build, check, library, sheet, steps, twist
 from novel_platform.world import hero as hero_module
 from novel_platform.world.opening import Opening
 
 ROLES = (
     "read_author", "world_match", "slot_options", "world_base", "twist_ideas", "idea_review", "world_rewrite",
-    "world_check", "hero", "book_titles", "blend_plan", "blend_items",
+    "world_check", "hero", "book_titles", "blend_plan", "blend_items", "growth_ask",
 )  # fmt: skip
 SMALL = {"name": "雷", "one": "主角只会一招雷。", "play": "把雷用在想不到的地方", "cost": "一天三次", "size": "small"}
 OTHER = {"name": "欠条", "one": "主角能收欠条。", "play": "人人欠他", "cost": "不能催", "size": "small"}
@@ -116,6 +117,7 @@ def usual(**more):
                 "size": "small",
                 "ops": [edit(t, next(iter(numbers(t))), intro="改过的一句话")],
             },
+            "growth_ask": {"要问": False},
             "world_check": {"clashes": []},
             "hero": HERO,
             "book_titles": {"titles": [{"title": "借来的雷", "why": "一句话说清"}, {"title": "修钟人"}]},
@@ -1886,3 +1888,71 @@ def test_one_ability_the_ai_gave_him_can_be_turned_down_alone(tmp_path):
     [item] = _hero_of(run)["items"]
     pending.decide(tmp_path, run.nid, "reject", [item["proposals"][-1]["id"]])
     assert _hero_of(run)["items"] == [] and _hero_of(run)["pending"]
+
+
+# ---- 靠什么变强 ----
+
+GROWTH = {
+    "要问": True,
+    "问题": "你说的系统，主角靠什么变强？",
+    "选法": [{"怎么变强": "干活攒点数", "会怎样": "步步算账"}, {"怎么变强": "学会一样给下一样", "会怎样": "踩得实"}],
+}
+
+
+def _to_growth(tmp_path, reply=GROWTH) -> Run:
+    """说了要系统，一路走到问靠什么变强。"""
+    run = Run(tmp_path, usual(growth_ask=reply))
+    run.do("use", "jp")
+    _wants(run, "主角有一个别人没有的系统")
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    return run
+
+
+def test_a_system_that_does_not_say_how_it_grows_is_asked_about_once(tmp_path):
+    run = _to_growth(tmp_path)
+    question = run.now["question"]["question"]
+    assert (run.now["step"], question["title"]) == ("growth", "你说的系统，主角靠什么变强？")
+    assert [x["text"] for x in question["options"]] == ["干活攒点数", "学会一样给下一样"]
+    assert "主角有一个别人没有的系统" in run.ai.asked("growth_ask")[0] and run.ai.asked("world_rewrite") == []
+    run.pick(text="杀一只怪涨一点，满一百封顶")
+    [call] = run.ai.asked("world_rewrite")
+    assert "杀一只怪涨一点，满一百封顶。照作者说的写" in call
+    assert run.now["step"] == "world_ok" and "by_ai" not in run.opening._read(run.nid)[0]["rewrite"]
+    assert len(run.ai.asked("growth_ask")) == 1
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_what_he_left_to_ai_is_listed_apart(tmp_path, marked):
+    run = _to_growth(tmp_path)
+    note = "加上靠什么变强" if marked else "新加"
+    new = {"op": "add", "kind": "世界规律", "name": "点数", "intro": "干活攒的", "rules": ["一天一点"], "note": note}
+    run.ai.replies["world_rewrite"] = lambda t: {"ops": [{**new, "kind": t.split("## 类别\n")[1].split("、")[0]}]}
+    run.pick(leave="this")
+    assert "作者没说，由你照这个路子定" in run.ai.asked("world_rewrite")[0]
+    [mine] = run.opening._read(run.nid)[0]["rewrite"]["by_ai"]
+    assert (mine["name"], mine["text"]) == (("点数", "") if marked else ("靠什么变强", "干活攒点数"))
+    svc = SimpleNamespace(opening=run.opening, root=tmp_path)
+    ask_id = run.now["question"]["question"]["ask_id"]
+    [shown] = opening_asks.more(svc, run.nid, ask_id)["by_ai"]
+    assert shown["text"] == ("干活攒的" if marked else "干活攒点数") and bool(shown["ref"]) == marked
+
+
+@pytest.mark.parametrize("reply", [{"要问": False}, "坏的", {"要问": True, "问题": "？", "选法": []}])
+def test_he_said_it_already_or_the_question_did_not_come_out(tmp_path, reply):
+    run = _to_growth(tmp_path, reply)
+    assert run.now["step"] == "world_ok" and "by_ai" not in run.opening._read(run.nid)[0]["rewrite"]
+
+
+def test_without_such_a_thing_the_model_is_not_even_asked(tmp_path):
+    run = Run(tmp_path)
+    run.do("use", "jp")
+    _wants(run, "要写得好笑")
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    assert run.ai.asked("growth_ask") == [] and run.now["step"] == "world_ok"
+
+
+def test_a_book_that_got_past_it_before_is_not_taken_back(tmp_path):
+    done = {x: {} for x in steps.STEPS if x not in ("gauge", "growth")}
+    assert steps.next_step(done) == ""
+    del done["world_ok"]
+    assert steps.next_step(done) == "world_ok"

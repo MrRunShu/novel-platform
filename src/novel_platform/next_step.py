@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import card_names, cardstore, chapterstore, drafts, novels, refs, route
+from novel_platform.storage import card_names, cardstore, chapterstore, drafts, newcomers, novels, refs, route
 from novel_platform.storage.jobs import WAITING
 from novel_platform.storage.models import Card
 from novel_platform.storage.timeline import Timeline
@@ -31,6 +31,7 @@ class CardNow:
     title: str
     busy: str = ""  # 占着它的活叫什么
     asking: bool = False  # 那件活停着等作者
+    fresh: bool = False  # 头一张阶段卡以前，梗概里的新内容等他定；他说先放着的不算
     draft: str = ""  # 等他定的那份草稿是哪一种（drafts.KINDS），没有是空串
     unrecorded: int = 0  # 写完了、变化没记上的是第几章；没有是 0
     to_write: int = 0  # 下一个要写的是第几章；没有、还没定写什么都是 0
@@ -39,7 +40,12 @@ class CardNow:
     next_no: int = 1  # 再定一章，是第几章
 
 
-_DRAFTS = {drafts.STAGE: "阶段卡", drafts.CHAPTER: "这一章写什么", drafts.TURN: "转折点怎么选"}
+_DRAFTS = {
+    drafts.STAGE: "阶段卡",
+    drafts.CHAPTER: "这一章写什么",
+    drafts.TURN: "转折点怎么选",
+    drafts.BRIEF: "这一章写什么",
+}
 
 
 def decide(card: CardNow | None, *, world: World = "done", notes: bool = False) -> dict:
@@ -55,6 +61,8 @@ def decide(card: CardNow | None, *, world: World = "done", notes: bool = False) 
         return _step("notes", "照意见修改", "先照你写的意见改", here)
     if card.unrecorded:
         return _step("answer", "去看看", f"第 {card.unrecorded} 章的变化还没记上，先处理好再往下", here)
+    if card.fresh:
+        return _step("answer", "去定", f"{name}里有书里还没有的人和东西，等你定", here)
     if card.draft:
         return _step("answer", "去定", f"{name}的{_DRAFTS[card.draft]}等你定", here)
     if card.to_write:
@@ -110,6 +118,7 @@ def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str
             else 0
         )
         next_no, unrecorded = order.next_no(card_id, blank), order.number(order.unrecorded(card_id))
+        new = None if found.stages or draft else newcomers.of_card(s, card_id)
     held = service.jobs.holder(novel_id, card_id)
     if held and held["id"] == but:
         held = None
@@ -118,6 +127,7 @@ def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str
         title=title,
         busy=held["label"] if held else "",
         asking=bool(held) and held["state"] == WAITING,
+        fresh=bool(new) and not new["parked"],
         draft=draft["kind"] if draft else "",
         unrecorded=unrecorded,
         to_write=to_write,

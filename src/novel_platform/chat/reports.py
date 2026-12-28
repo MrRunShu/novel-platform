@@ -1,12 +1,14 @@
 """一件后台活做完以后留在对话里的交代：做了什么、替作者定了什么、能不能整次撤。写了什么由程序算，不靠模型自己说。"""
 
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from novel_platform import deduce, outline
+from novel_platform.errors import NotFound
 from novel_platform.planning import chapters, promote, volume_plan
 from novel_platform.storage import card_names, novels, refs, reviews
 from novel_platform.world import blend, opening
-from novel_platform.writing import review_record, reviewing, rework, write_chapter
+from novel_platform.writing import finished, review_record, reviewing, rework, write_chapter
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -78,6 +80,15 @@ def chapter_row(done: dict) -> dict:
     return {"text": text, "link": f"read:{done['chapter_id']}", "change_id": done["change_id"]}
 
 
+def written(service: "Service", novel_id: str, done: list[dict]) -> dict:
+    """写好的几章各一张卡：一章是 {written}，几章是 {chapters}。刚写完就删了的不在内。"""
+    cards = []
+    for x in done:
+        with suppress(NotFound):
+            cards.append(finished.card(service.root, novel_id, x["chapter_id"]))
+    return {"written": cards[0]} if len(cards) == 1 else {"chapters": cards}
+
+
 def _write(service: "Service", novel_id: str, job: dict) -> dict | None:
     done = job["detail"]["done"]
     if not done:
@@ -88,7 +99,7 @@ def _write(service: "Service", novel_id: str, job: dict) -> dict | None:
     rows = [chapter_row(x) for x in done]
     title = f"写好了{rows[0]['text']}" if len(rows) == 1 else f"写好了 {len(rows)} 章"
     body = "\n".join(filter(None, [done[-1]["summary"], *job["detail"]["notes"]]))
-    return {"title": title, "body": body, "sections": _section("changed", rows)}
+    return {"title": title, "body": body, "sections": _section("changed", rows), **written(service, novel_id, done)}
 
 
 def _update(service: "Service", novel_id: str, job: dict) -> dict | None:

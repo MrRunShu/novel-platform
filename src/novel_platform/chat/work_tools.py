@@ -17,6 +17,7 @@ from novel_platform.asking.quote import original
 from novel_platform.chat import spoken, todo
 from novel_platform.chat.page import CARD, VOLUME, Page
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
+from novel_platform.outline import newcomers
 from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, drafts, ids, novels, refs, route
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
@@ -116,7 +117,7 @@ class Choice(BaseModel):
 
 class Remark(BaseModel):
     chapter: str  # 哪一章（chapter:…）
-    sentence: str  # 照抄那一段里的一句
+    sentence: str = ""  # 照抄那一段里的一句；说的是整章就不填
     opinion: str  # 他要怎么改
 
 
@@ -164,17 +165,23 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         """起草下一张阶段卡：这一段主角的处境、要办成什么、节奏、转折点。故事卡刚建好，或上一个阶段写完了时用；做好给他看，他点头才算。
         他这句话会自己带上；also：他前几句里说过、这次也要照着的，照抄，没有就不填。card 是哪张故事卡，不填就是他现在看的这张。"""
         card_id = ctx.card(card)
-        return drafting(card_id, also, lambda wish: outline.draft(service, novel_id, card_id, drafts.STAGE, wish))
+        return drafting(card_id, also, lambda wish: newcomers.first_stage(service, novel_id, card_id, wish))
 
     @ctx.tool("没开始想")
-    def plan_chapter(also: str = "", card: str = ""):
-        """想下一章写什么，给他三条建议挑，挑好马上开写。阶段卡定了、前面的章都写完了时用。also、card 同 plan_stage。"""
+    def plan_chapter(own: str = "", also: str = "", card: str = ""):
+        """定下一章写什么。阶段卡定了、前面的章都写完了时用。
+        own：他说了这一章写什么（「下一章写……」），照抄他说内容的那几句，连着的一段，不改字、不添字；程序补成一段给他看，他点头才写。
+        他没说写什么、要你出主意的，own 不填，给他三条建议挑。also、card 同 plan_stage。"""
         card_id = ctx.card(card)
+        if own.strip():
+            if not (words := original(own, ctx.said)):
+                raise InvalidInput("own 要从他这句话里照抄，连着的一段")
+            return drafting(card_id, also, lambda _: outline.begin(service, novel_id, card_id, {"own": words})["job"])
         return drafting(card_id, also, lambda wish: outline.draft(service, novel_id, card_id, drafts.CHAPTER, wish))
 
     @ctx.tool("没重来")
     def revise_draft(also: str = "", keep: list[Choice] | None = None, card: str = ""):
-        """摆在他面前的阶段卡、这一章的建议、转折点，他说了想怎么改、想换成什么样的，照他的话重出一份；正在想的也能带上他这句话从头想。
+        """摆在他面前的阶段卡、这一章的建议、转折点、开写前给他看的那段话，他说了想怎么改、想换成什么样的，照他的话重出一份；正在想的也能带上他这句话从头想。
         他只是问问题、闲聊，不要用。keep：他说要留着的几条（「第一条留着，另外两条换掉」），只有这一章的建议能留，没说就不填。
         also、card 同 plan_stage。"""
         card_id, kept = ctx.card(card), [_choice(x) for x in keep or []]
@@ -194,12 +201,14 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         ends_stage: bool | None = None,
         card: str = "",
     ):
-        """摆在他面前的阶段卡、这一章的建议、转折点，他明明白白选好了（「就第一条」「按第二种写」「就这样定」），照他说的替他定下；
-        定下这一章、转折点就会马上开写。选了哪个说得不清楚、还在商量、只是夸一句的，先问他，不要用；还想改的用 revise_draft。
+        """摆在他面前的阶段卡、这一章的建议、转折点、开写前给他看的那段话，他明明白白选好了（「就第一条」「按第二种写」「就这样写」），照他说的替他定下。
+        挑好建议、选好转折点以后，程序补成一段「这一章写什么」给他看；定下那段话才开写。选了哪个说得不清楚、还在商量、只是夸一句的，先问他，不要用；还想改的用 revise_draft。
         words：他这句话里拍板的那几个字，照抄。
         changed：他定的同时还说要改哪里（「就第一条，不过船家换成他师父」）——没有；都填了（改进了 picked 的 text 或 cells）；填不进去。
         picked：挑了第几条、第几种，照他说的先后，他要改的把 text 写成改好以后完整的一句；阶段卡不填。
         own：他自己另说的一种写法，照抄，不拿它写改动。
+        那段话：picked 只用来改字，写第几句和改好以后完整的一句；cells 能改 weight 哪里细写、stop 停在哪、goal 阶段目标，
+        AI 起的新名字写 {原来的名字: 新名字}，不要就写空的；他说先只写第一份，写 {"only_first": "是"}。
         cells：他要改的格子。阶段卡：name 名字、situation 处境、goal 阶段目标、pace 节奏、ending 结尾、turn 转折点；
         上一个阶段的 last_after 写完时、last_ending 结尾、last_outcome 目标。这一章：goal 阶段目标。转折点：what 出了什么事。
         turn：这一章他要写转折点。finish：他不再往下写，这张故事卡到此结束，只有阶段卡能用。
@@ -271,9 +280,11 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
     @ctx.tool("没开始改")
     def revise_text(remarks: list[Remark], card: str = ""):
         """他嫌写好的正文哪里不好、要重写几段时用；只改点到的那几段，改好先给他看改前改后，他点头才换。
-        remarks 每处一条。只改几个字、换个名字，直接用 edit_content。"""
+        remarks 每处一条；嫌的是整章的，不指明哪一句。只改几个字、换个名字，直接用 edit_content。"""
         notes = [
             rework.note_on(service.root, novel_id, refs.parse_ref(x.chapter).parts[0], x.sentence, x.opinion)
+            if x.sentence
+            else {"chapter_id": refs.parse_ref(x.chapter).parts[0], "index": None, "before": "", "text": x.opinion}
             for x in remarks
         ]
         return started(rework.start(service, novel_id, ctx.card(card), notes))

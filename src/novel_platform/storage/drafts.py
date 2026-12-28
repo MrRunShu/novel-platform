@@ -1,4 +1,4 @@
-"""AI 给的建议，作者定下以前只存在这里：阶段卡、这一章写什么、转折点。一张卡同时只有一份，不占住这张卡。"""
+"""AI 给的建议，作者定下以前只存在这里：阶段卡、这一章写什么、转折点、开写前先给看的那段话。一张卡同时只有一份，不占住这张卡。"""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,7 +11,7 @@ from novel_platform.storage import cardstore, chapterstore, ids, route
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Card, Chapter, Draft, SettledDraft, Stage
 
-STAGE, CHAPTER, TURN = KINDS = ("stage", "chapter", "turn")
+STAGE, CHAPTER, TURN, BRIEF = KINDS = ("stage", "chapter", "turn", "brief")
 
 
 def put(s: Session, card_id: str, kind: str, body: dict, *, said: list[str] = (), stage_id: str | None = None) -> str:

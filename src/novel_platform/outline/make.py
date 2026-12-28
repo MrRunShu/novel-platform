@@ -1,5 +1,6 @@
-"""作者定了这一章写什么：建一章、把几个点画到路线图上，马上开写。"""
+"""作者定了这一章写什么：建一章、存下他点头的那段话、把几个点画到路线图上，马上开写。"""
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
@@ -15,8 +16,26 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 
+@dataclass(frozen=True)
+class Outline:
+    """他点头的那段话 story、停在哪；synced 为假是他改过那段话，停在哪要重对。names、left 见 chapterstore.NEW_WORK。"""
+
+    story: str
+    stop: str
+    synced: bool
+    names: list[dict]
+    left: str
+
+
 def make_chapter(
-    service: "Service", novel_id: str, found: dict, points: list[dict], *, his: dict, goal: str | None = None
+    service: "Service",
+    novel_id: str,
+    found: dict,
+    points: list[dict],
+    outline: Outline,
+    *,
+    his: dict,
+    goal: str | None = None,
 ) -> dict:
     """found 是定下的那份草稿，his 是它的 body 换上他改过的、挑好的，撤销时照它摆回来；goal 是他顺手改过的阶段目标。points 头一个是这一章主要写的，其余是插曲；每个是 next_chapter 的 Idea，
     转折点另有 turning、turn 阶段卡上写的那一句、choice 选了什么、effect 会怎样、options 没选的。
@@ -34,6 +53,9 @@ def make_chapter(
             chapter_id = chapterstore.plan_chapter(s, card_id, source="ai", ends_stage=ends_stage)
         steps = [_add_point(s, stage["id"], x, aside=n > 0) for n, x in enumerate(points)]
         route.set_chapters(s, card_id, {chapter_id: steps})
+        chapterstore.agree_story(
+            s, chapter_id, outline.story, outline.stop, synced=outline.synced, names=outline.names, left=outline.left
+        )
         cells = {"goal": goal} if goal else {}
         if points[0].get("turning"):
             turn = drafting.turn_of(stage, points[0]["turn"])

@@ -88,9 +88,14 @@ class Loop:
         given = {"name": "过江", "goal": "把货送到对岸", "pace": "紧凑", **cells}
         return self.do(route.add_stage, self.card, given, route.USER)
 
+    def go(self, item: dict, body: dict | None = None) -> dict:
+        """在建议、转折点上定好，补成的那一段原样点「开始写」，写完。返回开始写时回的。"""
+        self.act(item, "yes", body=body or {"picked": [{"n": 1}]})
+        return self.act(self.idea(), "yes")
+
     def write_next(self, **body) -> dict:
         """照第一条（或 body 说的）定一章，写完。"""
-        done = self.act(self.draft("chapter"), "yes", body=body or {"picked": [{"n": 1}]})
+        done = self.go(self.draft("chapter"), body)
         assert self.svc.jobs.read(self.nid, done["job"]["id"])["state"] == "done"
         return done
 
@@ -124,21 +129,21 @@ def test_from_a_bare_card_to_a_written_chapter(b):
     item = b.draft("chapter")
     assert (item["type"], item["title"]) == ("chapter_ideas", "第 1 章写什么？")
     assert item["draft"]["stage"]["goal"] == "把人送到对岸" and item["draft"]["body"]["turn"] == "货是假的"
-    done = b.act(item, "yes", body={"picked": [{"n": 2}]})
+    done = b.go(item, {"picked": [{"n": 2}]})
 
     found = b.route()
     [stage], [chapter], [step] = found["stages"], found["chapters"], found["steps"]
     assert (chapter["id"], chapter["status"], chapter["story"]) == (
         done["chapter_id"],
         "done",
-        "他和船家喝了一夜酒。",
+        "天刚亮，他出了门。和船家喝酒。\n着重写最后一件事，出门一句带过。",
     )
     assert (step["event"], step["chapter_ids"], stage["ended"]) == ("和船家喝酒", [chapter["id"]], False)
     assert b.next()["label"] == "定第 2 章" and b.items() == []
     # 起草做完不留交代，写完一章的留，后面接着下一步
     [report] = b.said_in_chat("report")
     assert report["title"].startswith("写好了第 1 章") and report["next"]["kind"] == "chapter"
-    assert [x["answer"] for x in b.said_in_chat("done")] == ["过江", "和船家喝酒"]
+    assert [x["answer"] for x in b.said_in_chat("done")] == ["过江", "和船家喝酒", "天刚亮，他出了门。和船家喝酒。"]
 
 
 def test_a_stage_ends_and_then_the_card_ends(b):
@@ -168,7 +173,7 @@ def test_a_draft_does_not_hold_the_card_and_is_still_there_after_a_restart(b):
     assert b.idea() == before
     b.open()
     assert b.idea() == before and b.next()["kind"] == "answer"
-    b.act(before, "yes", body={"own": "他自己划船"})
+    b.go(before, {"own": "他自己划船"})
     assert b.route()["steps"][0]["event"] == "他自己划船"
 
 
@@ -195,12 +200,13 @@ class Held(FakeChat):
             yield chunk
 
 
-@pytest.mark.parametrize("role", ["chapter_outline", "chapter_think", "chapter_write"])
+@pytest.mark.parametrize("role", ["chapter_think", "chapter_write"])
 def test_a_settled_chapter_is_taken_back_after_the_writing_is_stopped(b, role):
     b.begin(turns=[{"text": "货是假的"}])
-    before, item = b.route(), b.draft("chapter")
+    b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1}, {"n": 3}]})
+    before, item = b.route(), b.idea()
     quick, b.model = b.model, Held(responses=[], sides=b.model.sides, role=role)
-    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1}, {"n": 3}]}})
+    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes"})
     assert b.model.reached.wait(20)
     b.call("POST", f"/changes/{done['change_id']}/undo", {}, status=409)
     b.call("POST", f"/jobs/{done['job']['id']}/stop")
@@ -210,8 +216,8 @@ def test_a_settled_chapter_is_taken_back_after_the_writing_is_stopped(b, role):
     assert b.next()["kind"] == "write"  # 停了也接得上
     undo = f"/changes/{done['change_id']}/undo"
     asked = b.call("POST", undo, {})
-    if role != "chapter_outline":  # 章纲、正文已经写进去了，先说清会丢什么
-        assert not asked["done"] and [x["label"] for x in asked["lost"]] == ["章"]
+    if role == "chapter_write":  # 正文已经写进去了，先说清会丢什么
+        assert not asked["done"] and {x["label"] for x in asked["lost"]} == {"章"}, asked["lost"]
         asked = b.call("POST", undo, {"confirm": True})
     assert asked["done"]
     assert b.route() == before
@@ -221,7 +227,7 @@ def test_a_settled_chapter_is_taken_back_after_the_writing_is_stopped(b, role):
 def test_stopping_the_writing_and_going_on_from_the_inbox(b):
     b.begin()
     b.model.sides["chapter_write"] = ""  # 写不出来
-    done = b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1}]})
+    done = b.go(b.draft("chapter"), {"picked": [{"n": 1}]})
     assert b.svc.jobs.read(b.nid, done["job"]["id"])["state"] == "failed"
     b.model.sides["chapter_write"] = TEXT
     [broken] = b.items("job:")
@@ -239,9 +245,8 @@ def test_someone_picked_reaches_the_writer_whole_and_an_old_seed_is_only_recalle
     b.model.sides["chapter_ideas"] = use
     item = b.draft("chapter")
     assert item["draft"]["names"] == {aunt: "柳三娘", f"seed:{seed}": "刀柄上的字"}
-    second = b.act(item, "yes", body={"picked": [{"n": 1}]})["chapter_id"]
-    asked = b.model.asked("chapter_outline")[-1]
-    assert "- 提到：刀柄上的字" in asked and "收掉" not in asked
+    second = b.go(item, {"picked": [{"n": 1}]})["chapter_id"]
+    assert "## 这一章要用上的\n柳三娘、刀柄上的字" in b.model.asked("chapter_brief")[-1]
     given = {x["key"]: x["text"] for x in chapterstore.read_bundle(b.root, b.nid, b.card, second)["sections"]}
     assert "开了二十年客栈，丢过一个孩子" in given["settings"]
     assert "F1：刀柄上的字" in b.model.asked("chapter_update")[-1]  # 收没收看正文
@@ -286,7 +291,7 @@ def test_the_turning_point_is_asked_first_and_swapped_on_the_stage_card(b):
     b.act(b.draft("chapter"), "yes", body={"turn": True, "picked": [{"n": 1}]})
     item = b.idea()
     assert (item["type"], item["draft"]["no"], b.route()["chapters"]) == ("turning_point", 1, [])
-    b.act(item, "yes", body={"pick": {"n": 1}})
+    b.go(item, {"pick": {"n": 1}})
     [point, aside] = b.route()["steps"]
     assert (point["turning"], point["choice"], aside["event"]) == (True, "照送", "去找船")
     assert b.route()["stages"][0]["turns"][0]["chapter_id"] == b.route()["chapters"][0]["id"]
@@ -372,7 +377,7 @@ def test_a_step_can_be_what_a_stage_refers_to(b):
     refs = [f"step:{step}", f"chapter:{chapter}"]
     b.begin(name="上岸", refs=refs)
     b.write_next()
-    for role in ("chapter_ideas", "chapter_outline"):  # 起草和写章两边认的一样
+    for role in ("chapter_ideas", "chapter_brief"):  # 起草和写章两边认的一样
         sent = b.model.asked(role)[-1]
         assert "写过的事：去找船" in sent and "第 1 章「" in sent, role
 
@@ -450,7 +455,7 @@ def test_the_chat_sees_the_card_on_the_table_and_the_route(b):
     b.write_next()
     b.draft("chapter")
     told = page.material(b.svc, b.nid, page.parse(_page(b)), inbox.listing(b.svc, b.nid))
-    assert "2. （麻烦）和船家喝酒" in told["draft"] and "定下，开写" in told["draft"]
+    assert "2. （麻烦）和船家喝酒" in told["draft"] and "下一步" in told["draft"]
     steps = told[f"steps:{b.card}"]
     assert "还没写完" in steps and "处境：桥断了" in steps and "引用内容：柳三娘" in steps and "去找船" in steps
 

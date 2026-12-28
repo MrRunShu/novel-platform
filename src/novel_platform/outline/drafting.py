@@ -16,7 +16,7 @@ from novel_platform.jobs import Job
 from novel_platform.llm.client import ask
 from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
-from novel_platform.outline.material import Material
+from novel_platform.outline.material import BACK, Material
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
@@ -144,6 +144,41 @@ def question(
 
 def opinions(said: list[str], wish: str) -> list[str]:
     return [*said, wish.strip()] if wish.strip() else list(said)
+
+
+# ---- 退回上一步 ----
+
+
+def back_of(s: Session, card_id: str, picked: dict | None) -> dict | None:
+    """这一份存下以前，卡上摆着的就是上一步的那一份，picked 是他在上面写的、挑的；什么都没摆的，是他写了字的空框。
+    重来的，是原来记着的那一份。"""
+    now = drafts.of_card(s, card_id)
+    if picked is None:
+        return now["body"].get(BACK) if now else None
+    if now and now["kind"] in (drafts.CHAPTER, drafts.TURN):
+        return {"kind": now["kind"], "body": now["body"] | picked, "said": now["said"]}
+    return {"kind": drafts.CHAPTER, "body": {"ideas": [], "given": [], "turn": ""} | picked, "said": []}
+
+
+def go_back(s: Session, found: dict) -> None:
+    """先不定：把上一步的那一份摆回来，写过的、挑过的、改过的字都在。found 是刚丢掉的那一份。"""
+    if not (back := found["body"].get(BACK)):
+        return
+    kind, body = back.get("kind", drafts.CHAPTER), back["body"]
+    if kind == drafts.CHAPTER:
+        stage = next(x for x in route.look(s, found["card_id"]).stages if x["id"] == found["stage_id"])
+        turn = next_turn(stage)
+        body = body | {"turn": turn["text"] if turn else ""}
+    drafts.put(s, found["card_id"], kind, body, said=back["said"], stage_id=found["stage_id"])
+
+
+def unfinished_words(s: Session, card_id: str) -> dict | None:
+    """这张卡上停了、没补成的那一次，他写在框里的 {own, goal, write_turn}；没有是 None。"""
+    job = job_store.broken(s, card_id, KIND, job_store.UNFINISHED)
+    picked = job and job["detail"]["act"] in (drafts.TURN, drafts.BRIEF) and job["detail"]["given"].get("picked")
+    if not picked or not (picked.get("own") or picked.get("write_turn")):
+        return None
+    return {k: picked[k] for k in ("own", "goal", "write_turn") if k in picked}
 
 
 class Answer(BaseModel):

@@ -251,10 +251,15 @@ def _planning(talk):
     talk.say("那就定第一章吧", "想几条给你挑。", ("plan_chapter", {}))
     [ideas] = talk.inbox("idea:")
     heard = talk.say(
-        "就第一个吧", "行，开写了。", ("settle_draft", {"words": "就第一个", "changed": "没有", "picked": [{"n": 1}]})
+        "就第一个吧",
+        "行，补成一段给你看。",
+        ("settle_draft", {"words": "就第一个", "changed": "没有", "picked": [{"n": 1}]}),
     )
-    assert "用 settle_draft 替他定下" in _to_do(heard) and talk.inbox("idea:") == []
+    assert "用 settle_draft 替他定下" in _to_do(heard)
     assert all(x["text"] in heard for x in ideas["draft"]["body"]["ideas"])
+    [brief] = talk.inbox("idea:")
+    heard = talk.say("嗯，就这样写", "行，开写了。", ("settle_draft", {"words": "就这样写", "changed": "没有"}))
+    assert all(x["text"] in heard for x in brief["draft"]["body"]["lines"]) and talk.inbox("idea:") == []
 
 
 def _chapters_and_text(talk):

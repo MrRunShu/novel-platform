@@ -75,8 +75,7 @@ def test_taking_back_a_whole_turn_of_talk_opens_the_stage_too(b):
     b.begin()
     item = b.draft("chapter")
     with turns.during(session, "t" * 32):
-        b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1, "ends_stage": True}]}})
-        b.wait()
+        b.go(item, {"picked": [{"n": 1, "ends_stage": True}]})
     b.model.sides["stage_card"] = stage_reply(**LAST)
     assert b.route()["stages"][0]["ended"] and b.draft("stage")
     turns.rewind(b.root, b.nid, ["t" * 32])
@@ -122,6 +121,7 @@ def test_what_he_changes_while_settling_goes_in(b):
     said = "就第一条，不过船家换成他师父"
     _settle(b, said, words="就第一条", changed="都填了", picked=picked, cells={"goal": "先过江"})
     b.wait()
+    b.act(b.idea(), "yes")
     assert [(x["event"], x["aside"]) for x in b.route()["steps"]] == [("和他师父去找船", False)]
     assert b.route()["stages"][0]["goal"] == "先过江"
 
@@ -132,6 +132,7 @@ def test_a_way_out_of_the_turning_point_can_be_changed_too(b):
     given = {"picked": [{"n": 1, "text": "照送，但留个记号"}], "cells": {"what": "箱子里全是石头"}}
     _settle(b, "第一种吧，再留个记号", words="第一种", changed="都填了", **given)
     b.wait()
+    b.act(b.idea(), "yes")
     [step] = b.route()["steps"]
     assert step["choice"] == "照送，但留个记号" and step["event"].startswith("箱子里全是石头")
 
@@ -168,7 +169,9 @@ def test_the_ideas_are_told_in_full_even_behind_something_broken(b):
     where = page.where(b.svc, b.nid, page.parse(f"card:{b.card}"), inbox.listing(b.svc, b.nid))
     [alone] = [x for x in where.splitlines() if "第 1 章写什么" in x]
     assert "嘴上跟你说定都行" in alone and "自己点" not in alone
-    assert "写完这一章，这个阶段就完了" in _settle(b, "就第一条", words="就第一条", picked=[1])[0]
+    _settle(b, "就第一条", words="就第一条", picked=[1])
+    b.wait()
+    assert "写完这一章，这个阶段就完了" in _settle(b, "就这样写", words="就这样写")[0]
     b.wait()
 
 
@@ -194,6 +197,8 @@ def test_ends_with_the_turning_point_is_carried_to_the_next_card(b):
     assert b.idea()["draft"]["body"]["ends_stage"] is True
     _settle(b, "第一种", words="第一种", picked=[1])
     b.wait()
+    assert b.idea()["draft"]["body"]["ends_stage"] is True
+    b.act(b.idea(), "yes")
     assert b.route()["chapters"][0]["ends_stage"] and b.next()["kind"] == "stage"
 
 
@@ -201,7 +206,7 @@ def test_going_on_without_recording_still_ends_the_stage_he_said_it_ends(b, monk
     b.begin()
     real = polish.polish_chapter
     monkeypatch.setattr(polish, "polish_chapter", lambda *a, **k: 1 / 0)
-    b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1, "ends_stage": True}]})
+    b.go(b.draft("chapter"), {"picked": [{"n": 1, "ends_stage": True}]})
     monkeypatch.setattr(polish, "polish_chapter", real)
     [item] = b.items("update:")
     assert not b.route()["stages"][0]["ended"]
@@ -321,7 +326,7 @@ def test_a_broken_read_through_survives_the_next_stage_card(b):
     b.begin()
     b.write_next()
     b.model.sides["stage_review"] = ""
-    b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1, "ends_stage": True}]})
+    b.go(b.draft("chapter"), {"picked": [{"n": 1, "ends_stage": True}]})
     [broken] = b.items("job:")
     b.model.sides["stage_card"] = stage_reply(**LAST)
     assert b.draft("stage") and b.items("job:") == [broken]
@@ -333,9 +338,10 @@ def test_a_broken_read_through_survives_the_next_stage_card(b):
 def _interrupted(b) -> None:
     """记变化记到一半，软件关了。"""
     b.begin()
-    item, quick = b.draft("chapter"), b.model
+    b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1}]})
+    item, quick = b.idea(), b.model
     b.model = Held(responses=[], sides=quick.sides, role="chapter_update")
-    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1}]}})
+    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes"})
     assert b.model.reached.wait(20)
     b.call("POST", f"/jobs/{done['job']['id']}/stop")
     b.model.release.set()
@@ -382,7 +388,7 @@ def test_not_now_on_the_turning_point_goes_back_to_what_he_picked(b):
     assert (back["kind"], back["said"], back["body"]["turn"]) == ("chapter", ["轻松点"], "货是假的")
     assert back["body"]["picked"] == picked and back["body"]["own"] == "顺手救了条狗"
     assert back["body"]["ideas"] == first["draft"]["body"]["ideas"]
-    b.act(b.idea(), "yes", body={"picked": picked})
+    b.go(b.idea(), {"picked": picked})
     assert b.route()["steps"][0]["event"] == "和船家打赌"
 
 
@@ -514,9 +520,12 @@ def test_what_a_chapter_brought_is_put_on_its_points_and_shakes_nothing(b):
 
     b.model.sides["chapter_update"] = update_reply("又喝了一夜。", 影响="他还是不信船家")
     b.do(route.edit_step, main["id"], {"event": "和船家赌酒"}, route.USER)
+    b.call(
+        "PUT", f"/cards/{b.card}/chapters/{first}/outline", {"story": "他和船家赌酒。"}
+    )  # 那段话是他点过头的，由他改
     item = {"mode": "rewrite", "chapter_id": first}
     builders.write(b.svc, b.nid, b.card, **item)
-    asked = b.model.asked("chapter_outline")[-1]
+    asked = b.model.asked("chapter_write")[-1]
     assert "和船家赌酒" in asked and "他信了船家" not in asked  # 上一稿的影响不是这一稿要写的
     assert b.route()["steps"][0]["result"] == "他还是不信船家"
     assert _marks(b)[1] == [False, False]
@@ -526,7 +535,7 @@ def test_a_result_he_wrote_or_chose_is_never_covered(b):
     b.begin(turns=[{"text": "货是假的"}])
     b.model.sides["chapter_update"] = update_reply("掉头。", 影响="AI 写的影响")
     b.act(b.draft("chapter"), "yes", body={"turn": True})
-    b.act(b.idea(), "yes", body={"pick": {"n": 1}})
+    b.go(b.idea(), {"pick": {"n": 1}})
     assert b.route()["steps"][0]["result"] == "保住名声"
 
 

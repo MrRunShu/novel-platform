@@ -170,7 +170,11 @@ def test_a_card_without_a_name_from_stage_to_chapter(start, monkeypatch, width):
     app.new_book("送货的")
     app.new_card("", "阿吉接了送货的活，货是一只会说话的箱子")
     name = page.locator(".cp-head__name").inner_text()
-    assert name.startswith("故事") and name in page.locator(".side-row--on").inner_text() and name in bar.locator(".ui-next__seg").get_attribute("title")
+    assert (
+        name.startswith("故事")
+        and name in page.locator(".side-row--on").inner_text()
+        and name in bar.locator(".ui-next__seg").get_attribute("title")
+    )
 
     real, broken = fake_app.reply_for, [True]
     monkeypatch.setattr(
@@ -436,7 +440,9 @@ def test_writing_can_be_left_found_again_and_stopped_half_way(start, monkeypatch
     app.shot("重写_先问")
     app.button("取消", asked).click()
     asked.wait_for(state="detached")
-    assert page.locator("textarea.cp-brief__text").input_value() == "他把箱子扔进河里。" and page.evaluate(read) == before
+    assert (
+        page.locator("textarea.cp-brief__text").input_value() == "他把箱子扔进河里。" and page.evaluate(read) == before
+    )
     assert page.locator(".cp-brief [role=alert]").count() == 0
     app.button("按此重写正文").click()
     app.button("重写", asked).click()

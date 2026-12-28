@@ -147,6 +147,18 @@ def _items(user: str, n: int) -> dict:
     return {"items": items, "ladder": {"name": "筑城", "steps": steps} if POWERS in asked else None}
 
 
+def _growth(user: str, n: int) -> dict:
+    """说到系统、又没说怎么花的，问一句。"""
+    said = _section(user, "他的话")
+    if "系统" not in said or "花" in said:
+        return {"要问": False}
+    ways = [
+        {"怎么变强": "干活攒点数，点数换本事", "会怎样": "每一步都要算账"},
+        {"怎么变强": "学会一样才给下一样", "会怎样": "升得慢，踩得实"},
+    ]
+    return {"要问": True, "问题": "你说的那个系统，主角靠什么变强？", "选法": ways}
+
+
 REPLIES = {
     "read_author": _heard,
     "world_match": _match,
@@ -155,6 +167,7 @@ REPLIES = {
     "twist_ideas": _ideas,
     "idea_review": _review,
     "world_rewrite": _rewrite,
+    "growth_ask": _growth,
     "world_check": _check,
     "hero": _hero,
     "book_titles": _titles,

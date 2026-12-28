@@ -36,9 +36,13 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
     before = bundle.previous(*desk.at, chapter_id)
     earlier = chapterstore.read_card_chapters(*desk.at, before_id=chapter_id)
 
+    rounds = [x for x in chapterstore.read_work(*desk.at, chapter_id)["rounds"] if x["scope"] == CHAPTER]
+    seen_so_far, looked = [y for x in rounds for y in x["problems"]], bool(rounds)
+
     def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
+        nonlocal looked
         body = bodies[chapter_id]
-        return check.chapter_problems(
+        found = check.chapter_problems(
             desk.model(Task.REVIEW),
             Facts(*desk.at, chapter_id, body),
             body,
@@ -48,11 +52,15 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
             seen=seen,
             offer=offer,
         )
+        looked = True
+        seen_so_far.extend(found)
+        return found
 
-    rounds = [x for x in chapterstore.read_work(*desk.at, chapter_id)["rounds"] if x["scope"] == CHAPTER]
     left = _polish(desk, CHAPTER, [chapter_id], look, done=len(rounds), stuck=[y for x in rounds for y in x["stuck"]])
+    checks = check.tally(seen_so_far, left, looked=looked, has_stop=bool(material.end_state))
     with desk.job.saving():
-        chapterstore.update_chapter(*desk.at, chapter_id, {"work": {**_work(desk, chapter_id), "checked": True}})
+        done = {**_work(desk, chapter_id), "checked": True, "checks": checks}
+        chapterstore.update_chapter(*desk.at, chapter_id, {"work": done})
         return _leave(desk, CHAPTER, [chapter_id], left)
 
 

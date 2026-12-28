@@ -124,7 +124,9 @@ def test_the_next_chapter_can_be_settled_and_written_while_a_quoted_sentence_is_
     job = outline.draft(b.svc, b.nid, b.card, "chapter")
     assert b.svc.jobs.wait(job["id"], 20)
     [idea] = b.items("idea:")
-    done = b.call("POST", f"/inbox/{idea['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1}]}})
+    job = b.call("POST", f"/inbox/{idea['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1}]}})["job"]
+    assert b.svc.jobs.wait(job["id"], 20)
+    done = b.call("POST", f"/inbox/{b.items('idea:')[0]['id']}/act", {"key": "yes"})
     assert b.svc.jobs.wait(done["job"]["id"], 20)
     assert b.chapter(done["chapter_id"])["status"] == "done" and b.job()["state"] == "running"
     b.model.release.set()
@@ -413,7 +415,9 @@ def test_a_settled_chapter_can_be_undone_after_its_review(b):
     b.model.sides["chapter_ideas"] = ideas_reply("甲", "乙", "丙")
     outline.draft(b.svc, b.nid, b.card, "chapter")
     b.wait()
-    done = b.act(b.items("idea:")[0], "yes", body={"picked": [{"n": 1, "ends_stage": True}]})
+    b.act(b.items("idea:")[0], "yes", body={"picked": [{"n": 1, "ends_stage": True}]})
+    b.wait()
+    done = b.act(b.items("idea:")[0], "yes")
     assert b.spans() == [("stage", [done["chapter_id"]])]
     b.svc.undo_change(b.nid, b.last_change("AI 写了第 1 章"))
     assert b.svc.undo_change(b.nid, done["change_id"])["done"]

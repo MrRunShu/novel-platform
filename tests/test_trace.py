@@ -114,7 +114,8 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     svc, fake, nid = _setup_fake(tmp_path, CHAPTER, UPDATE, planned=1)
     builders.do(tmp_path, nid, stage_end.end_card, fake_id("abc"))  # 他说这张卡写到这里结束
     _run(svc, nid)
-    [file, whole] = sorted(files(tmp_path, nid), key=what_of)
+    [file, whole, last] = sorted(files(tmp_path, nid), key=lambda x: ("写审看".index(what_of(x)[0]), x))
+    assert what_of(last).startswith("看第 1 章")  # 审完认一遍有没有书里没有的
     assert file.startswith("页面任务/") and (what_of(file), what_of(whole)) == ("写_第1章", "审核_第1章")
     head, *calls = rows(tmp_path, nid, file)
     assert head["kind"] == "task" and "from_session" not in head
@@ -124,7 +125,8 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     fake.refill(CHAPTER, UPDATE)  # 重写是另一次活
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     _run(svc, nid, mode="rewrite", chapter_id=chapter["id"])
-    assert sorted(map(what_of, files(tmp_path, nid))) == ["写_第1章", "审核_第1章", "重写_第1章"]
+    ours = [x for x in map(what_of, files(tmp_path, nid)) if not x.startswith("看")]
+    assert sorted(ours) == ["写_第1章", "审核_第1章", "重写_第1章"]
 
 
 def test_stop_is_recorded(tmp_path):

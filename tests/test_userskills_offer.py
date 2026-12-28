@@ -207,7 +207,7 @@ def test_what_was_used_to_think_is_there_in_full_to_write(b):
     assert "听雪的全文" in wrote and "观火" not in wrote and READ not in wrote
     assert b.work()["skills"] == ["听雪"]
     assert b.svc.jobs.read(b.nid, done["job"]["id"])["detail"]["skills"] == ["听雪"]
-    for role in ("chapter_update", "chapter_outline"):  # 更新、章纲不带
+    for role in ("chapter_update",):  # 更新不带
         assert b.model.sent(role) and "Skill" not in "".join(b.model.sent(role))
 
 
@@ -219,14 +219,14 @@ class HeldReader(Held, Reader):
 def test_a_stopped_chapter_goes_on_with_the_ones_it_was_thought_up_with(b, when):
     install(b.svc)
     b.begin()
-    item = b.draft("chapter")
-    quick = b.model
+    b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1}]})
+    item, quick = b.idea(), b.model
     asks = {"chapter_think": [reads("听雪")]}
     if when == "没出字":
         b.model = Reader(responses=[], sides=quick.sides | {"chapter_write": ""}, asks=asks)
     else:
         b.model = HeldReader(responses=[], sides=quick.sides, asks=asks, role="chapter_write")
-    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1}]}})
+    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes"})
     if when == "写到一半":
         assert b.model.reached.wait(20)
         b.call("POST", f"/jobs/{done['job']['id']}/stop")

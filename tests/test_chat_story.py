@@ -33,7 +33,8 @@ FORK = ("deduce_think", 1)
 WAYS = [{"key": "o1", "text": "绕路", "effect": ""}, {"key": "o2", "text": "硬闯", "effect": ""}]
 YES_NO = [{"key": "yes", "text": "要", "effect": ""}, {"key": "no", "text": "换一件事", "effect": ""}]
 ISSUE = [
-    {"key": k, "text": x, "effect": ""} for k, x in (("fix", "照这个改法改"), ("line", "留作故事线"), ("ignore", "忽略"))
+    {"key": k, "text": x, "effect": ""}
+    for k, x in (("fix", "照这个改法改"), ("line", "留作故事线"), ("ignore", "忽略"))
 ]
 
 
@@ -351,6 +352,8 @@ def test_an_author_writes_a_chapter_without_leaving_the_chat(tmp_path):
     a.say("定下一章")
     [ideas] = [x for x in a.inbox() if x["id"].startswith("idea:")]
     a.answer(ideas, "yes", body={"picked": [{"n": 1}]})
+    [brief] = [x for x in a.inbox() if x["id"].startswith("idea:")]
+    a.answer(brief, "yes")
     written = a.reports()[-1]
     assert written["title"].startswith("写好了第 1 章") and written["next"]["label"] == "定第 2 章"
     for item in [x for x in a.inbox() if x["type"] == "batch"]:

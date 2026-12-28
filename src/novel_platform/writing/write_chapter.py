@@ -32,7 +32,7 @@ from novel_platform.storage import jobs as store
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.userskills import chosen
-from novel_platform.writing import polish, reviewing
+from novel_platform.writing import polish, reviewing, unrecorded
 from novel_platform.writing.chapter_update import update_chapter
 from novel_platform.writing.check import HARD_LIMIT, han_count
 from novel_platform.writing.desk import Desk
@@ -150,10 +150,7 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
         chapter = chapterstore.read_card_chapter(*desk.at, chapter_id)
     position = _shown(desk.root, desk.novel_id, chapter)
     if dropped and not error:
-        notes = [
-            *notes,
-            f"第 {position} 章有几样没记上，AI 说的和正文、名单对不上：{'、'.join(dropped)}。要紧的请自己补上",
-        ]
+        notes = [*notes, *unrecorded.told(dropped, position)]
     return {
         "chapter_id": chapter_id,
         "position": position,

@@ -4,6 +4,8 @@
 会用上的东西带编号（F 伏笔、R 人物、S 势力、Z 写过的章），模型照抄编号，程序换成引用。
 """
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,16 +19,20 @@ from novel_platform.planning import volume_text
 from novel_platform.planning.step_text import ending_text, stage_text
 from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, planted_in, refs_text, world
 from novel_platform.storage import (
+    author_notes,
     cardstore,
     chapter_notes,
     chapterstore,
     deduction,
     ids,
     kinds,
+    mdsections,
     novels,
+    reviews,
     route,
     seeds,
     setting_edit,
+    setting_view,
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
@@ -35,6 +41,8 @@ from novel_platform.storage.setting_view import Settings
 from novel_platform.storage.timeline import Timeline
 
 SEED, CHAPTER, STEP = "seed", "chapter", "step"
+BACK = "back"  # 退回上一步时照它摆回来的那一份 {kind, body, said}，见 drafting.go_back；以前存的没有 kind，都是几条建议
+MADE_FROM = "made_from"  # 草稿里记着它是照什么写的，形状见 _marks；不摆出去
 _AWAY = 5  # 最近这么多章里没有他，算好久没出场
 _AWAY_TOLD = 8
 _CHAPTERS_TOLD = 20  # 这张卡最近的这么多章讲写了什么，更早的只列章名
@@ -46,6 +54,7 @@ class Material:
     stage: dict | None  # 这张卡的最后一个阶段，形状见 route.Route.stages；一个都没有是 None
     codes: dict[str, str]  # {编号: 引用}
     waiting: set[str]  # 没收的伏笔、好久没出场的人（引用）：有得用
+    marks: dict[str, list]  # 这份材料里都有什么，存在草稿的 MADE_FROM 里，见 outdated
     _settings: Settings
     _looked: str = field(default="", init=False)
 
@@ -59,6 +68,11 @@ class Material:
             tell(dropped, "引用的编号", x, "材料里没有")
         return list(dict.fromkeys(known[x] for x in said if x in known))
 
+    @property
+    def factions(self) -> dict[str, str]:
+        """书里的势力 {名字: 引用}。"""
+        return {x["name"]: x["ref"] for x in self._settings.entries if x["kind_id"] == kinds.FACTION}
+
     def look_up(self, names: list[str]) -> str:
         """名单上这几样的全文，只给一轮；再点名，给的还是那一轮的。"""
         if self._looked:
@@ -66,6 +80,8 @@ class Material:
         found = [x for x in self._settings.roster() if x["name"] in names]
         missing = [f"名单上没有「{x}」。" for x in names if x not in {y["name"] for y in found}]
         self._looked = joined(self._settings.text([x["ref"] for x in found]), *missing)
+        for x in found:  # 查过全文的，那份全文也是材料
+            self.marks[x["ref"]] = [x["name"], _FULL, _mark(self._settings.text([x["ref"]]))]
         return self._looked
 
 
@@ -148,7 +164,73 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
         ),
     )
     codes = {code: ref for ref, code in code_of.items()}
-    return Material(text, stage, codes, {*numbered["F"], *(x["ref"] for x in away)}, settings)
+    waiting = {*numbered["F"], *(x["ref"] for x in away)}
+    return Material(text, stage, codes, waiting, _marks(s, card_id, settings), settings)
+
+
+# ---- 写好以后又改过没有 ----
+
+_FULL, _LINE = "full", "line"
+
+
+def _mark(text: str) -> str:
+    return hashlib.sha1(text.encode()).hexdigest()[:12]
+
+
+def _marks(s: Session, card_id: str, settings: Settings) -> dict[str, list]:
+    """材料里每一块的记号 {哪一块: [叫什么, 给的是全文还是一句话, 记号]}。前面的章只认是不是那一稿：
+    审核会顺手改错字、重写概述，那不算剧情变了。"""
+    found = route.look(s, card_id)
+    done = [x["id"] for x in found.chapters if x["status"] == chapterstore.DONE]
+    stage, card = (found.stages[-1] if found.stages else {}), cardstore.card_row(s, card_id)
+    stage = {k: stage.get(k) for k in ("name", "situation", "goal", "pace", "ending", "refs", "turns", "before")}
+    whole = {x["ref"] for x in settings.people if x["tier"] in MAIN_TIERS} | {*(stage["refs"] or [])}
+    whole |= {x["ref"] for x in [*settings.entries, *settings.systems] if x.get("kind_id") in (None, *WHOLE_KINDS)}
+    hero = {x["ref"] for x in settings.people if x["tier"] == MAIN_TIERS[0]}
+    out = {
+        x["ref"]: [
+            "主角" if x["ref"] in hero else x["name"],
+            _FULL if x["ref"] in whole else _LINE,
+            _mark(settings.text([x["ref"]]) if x["ref"] in whole else x["line"]),
+        ]
+        for x in settings.roster()
+    }
+    wants = author_notes.told(s, author_notes.WANT, author_notes.NO)
+    blocks = {
+        "你的要求": wants,
+        "卷纲": volume_text.for_cards(s, card.volume_id),
+        "卡纲": mdsections.with_title(card.body, ""),  # 只改了名字不算
+        "你对这张卡的要求": deduction.wishes(s, card_id),
+        "阶段卡": stage,
+        "前面写过的章": [done, reviews.drafts_now(s, done)],
+    }
+    told = {name: json.dumps(what, ensure_ascii=False, sort_keys=True) for name, what in blocks.items()}
+    return out | {name: [name, _FULL, _mark(text)] for name, text in told.items()}
+
+
+def outdated(s: Session, found: dict) -> list[str]:
+    """草稿 found 写好以后，它的材料里改过的叫什么；没有是空的，以前存的草稿没记过，也是空的。
+    只在名单上列过一句、草稿里又没写到的，改了不算。"""
+    if not (before := found["body"].get(MADE_FROM)):
+        return []
+    done = [x for x in route.look(s, found["card_id"]).chapters if x["status"] == chapterstore.DONE]
+    moment = timeline.after_chapter(done[-1]["id"]) if done else timeline.before_card(found["card_id"])
+    settings = setting_view.read(s, setting_view.PLAN, moment)
+    now = _marks(s, found["card_id"], settings)
+    lines = {x["ref"]: _mark(x["line"]) for x in settings.roster()}
+    fulls = {ref for ref, (_, how, _) in before.items() if how == _FULL and ref in lines}
+    said = json.dumps({k: v for k, v in found["body"].items() if k not in (MADE_FROM, BACK)}, ensure_ascii=False)
+    out = []
+    for ref, (name, how, mark) in before.items():
+        if ref in fulls:
+            same = _mark(settings.text([ref])) == mark
+        elif how == _LINE:
+            same = name not in said or lines.get(ref) == mark
+        else:
+            same = ref in now and now[ref][2] == mark
+        if not same:
+            out.append(name)
+    return list(dict.fromkeys(out))
 
 
 def _unseen(s: Session, card: Card) -> list[str]:

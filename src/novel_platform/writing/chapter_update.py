@@ -7,7 +7,7 @@
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from pathlib import Path
 
@@ -40,7 +40,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Character, Entry, SettingChange, Step
+from novel_platform.storage.models import Chapter, Character, Entry, SettingChange, Step
 from novel_platform.writing import mismatch
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.facts import Facts
@@ -214,7 +214,8 @@ def _store(
                 where = {"step_id": plan["step_id"], "chapter_id": chapter_id}
                 issues.add(s, mismatch.OTHERWISE, text, quote=x["quote"], **where)
         _tell_untold(s, chapter_id, missed.values(), facts)
-        settings += sum(_arrive(s, chapter_id, x) for x in result["arrived"])
+        agreed = _agreed_names(s, chapter_id)
+        settings += sum(_arrive(s, chapter_id, x, agreed) for x in result["arrived"])
         _put_on_lines(s, desk.novel_id, result, names["线"], {x["n"]: x["id"] for x in facts.steps})
         chapter_notes.keep(
             s,
@@ -318,16 +319,26 @@ def _new_here(s: Session, change_id: str) -> bool:
     return True
 
 
-def _arrive(s: Session, chapter_id: str, x: dict) -> bool:
-    """正文里新出场的人和东西，从这一章起才有。已经有同名的（推演带出来的、作者不要过的都算）就不提，返回假。"""
+def _agreed_names(s: Session, chapter_id: str) -> Callable[[str], bool]:
+    """开写以前他点过头的名字：写在他定的那段话里的。不是他定的那段话（以前的、自动分的章）不算。"""
+    row = s.get_one(Chapter, chapter_id)
+    story = row.story if "story" in row.touched else ""
+    listed = {x["name"] for x in (row.work or {}).get("names", [])}
+    return lambda name: name in listed or (len(name) > 1 and name in story)
+
+
+def _arrive(s: Session, chapter_id: str, x: dict, agreed: Callable[[str], bool]) -> bool:
+    """正文里新出场的人和东西，从这一章起才有。已经有同名的（推演带出来的、作者不要过的都算）就不提，返回假。
+    开写前他点过头的名字直接入库，不再问一遍，也返回假；他没见过的等他点头。"""
     if any(s.scalar(select(m.id).where(m.name == x["name"]).limit(1)) for m in (Character, Entry)):
         return False
-    new = {"source": "ai", "born": chapter_id, "pending": True, "intro": x["intro"]}
+    known = agreed(x["name"])
+    new = {"source": "ai", "born": chapter_id, "pending": not known, "intro": x["intro"]}
     if x["kind"] == "人物":
         characters.create(s, x["name"], tier=x["tier"], **new)
     else:
         entries.create(s, _NEW_KINDS[x["kind"]], x["name"], **new)
-    return True
+    return not known
 
 
 def _person(s: Session, name: str, names: dict) -> str | None:

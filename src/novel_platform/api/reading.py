@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from novel_platform.api.common import Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import booktext, chapterstore, kinds, novels, paragraphs, route
+from novel_platform.writing import finished
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -34,6 +35,12 @@ def get_chapter(novel_id: str, chapter_id: str, svc: Svc):
     chapter = chapterstore.read_chapter(svc.root, novel_id, chapter_id)
     cells = {k: chapter[k] for k in ("id", "card_id", "title", "status", "body", "update_error")}
     return cells | {"hand_edited": paragraphs.hand_edited(svc.root, novel_id, chapter)}
+
+
+@router.get("/chapters/{chapter_id}/finished")
+def get_finished(novel_id: str, chapter_id: str, svc: Svc):
+    """「写好了」的卡：查过哪几样、改了哪几处（形状见 writing/finished.py）。"""
+    return finished.card(svc.root, novel_id, chapter_id)
 
 
 @router.get("/chapters/{chapter_id}/material")

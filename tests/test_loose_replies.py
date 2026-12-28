@@ -113,7 +113,7 @@ def test_on_the_last_try_only_the_bad_ideas_are_left_out_and_he_is_told(d):
         x["data"] for x in chat_history(d.svc, d.nid, f"card:{d.card}")["messages"] if x.get("event") == "report"
     ]
     assert report["title"] == "想这一章写什么，少了几样" and "建议「被人打了一顿」" in report["body"]
-    d.settle(picked=[{"n": 2}])
+    d.settle_all(picked=[{"n": 2}])
     assert d.read().steps[0]["event"] == "丙"
 
     d.do(lambda s: s.delete(s.get(Chapter, d.read().chapters[0]["id"])))
@@ -181,7 +181,7 @@ def test_only_what_matches_nothing_is_dropped_and_he_is_told(b):
     wrote = update_reply(
         "写了概述",
         插曲=[{**SONG, "原文": "小满在岸边跳舞。"}, SONG],
-        埋下=[MARK],
+        埋下=[MARK, {"一句话": "抄错了的", "原文": "没有这句。"}],
         想要=[WANT, {"谁": "路人", "想要什么": "钱"}],
     )
     done = b.write(outline_reply("他过了河。"), TEXT, wrote, wrote, wrote)
@@ -189,7 +189,11 @@ def test_only_what_matches_nothing_is_dropped_and_he_is_told(b):
     assert b.events(chapter) == ["过河", "小满唱了一支歌"] and list(b.seeds()) == [MARK["一句话"]]
     assert b.cells(Character, boatman, "wants") == [{"text": "找回女儿", "chapter_id": chapter}]
     [note] = done.detail["notes"]
-    assert note.startswith("第 1 章有几样没记上") and "插曲「小满唱了一支歌」、想要「路人：钱」" in note
+    assert (
+        note.startswith("第 1 章埋下的伏笔「抄错了的」没记上，后面不会想着收")
+        and "插曲" not in note
+        and "路人" not in note
+    )
     rows = chat_history(b.svc, b.nid, f"card:{b.card}")["messages"]
     assert note in next(x["data"]["body"] for x in rows if x.get("event") == "report")
 
@@ -208,11 +212,11 @@ def test_a_plan_whose_quote_is_wrong_counts_neither_as_written_nor_as_missed(b):
 def test_retrying_the_update_also_says_what_was_dropped(b):
     chapter = b.plan("过河")
     b.write(outline_reply("他过了河。"), TEXT, "读不了", "读不了", "读不了")
-    bad = update_reply(想要=[{"谁": "路人", "想要什么": "钱"}])
+    bad = update_reply(埋下=[{"一句话": "抄错了的", "原文": "没有这句。"}])
     b.model.refill(bad, bad, bad)
     job = write_chapter.start_update(b.svc, b.nid, b.card, chapter)
     assert b.svc.jobs.wait(job["id"], 20)
-    assert "想要「路人：钱」" in b.svc.jobs.read(b.nid, job["id"])["detail"]["result"]["notes"][0]
+    assert "「抄错了的」没记上" in b.svc.jobs.read(b.nid, job["id"])["detail"]["result"]["notes"][0]
 
 
 # ---- 公用的那一处 ----

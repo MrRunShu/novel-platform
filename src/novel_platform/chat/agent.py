@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import ValidationError
@@ -45,7 +45,7 @@ from novel_platform.chat import compress, loop, memory, notices, todo
 from novel_platform.chat import page as pages
 from novel_platform.chat.notices import Notice
 from novel_platform.chat.page import Page
-from novel_platform.chat.reports import chapter_row, report_of
+from novel_platform.chat.reports import chapter_row, report_of, written
 from novel_platform.chat.running import RunningReply
 from novel_platform.chat.skill_tools import also_note, off_note, skill_tools
 from novel_platform.chat.tools import build_tools, question_card
@@ -102,10 +102,10 @@ class _Said:
     """作者说的一句话，和他随这句话给的东西。"""
 
     message: HumanMessage  # 记进会话文件的那一条；材料要到开跑时才拼进去
-    picked: Optional[tuple[str, str]] = None  # 选中的对象 (ref, 内容)
-    quote: Optional[tuple[str, str]] = None  # 引用的一段 (ref, 原文)
+    picked: tuple[str, str] | None = None  # 选中的对象 (ref, 内容)
+    quote: tuple[str, str] | None = None  # 引用的一段 (ref, 原文)
     notes: tuple[tuple[str, str], ...] = ()  # 补充说明 (标签, 说明)
-    notice: Optional[Notice] = None  # 不是他说的话，是程序为他刚做的事请 AI 回一次
+    notice: Notice | None = None  # 不是他说的话，是程序为他刚做的事请 AI 回一次
 
     @property
     def text(self) -> str:
@@ -130,7 +130,7 @@ def _event(name: str, **data) -> dict:
     return {"event": name, "data": data}
 
 
-def _parse_quote(quote: object) -> Optional[tuple[str, str]]:
+def _parse_quote(quote: object) -> tuple[str, str] | None:
     if quote is None:
         return None
     if not isinstance(quote, dict) or not isinstance(quote.get("text"), str) or not quote["text"].strip():
@@ -158,7 +158,7 @@ class ChatManager:
         self._busy: dict[str, RunningReply] = {}  # 正在发送或恢复的 thread id -> 这次回复（也就是占位）
         # 回复 -> thread id。当场停掉的回复占位已经放了，后台线程却可能还没退出，删书时要靠这份账等它
         self._held: dict[str, list[dict]] = {}  # 正在拼作者那句话的对话 -> 这期间要放进去的行，等那句话记下再放
-        self._replies: "weakref.WeakKeyDictionary[RunningReply, str]" = weakref.WeakKeyDictionary()
+        self._replies: weakref.WeakKeyDictionary[RunningReply, str] = weakref.WeakKeyDictionary()
 
     # ---- 对话 ----
 
@@ -230,7 +230,8 @@ class ChatManager:
     def chapter_written(self, novel_id: str, done: dict) -> None:
         """一路往下写的时候，每写完一章留一行。done 是写章的活 detail.done 里的一项。"""
         row = chapter_row(done)
-        self.tell(novel_id, "report", {"kind": "write", "title": f"写好了{row.pop('text')}", **row})
+        told = {"kind": "write", "title": f"写好了{row.pop('text')}", **row, **written(self._service, novel_id, [done])}
+        self.tell(novel_id, "report", told)
 
     # ---- 给模型的 ----
 
@@ -368,7 +369,7 @@ class ChatManager:
         thread_id: str,
         turn: _Said | _Answer,
         reply: RunningReply,
-        name_from: Optional[str],
+        name_from: str | None,
     ) -> Iterator[dict]:
         """跑一轮并翻译成事件；turn 是作者新说的话（重试时是记过的那一句），或对卡的回答。
         出错变成 error 事件，不抛（流已经开始，抛出去客户端只会看到断开）。
@@ -560,8 +561,8 @@ class ChatManager:
         page: Page,
         session: dict,
         turn: _Said | _Answer,
-        name_from: Optional[str] = None,
-        answered: Optional[tuple[str, ToolMessage]] = None,
+        name_from: str | None = None,
+        answered: tuple[str, ToolMessage] | None = None,
     ) -> Iterator[dict]:
         """占住这个对话再返回事件流；流没被迭代就被丢掉时回复不会开跑，所以另外登记一次释放。"""
         human = turn.message if isinstance(turn, _Said) else None
@@ -579,7 +580,7 @@ class ChatManager:
         """会话文件当前这一支记下的消息（没补半截的工具调用）。"""
         return transcript.branch(self._service.root, novel_id, session_id).messages
 
-    def _waiting_card(self, recorded: list) -> Optional[tuple[str, dict]]:
+    def _waiting_card(self, recorded: list) -> tuple[str, dict] | None:
         """停着等作者的卡 (调用 id, 给页面的卡)；卡的 id 是弹它那条回复的 id，回答时带回来，认得出答的是哪张。"""
         waiting = memory.interrupts_of(recorded)
         if waiting is None:
@@ -596,9 +597,9 @@ class ChatManager:
         session_id: str,
         page_scope: str,
         text: str,
-        quote: Optional[dict] = None,
-        modifier: Optional[dict] = None,
-        notes: Optional[list[tuple[str, str]]] = None,
+        quote: dict | None = None,
+        modifier: dict | None = None,
+        notes: list[tuple[str, str]] | None = None,
         *,
         retry: bool = False,
         skills: Sequence[str] = (),
@@ -771,7 +772,7 @@ class ChatManager:
 
             return [{**x, "data": shown(x["data"])} if x.get("event") in ("report", "done") else x for x in rows]
 
-    def _used(self, messages: list, cache: Optional[dict]) -> int:
+    def _used(self, messages: list, cache: dict | None) -> int:
         """这个对话占着多少上下文；还没说过话是 0。"""
         if not messages:
             return 0

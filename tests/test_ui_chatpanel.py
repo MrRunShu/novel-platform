@@ -360,7 +360,10 @@ def test_ideas_for_a_chapter_are_ticked_rewritten_and_swapped(show):
         "id": "idea:c1",
         "key": "redo",
         "text": "少打架",
-        "body": {"picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}], "own": "他去河边"},  # 改过的，AI 看得到
+        "body": {
+            "picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}],
+            "own": "他去河边",
+        },  # 改过的，AI 看得到
         "keep": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了"}],
     }
     assert say.input_value() == "少打架"  # 新的一批到了才清
