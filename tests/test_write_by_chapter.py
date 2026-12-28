@@ -1,10 +1,9 @@
 """一章一章写的写章这一半：章纲开写时才照章上的点写，写完记下插曲、伏笔、谁想要什么，阶段写没写完看作者定的。模型一律是假的。"""
 
-import json
 
 import builders
 import pytest
-from conftest import NO_PROBLEMS, UPDATE, FakeChat, outline_reply, update_reply
+from conftest import REVIEWED, UPDATE, FakeChat, outline_reply, reviewed, slip, update_reply
 from fake_models import FakeModels
 
 from novel_platform.errors import AgentOutputError, Conflict, InvalidInput, NotFound
@@ -476,11 +475,11 @@ def test_a_stage_is_read_once_when_he_said_it_ends_there(b):
     b.person("船家")
     b.written("一", update=update_reply(变化=[hurt(变成="断了")]))
     b.written("二", update=update_reply(变化=[hurt(什么="怀表", 栏="资源", 有利=None, 变成="停了")]))
-    assert b.model.asked("stage_check") == b.model.asked("card_check") == []
+    assert b.model.asked("stage_review") == b.model.asked("card_check") == []
     assert b.do(pending.waiting) == [] and not b.cells(Stage, b.stage, "ended")
     b.written("三", ends_stage=True, update=update_reply(变化=[hurt(变成="长好了", 没了=True)]))
     assert b.cells(Stage, b.stage, "ended")
-    assert (len(b.model.asked("stage_check")), b.model.asked("card_check")) == (1, [])
+    assert (len(b.model.asked("stage_review")), b.model.asked("card_check")) == (1, [])
     assert [x["name"] for x in b.do(pending.waiting)] == ["船家 · 怀表"]
 
 
@@ -495,7 +494,7 @@ def test_he_can_end_a_stage_himself_and_undo_it(b):
     b.written("二", update=update_reply(变化=[hurt(变成="长好了", 没了=True)]))
     done = ending.end_stage(b.svc, b.nid, b.stage)
     assert _finish(b, done["job"])["state"] == "done"
-    assert (len(b.model.asked("stage_check")), b.model.asked("card_check")) == (1, [])
+    assert (len(b.model.asked("stage_review")), b.model.asked("card_check")) == (1, [])
     assert b.cells(Stage, b.stage, "ended") and b.do(pending.waiting) == []
     assert b.do(lambda s: s.query(SettingChange).filter_by(state="pending").count()) == 0
     with pytest.raises(InvalidInput, match="已经结束了"):
@@ -509,17 +508,18 @@ def test_a_stage_with_a_chapter_still_to_write_is_read_after_that_chapter(b):
     b.plan("二")
     assert ending.end_stage(b.svc, b.nid, b.stage)["job"] is None
     b.write(outline_reply("二。"), TEXT, UPDATE)
-    assert len(b.model.asked("stage_check")) == 1
+    assert len(b.model.asked("stage_review")) == 1
 
 
-def test_a_stage_of_one_chapter_is_not_read_and_a_busy_or_missing_one_is_refused(b):
+def test_a_stage_of_one_chapter_is_read_too_and_a_busy_or_missing_one_is_refused(b):
     b.written("一")
     with builders.busy_card(b.svc, b.nid, b.card), pytest.raises(Conflict):
         ending.end_stage(b.svc, b.nid, b.stage)
     assert not b.cells(Stage, b.stage, "ended")
     with pytest.raises(NotFound):
         ending.end_stage(b.svc, b.nid, "a" * 12)
-    assert ending.end_stage(b.svc, b.nid, b.stage)["job"] is None
+    _finish(b, ending.end_stage(b.svc, b.nid, b.stage)["job"])
+    assert len(b.model.asked("stage_review")) == 1
 
 
 def test_the_whole_card_is_read_once_he_ends_it(b):
@@ -533,12 +533,11 @@ def test_the_whole_card_is_read_once_he_ends_it(b):
 
 
 def test_a_stage_read_that_changes_a_noted_sentence_notes_the_chapter_again(tmp_path):
-    flaw = {"类别": "重复", "原句": "小满在岸上唱歌", "毛病": "两章都唱", "依据": ""}
     b = Book(tmp_path)
     b.person("船家")
     b.written("一")
     b.model.sides |= {
-        "stage_check": [json.dumps({"问题": [flaw]}, ensure_ascii=False), NO_PROBLEMS],
+        "stage_review": [reviewed(slip("小满在岸上唱歌", "两章都唱")), REVIEWED],
         "chapter_revise": "换掉。\n【第 2 段】\n为什么：重复\n小满在岸上发呆。\n",
     }
     second = b.plan("二", ends_stage=True)

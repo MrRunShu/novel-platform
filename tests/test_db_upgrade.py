@@ -27,13 +27,14 @@ from novel_platform.storage import (
     volumestore,
 )
 
+_REAL = tuple(upgrades.STEPS)
 LATEST = db.BASE_VERSION + len(upgrades.STEPS)
 BACKUP = f"book.v{LATEST}"
 
 
 def _add_steps(monkeypatch, *steps) -> None:
-    """换上这几个假的升级步。"""
-    monkeypatch.setattr(upgrades, "STEPS", list(steps))
+    """在真的升级步后面接上这几个假的。"""
+    monkeypatch.setattr(upgrades, "STEPS", [*_REAL, *steps])
 
 
 def _path(root, nid) -> Path:

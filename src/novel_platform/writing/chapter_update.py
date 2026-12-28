@@ -9,6 +9,7 @@
 import logging
 from collections.abc import Iterable
 from contextlib import suppress
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -101,11 +102,11 @@ def update_chapter(desk: Desk, chapter_id: str, dropped: list[str]) -> dict:
     return counts
 
 
-def clear_if_gone(desk: Desk, chapter_id: str) -> bool:
+def clear_if_gone(root: Path, novel_id: str, card_id: str, chapter_id: str) -> bool:
     """写完更新过的一章后来又改了几段：记下的变化、插曲、伏笔引的原文还在不在。都在就返回假。
     有不在的，把没问过作者的都清掉，返回真，要重新更新；作者点过头的不动，原文没了的记进问题表。"""
-    body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
-    with novels.session(desk.root, desk.novel_id) as s:
+    body = chapterstore.read_card_chapter(root, novel_id, card_id, chapter_id)["body"]
+    with novels.session(root, novel_id) as s:
         placed = select(SettingChange).where(SettingChange.chapter_id == chapter_id, SettingChange.start.is_not(None))
         gone = [x for x in s.scalars(placed) if x.quote not in body]
         if not gone and all(x in body for x in route.noted_quotes(s, chapter_id)):

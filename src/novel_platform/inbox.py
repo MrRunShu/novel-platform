@@ -32,6 +32,7 @@ from novel_platform.storage import (
     paragraphs,
     pending,
     refs,
+    reviews,
     reworks,
     route,
     tiers,
@@ -42,7 +43,7 @@ from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
 from novel_platform.world.blend import READY
 from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH
-from novel_platform.writing import ending, mismatch, rework, write_chapter
+from novel_platform.writing import ending, mismatch, reviewing, rework, route_ideas, write_chapter
 from novel_platform.writing.draft import GO_ON, UNFINISHED
 
 if TYPE_CHECKING:
@@ -52,12 +53,14 @@ _WORLD = "page:world"
 _SNIPPET = 20
 _REST = [{"key": "rest", "text": "后面都你来"}]
 SKIPPED = "跳过，由 AI 来定"
+REVISE = "revise"
 _GONE = "这件事已经处理过了，或刚刚又变了，请看现在的。"
 
 
 @dataclass(frozen=True)
 class Reply:
     """作者的回答：key 是 yes / no / own（自己写，字在 text）/ skip，或某个选项的 key。选了选项时 text 是附的一句话；
+    revise 是照 text 改这一条意见，改完还是等他定，只有带 can_revise 的几件能用；
     reason 是不要的原因，picks 是批量里勾上的，held 是他写了意见、交给 AI 去改的，先不定。
     body、keep 只有 AI 起草的那几种用：改过的格子、挑的几条，和换一批时留着的几条，见 _tell_idea。
     后面几格只有开推卡用，steps 是推几步就停，stop_at 是推到哪件事就停。"""
@@ -100,6 +103,8 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
         if any(x["id"] == item_id for x in listing(service, novel_id)):
             raise
         raise Conflict(_GONE) from exc  # 另一个窗口刚抢先答了
+    if reply.key == REVISE:  # 这一件还没定，不留「已处理」
+        return done
     after, said = done.pop("after", None), done.pop("said", None) or _said(item, reply)
     told = {"title": _recorded(now, item), "answer": said, "link": item.get("link"), **done}
     told["declined"] = reply.key == "no"
@@ -155,6 +160,19 @@ class _Now:
         """照意见改好了、等他定的正文。"""
         with self.session() as s:
             return reworks.waiting(s)
+
+    @cached_property
+    def opinions(self) -> dict[str, dict]:
+        """审出来的意见 {问题 id: {review_id, chapters, affects, revised}}。"""
+        with self.session() as s:
+            return reviews.opinions(s)
+
+    def being_revised(self, item_id: str) -> str:
+        """正在照他的话改、或正在合成一章的这一件，在干什么；没有是空串。"""
+        mine = (x for x in self.jobs if x["kind"] in (reviewing.OPINION, reviewing.MERGE))
+        return next(
+            (x["label"] for x in mine if x["state"] == job_store.RUNNING and x["detail"]["item"] == item_id), ""
+        )
 
     def still_there(self, places: list[dict]) -> list[dict]:
         """这几段里正文没再动过的，每项多一格 no 第几章；章删了、那一段改了，照着旧样子得来的结果就用不上了。"""
@@ -256,13 +274,15 @@ def _broken(now: _Now) -> Iterator[dict]:
             "link": link,
             "yes": "从中断处继续",
             "more": [{"key": "no", "text": "不用了"}],
+            "review": job["detail"]["review_id"] if job["kind"] == reviewing.KIND else "",
         }
         yield _item(f"job:{job['id']}", "error", "error", "没做完", job["label"], card_id=card_id, **more)
 
 
 def _whose(now: _Now, job: dict) -> tuple[str, str]:
     """这件活是哪张故事卡的（不是卡的为空）和点开去哪。"""
-    owner_id = job["owner_id"].rpartition(":")[2]  # 重写阶段名称的那件小活写成「stages:卡 id」
+    # 不占着卡的活在卡 id 前面加了一截：重写阶段名称是「stages:」，审核是「review:」
+    owner_id = job["owner_id"].rpartition(":")[2]
     if owner_id == now.novel_id:
         return "", _WORLD
     if job["kind"] == volume_plan.KIND:
@@ -273,6 +293,9 @@ def _whose(now: _Now, job: dict) -> tuple[str, str]:
 def _mend(now: _Now, item: dict, reply: Reply) -> dict:
     if reply.key == "yes":
         return {"job": now.service.resume_job(now.novel_id, _own_id(item))}
+    job = now.service.jobs.read(now.novel_id, _own_id(item))
+    if job and job["kind"] == reviewing.KIND:
+        reviewing.give_up(now.service, now.novel_id, job)
     now.service.jobs.dismiss(now.novel_id, _own_id(item))
     return {}
 
@@ -612,6 +635,7 @@ def _revised(now: _Now) -> Iterator[dict]:
             "body": _lines(*(f"有一处没改：{x['why']}" for x in result["stuck"])),
             "diff": diff,
             "work": True,
+            "review": next((o["review_id"] for n in found["notes"] if (o := now.opinions.get(n.get("issue_id")))), ""),
             "yes": "采用",
             "no": "保留原文",
         }
@@ -631,8 +655,10 @@ def _tell_revised(now: _Now, item: dict, reply: Reply) -> dict:
         with now.session() as s:
             waiting = {x["id"] for x in issues.unsolved(s, item["card_id"])}
             for note in found["notes"]:
-                if note.get("issue_id") in waiting and (note["chapter_id"], note["index"]) in changed:
+                done = note["index"] is None or (note["chapter_id"], note["index"]) in changed
+                if note.get("issue_id") in waiting and done:
                     issues.solve(s, note["issue_id"])
+                    waiting.discard(note["issue_id"])  # 一条意见可能动了几章
             reworks.drop(s, rework_id)  # 算在这次改动里：撤销采用，改好的这几段就又等他定
             if found["result"]["others"]:  # 别处对不上的还要他看
                 left = {"edits": [], "others": found["result"]["others"], "stuck": []}
@@ -709,7 +735,7 @@ def _issues(now: _Now) -> Iterator[dict]:
         note.get("issue_id") for x in (*running, *filter(now.revised, now.reworks)) for note in x["notes"]
     }  # 正在改的、改好了等他定的，不再摆一遍
     with now.session() as s:
-        order, found = Timeline(s), issues.unsolved(s)
+        order, found, opinions = Timeline(s), issues.unsolved(s), reviews.opinions(s)
         number = route.step_numbers(s, list({x["card_id"] for x in found if x["step_id"]}))
         for x in found:
             card_id = x["card_id"] or ""
@@ -721,7 +747,7 @@ def _issues(now: _Now) -> Iterator[dict]:
             elif x["chapter_id"]:
                 at = {"id": x["chapter_id"], "position": s.get(Chapter, x["chapter_id"]).position}
                 place, link = f"第 {order.shown(at)} 章", refs.chapter_ref(x["chapter_id"])
-            others = _OTHERS
+            others, mine = _OTHERS, opinions.get(x["id"])
             if x["kind"] == mismatch.OTHERWISE:
                 fix = [
                     {"key": "fix", "text": "照正文改剧情", "effect": f"{place}改成正文写的那样，正文不动"},
@@ -738,6 +764,13 @@ def _issues(now: _Now) -> Iterator[dict]:
                 fix = [{"key": "fix", "text": text, "effect": effect}]
             elif x["chapter_id"] and x["quote"]:
                 fix = [{"key": "fix", "text": "解决", "effect": "只改这一段，改好先给你看"}]
+            elif x["chapter_id"] and mine:
+                told = "、".join(str(y["no"]) for y in _numbered(s, order, mine["chapters"]))
+                fix = (
+                    [{"key": "fix", "text": "解决", "effect": f"会改第 {told} 章里的几段，改好先给你看"}]
+                    if told
+                    else []
+                )
             elif x["kind"] == tiers.RAISE:
                 fix = [{"key": "raise", "text": f"升为{x['suggestion']}", "effect": "升完会提醒你把他的细节补上"}]
             else:
@@ -753,10 +786,35 @@ def _issues(now: _Now) -> Iterator[dict]:
                 "options": [*fix, *others],
                 "note": True,
             }
+            if mine:
+                more |= {"review": mine["review_id"], "can_revise": True, "revised": mine["revised"]}
+                more |= {"affects": _numbered(s, order, mine["affects"]), "busy": now.being_revised(f"issue:{x['id']}")}
             yield _item(f"issue:{x['id']}", kind, "question", label, f"{place}{title}", card_id=card_id, **more)
 
 
+def _numbered(s, order: Timeline, chapter_ids: list[str]) -> list[dict]:
+    """[{chapter_id, no 第几章, title}]，删掉了的不在内。"""
+    rows = [row for i in chapter_ids if (row := s.get(Chapter, i))]
+    return [
+        {"chapter_id": x.id, "no": order.shown({"id": x.id, "position": x.position}), "title": x.title} for x in rows
+    ]
+
+
+def _revise(now: _Now, item: dict, reply: Reply) -> dict:
+    if not item.get("can_revise"):
+        raise InvalidInput("这一件不能这样改")
+    return {"job": reviewing.revise(now.service, now.novel_id, item["card_id"], item["id"], reply.text)}
+
+
+def _not_busy(item: dict) -> None:
+    if item.get("busy"):
+        raise InvalidInput(f"正在{item['busy']}，等它做完再定")
+
+
 def _tell_issue(now: _Now, item: dict, reply: Reply) -> dict:
+    _not_busy(item)
+    if reply.key == REVISE:
+        return _revise(now, item, reply)
     if reply.key not in [x["key"] for x in item["options"]]:
         raise InvalidInput("请点一个选项，想说的写在后面")
     service, novel_id, issue_id = now.service, now.novel_id, _own_id(item)
@@ -785,11 +843,75 @@ def _fix_text(service: "Service", novel_id: str, issue_id: str, wish: str) -> di
     with novels.session(service.root, novel_id) as s:
         issue = issues.open_one(s, issue_id)
         card_id, chapter_id, quote, said = issue.card_id, issue.chapter_id, issue.quote, issue.text
-        wish = _lines(said, issue.suggestion, wish)
+        wish, mine = _lines(said, issue.suggestion, wish), reviews.opinions(s).get(issue_id)
+        chapters = [i for i in mine["chapters"] if s.get(Chapter, i)] if mine else []
+    if not quote and chapters:  # 说的是一整章：改哪几段由 AI 挑
+        blank = {"index": None, "before": "", "text": wish, "issue_id": issue_id}
+        return rework.start(service, novel_id, card_id, [{"chapter_id": i, **blank} for i in chapters])
     if not chapter_id or not quote:
         raise InvalidInput("这个问题说不出是哪一段，没法直接改")
     note = rework.note_on(service.root, novel_id, chapter_id, quote, wish)
     return rework.start(service, novel_id, card_id, [note | {"issue_id": issue_id}])
+
+
+# ---- 审核提议改图的 ----
+
+
+_FOREVER = "删除后无法恢复"
+
+
+def _route_ideas(now: _Now) -> Iterator[dict]:
+    """idea 是怎么改图，给图上画虚线用；warn 是采纳前要让他看到的，不能撤的写明。"""
+    with now.session() as s:
+        order = Timeline(s)
+        for x in route_ideas.waiting(s):
+            about = _numbered(s, order, x["chapter_ids"] or [x["chapter_id"]])
+            names = "、".join(str(y["no"]) for y in about)
+            title, effect, warn = {
+                route_ideas.ADD: (f"第 {names} 章后面加一章：{x['what']}", "加上以后，下一步就是先写这一章", ""),
+                route_ideas.DROP: (f"删掉第 {names} 章「{about[0]['title']}」", "这一章连正文一起删掉", _FOREVER),
+                route_ideas.MERGE: (
+                    f"第 {names} 章合成一章",
+                    "换上合好的这一章" if x["merged"] else "先写出合好的一章给你看，这时书还没动",
+                    f"换上以后，原来的 {len(about)} 章就没了，{_FOREVER}",
+                ),
+                route_ideas.TURN: (f"第 {names} 章立一个转折点：{x['choice']}", "图上改，正文要重写这一章才跟着变", ""),
+            }[x["op"]]
+            text = "换成这一章" if x["merged"] else "采纳"
+            cells = ("op", "what", "kinds", "choice", "effect")
+            merged = {k: x["merged"][k] for k in ("title", "body")} if x["merged"] else None
+            item_id, affects = f"map:{x['id']}", _numbered(s, order, x["affects"])
+            more = {
+                "body": _lines(x["text"], x["how"]),
+                "link": refs.chapter_ref(about[0]["chapter_id"]),
+                "options": [{"key": "yes", "text": text, "effect": effect}, _IGNORE],
+                "idea": {**{k: x[k] for k in cells}, "chapters": about, "merged": merged},
+                "affects": affects,
+                "warn": _lines(warn, affects and f"会影响第 {'、'.join(str(y['no']) for y in affects)} 章"),
+                "review": x["review_id"],
+                "can_revise": True,
+                "revised": x["revised"],
+                "busy": now.being_revised(item_id),
+            }
+            yield _item(item_id, "tip", "question", "建议", title, card_id=x["card_id"], **more)
+
+
+def _tell_route_idea(now: _Now, item: dict, reply: Reply) -> dict:
+    """yes 采纳；几章合成一章的头一次 yes 是先合好给他看，还没定。"""
+    _not_busy(item)
+    if reply.key == REVISE:
+        return _revise(now, item, reply)
+    with now.session() as s:
+        idea = route_ideas.find(s, _own_id(item))
+    if reply.key == "ignore":
+        with now.session() as s:
+            route_ideas.change(s, idea, state=route_ideas.IGNORED)
+        return {}
+    if reply.key != "yes":
+        raise InvalidInput("请点采纳或忽略")
+    if idea["op"] == route_ideas.MERGE and not idea["merged"]:
+        return {"job": reviewing.merge(now.service, now.novel_id, idea), "said": "先合好给我看"}
+    return route_ideas.take(now.service, now.novel_id, idea)
 
 
 # 先后就是给作者看的先后：出错 → 等回答的 → 等点头的 → 问题
@@ -806,5 +928,6 @@ _SOURCES: dict[str, tuple[Callable, Callable]] = {
     "pending": (_waiting, _tell_waiting),
     "others": (_disagreeing, _tell_disagreeing),
     "issue": (_issues, _tell_issue),
+    "map": (_route_ideas, _tell_route_idea),
     "outdated": (_outdated, _tell_outdated),
 }

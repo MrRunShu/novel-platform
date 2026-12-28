@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from novel_platform.asking.quote import original
-from novel_platform.errors import InvalidInput
+from novel_platform.errors import Conflict, InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.llm.models import Task
@@ -29,9 +29,16 @@ _LABEL = "按意见改正文"
 
 
 def start(service: "Service", novel_id: str, card_id: str, notes: list[dict]) -> dict:
-    """在后台照意见改，马上返回这件活。notes 每项 {chapter_id, index 第几段, before 那一段的原文, text 意见}；原文对不上抛 Conflict。"""
+    """在后台照意见改，马上返回这件活。notes 每项 {chapter_id, index 第几段, before 那一段的原文, text 意见}；原文对不上抛 Conflict。
+    说不出是哪一段的意见，index 是 None：由 AI 挑这一章里改哪几段，作者写过的段不动。"""
     for chapter_id, mine in _by_chapter(notes):
-        _swapped(service.root, novel_id, card_id, chapter_id, [{**x, "after": x["before"]} for x in mine])
+        _swapped(
+            service.root,
+            novel_id,
+            card_id,
+            chapter_id,
+            [{**x, "after": x["before"]} for x in mine if x["index"] is not None],
+        )
 
     def work(job: Job) -> None:
         _work(Desk(job, service, card_id, trace.Job(_LABEL)), notes)
@@ -57,10 +64,16 @@ def _work(desk: Desk, notes: list[dict]) -> None:
     edits, stuck = [], []
     for chapter_id, mine in _by_chapter(notes):
         desk.job.progress("revising", chapter_id=chapter_id)
-        body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
+        chapter = chapterstore.read_card_chapter(*desk.at, chapter_id)
+        body = chapter["body"]
         # 作者说了哪里不好、要怎样，照办就是，不另外搜技巧
-        problems = [{"index": x["index"], "wrong": True, "quote": x["before"][:20], "text": x["text"]} for x in mine]
-        allowed = {x["index"] for x in mine}
+        problems = [
+            {"index": x["index"] or 0, "wrong": True, "quote": x["before"][:20], "text": x["text"]} for x in mine
+        ]
+        allowed = {x["index"] for x in mine} - {None}
+        if any(x["index"] is None for x in mine):
+            who = paragraphs.written_by(desk.root, desk.novel_id, chapter)
+            allowed |= {n for n, author in enumerate(who) if author == "ai"}
         found = revise(desk.model(Task.WRITING), desk.material(chapter_id), body, problems, allowed=allowed)
         edits += [{"chapter_id": chapter_id, **x} for x in found.edits]
         stuck += [
@@ -89,6 +102,26 @@ def put_paragraphs(root: Path, novel_id: str, card_id: str, edits: list[dict]) -
                 text = _swapped(root, novel_id, card_id, chapter_id, [{**x, "after": x["value"]} for x in mine])
                 changes.apply_write(root, novel_id, refs.chapter_ref(chapter_id), text, "user")
     return change.id
+
+
+def put_back(root: Path, novel_id: str, card_id: str, chapter_id: str, edit: dict) -> str:
+    """把 AI 改过的一处换回改前的样子，返回这次改动的 id，能撤。edit 是 rounds 里 edits 的一项。
+    那一处后来又改过、找不到了，抛 Conflict。"""
+    blocks = paragraphs.split(chapterstore.read_card_chapter(root, novel_id, card_id, chapter_id)["body"])
+    now = paragraphs.split(edit["after"])  # 一段可能改成了几段；整段删掉的是空的
+    if now:
+        at = next((n for n in range(len(blocks)) if blocks[n : n + len(now)] == now), None)
+        values = [edit["before"], *[""] * (len(now) - 1)]
+    else:
+        beside = edit.get("beside", "")
+        at = next((n for n, x in enumerate(blocks) if x == beside), None) if beside else 0
+        values = [f"{beside}\n\n{edit['before']}" if beside else f"{edit['before']}\n\n{blocks[0]}"]
+    if at is None or (not now and blocks[at + 1 if beside else 0 :][:1] == [edit["before"]]):  # 没有了，或已经换回来了
+        raise Conflict("这一处后来又改过，换不回来了。请打开那一章自己改")
+    where = [
+        {"chapter_id": chapter_id, "index": at + n, "before": blocks[at + n], "value": x} for n, x in enumerate(values)
+    ]
+    return put_paragraphs(root, novel_id, card_id, where)
 
 
 def _swapped(root: Path, novel_id: str, card_id: str, chapter_id: str, edits: list[dict]) -> str:

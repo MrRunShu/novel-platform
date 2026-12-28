@@ -616,7 +616,7 @@ def test_rest_writes_every_unwritten_chapter_and_stopping_keeps_the_finished_one
     assert (done.state, done.job["label"], done.detail["wrote"], done.detail["total"]) == ("done", "连续写章", 2, 2)
     assert [d["position"] for d in done.detail["done"]] == [1, 2]
     one = ["preparing", "thinking", "writing", "checking", "updating"]
-    assert done.steps == [*one, *one, "checking"]  # 最后一次是整张卡
+    assert done.steps == [*one, *one]
 
     gate = GateChat(responses=[CHAPTER, UPDATE, LONG], hold_at=6, from_call=2)  # 第二章写到一半时停住
     svc2, nid2 = _book(tmp_path / "二", gate)

@@ -1,5 +1,10 @@
-"""写完一个阶段、写完整张卡以后看什么：什么时候该看，看的材料怎么拼，整张卡最后要收的尾。查出来怎么改在 polish。"""
+"""写完一段、写完整张卡以后看什么：看的材料怎么拼，回复怎么读，整张卡最后要收的尾。该不该看在 storage/reviews.py，查出来怎么改在 polish。
 
+给模型看的章号就是全书第几章，和页面上的一样：它写在毛病里的「第 5 章」作者看到时不用再换算。
+"""
+
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -9,14 +14,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import NonEmptyStr, validate
+from novel_platform.llm.client import ask
+from novel_platform.llm.context import bulleted, joined, section
+from novel_platform.llm.loose import Number, Numbers
+from novel_platform.llm.parsing import NonEmptyStr, Reply, extract_json, validate
+from novel_platform.planning.step_text import stage_text, step_text
+from novel_platform.planning.world_text import planted_in
 from novel_platform.storage import (
-    cardstore,
+    author_notes,
     chapterstore,
+    deduction,
     issues,
     novels,
     paragraphs,
+    reviews,
     route,
+    route_cells,
     seeds,
     setting_text,
     setting_view,
@@ -25,44 +38,149 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import SettingChange
-from novel_platform.writing.check import ask_review
+from novel_platform.storage.timeline import Timeline
+from novel_platform.writing import route_ideas
+from novel_platform.writing.check import BLOCK, ask_review, find
 
 _WHOLE_MAX = 40_000  # 整张卡的正文不超过这么多字就全给；再长给每章的概述，要引原句再取那一章
 SEED_OPEN = "伏笔没收"  # 问题表里的种类
-
-
-def due(root: Path, novel_id: str, card_id: str, chapter_id: str) -> tuple[str | None, bool]:
-    """刚写完这一章以后该看什么：(写完了的阶段 id, 整张卡是不是写完了)。"""
-    with novels.session(root, novel_id) as s:
-        found = route.look(s, card_id)
-    stage_id = next(x["stage_id"] for x in found.chapters if x["id"] == chapter_id)
-    whole = ready(root, novel_id, card_id)
-    return stage_id if stage_id and ready(root, novel_id, card_id, stage_id) else None, whole
-
-
-def ready(root: Path, novel_id: str, card_id: str, stage_id: str | None = None) -> bool:
-    """这个阶段（不给就是整张卡）能不能连起来读了：作者定了写到这里结束，章也都写完了。阶段只有一章的不用连起来读。"""
-    with novels.session(root, novel_id) as s:
-        found, finished = route.look(s, card_id), cardstore.card_row(s, card_id).finished
-    if stage_id is None:
-        ended, least, chapters = finished, 1, found.chapters
-    else:
-        ended, least = next(x["ended"] for x in found.stages if x["id"] == stage_id), 2
-        chapters = [x for x in found.chapters if x["stage_id"] == stage_id]
-    return ended and len(chapters) >= least and all(x["status"] == chapterstore.DONE for x in chapters)
+FLAW = "审核"  # 审一段挑出来的小毛病，记在 rounds 里的类别
+_BEFORE, _BEFORE_MOST = 2, 20  # 这一段前面至少讲最后几章；同一个阶段的都讲，最多这么多
 
 
 def finished_chapters(root: Path, novel_id: str, card_id: str) -> list[dict]:
-    """这张卡写完的章，按先后；比 chapterstore 的多一格 stage_id。"""
-    with novels.session(root, novel_id) as s:
-        stage_of = {x["id"]: x["stage_id"] for x in route.look(s, card_id).chapters}
+    """这张卡写完的章，按先后；比 chapterstore 的多一格 stage_id，position 换成全书第几章。"""
     chapters = chapterstore.read_card_chapters(root, novel_id, card_id, statuses=(chapterstore.DONE,))
-    return [{**x, "stage_id": stage_of[x["id"]]} for x in chapters]
+    with novels.session(root, novel_id) as s:
+        order, stage_of = Timeline(s), {x["id"]: x["stage_id"] for x in route.look(s, card_id).chapters}
+    return [{**x, "stage_id": stage_of[x["id"]], "position": order.shown(x)} for x in chapters if x["id"] in stage_of]
 
 
-def stage_problems(model: BaseChatModel, chapters: list[dict], bodies: dict[str, str]) -> list[dict]:
-    """连着读一个阶段的正文。bodies 是这几章现在的正文 {章 id: 正文}。"""
-    return ask_review(model, "stage_check", _whole(chapters, bodies), bodies)[0]
+# ---- 一段 ----
+
+
+@dataclass
+class Found:
+    """审一段的结果。flaws 是改几段字就好的，形状见 check，sort 是它属于哪一类内容；opinions 是要作者定的
+    [{chapter_id, text, how, affects 会影响哪几章, idea 提议怎么改图，不是改图的是 None}]；dropped 是写得不对、丢掉了几条。"""
+
+    flaws: list[dict]
+    opinions: list[dict]
+    dropped: int
+
+
+class _Flaw(Reply):
+    quote: NonEmptyStr = Field(alias="原句")
+    text: NonEmptyStr = Field(alias="毛病")
+    how: str = Field("", alias="怎么改")
+    sort: str = Field("", alias="哪一类")
+
+
+class _Opinion(route_ideas.Said):
+    number: Number = Field(alias="第几章")
+    text: NonEmptyStr = Field(alias="毛病")
+    how: str = Field("", alias="怎么改")
+    op: str = Field("", alias="改图")
+    affects: Numbers = Field([], alias="影响")
+
+
+def span_problems(
+    model: BaseChatModel, root: Path, novel_id: str, card_id: str, chapters: list[dict], bodies: dict[str, str]
+) -> Found:
+    """连着读挨着的几章。chapters 是 finished_chapters 里的几项，bodies 是它们现在的正文 {章 id: 正文}。
+    几条里有写得不对的先重问一次，还不对就丢掉那几条，别的照收。"""
+    every = finished_chapters(root, novel_id, card_id)
+    chapters = [x for x in chapters if x["id"] in {y["id"] for y in every}]
+    text, tool = _material(root, novel_id, chapters, bodies)
+    with novels.session(root, novel_id) as s:
+        user = joined(_around(s, card_id, chapters, every), section("要看的几章", f"\n{text}"))
+    numbers = {x["position"]: x["id"] for x in every}
+    parse = partial(_read_span, bodies=bodies, numbers=numbers)
+    return ask(model, "stage_review", user, parse, 1, block=BLOCK, tool=tool, lenient=partial(parse, strict=False))
+
+
+def _around(s: Session, card_id: str, chapters: list[dict], every: list[dict]) -> str:
+    """正文以外要知道的：阶段卡，写了哪几件事，这一段前面讲了什么，没收的伏笔，作者的要求，已经提过的。"""
+    found, mine = route.look(s, card_id), {x["id"] for x in chapters}
+    stages = {x["stage_id"] for x in chapters}
+    cards = [stage_text(x, {}) for x in found.stages if x["id"] in stages]
+    steps_of = {x["id"]: x["step_ids"] for x in found.chapters}
+    points = [
+        f"第 {chapter['position']} 章：{step_text(found.step(i))}"
+        for chapter in chapters
+        for i in steps_of.get(chapter["id"], ())
+    ]
+    ahead = every[: next(n for n, x in enumerate(every) if x["id"] in mine)]
+    near = [x for n, x in enumerate(ahead, 1) if x["stage_id"] in stages or n > len(ahead) - _BEFORE][-_BEFORE_MOST:]
+    open_seeds = seeds.open_until(s, timeline.after_chapter(chapters[-1]["id"]))
+    asked = [f"{label}：{x}" for label, x in author_notes.told(s, author_notes.WANT, author_notes.NO)]
+    told = [x["text"] for x in issues.unsolved(s, card_id) if x["chapter_id"] in mine]
+    told += [x["text"] for row in reviews.listing(s, card_id) for x in row["ideas"] if x["chapter_id"] in mine]
+    return joined(
+        section("阶段卡", "\n\n".join(cards)),
+        section("这一段写了哪几件事", bulleted(points)),
+        section(
+            "这一段前面讲了什么", bulleted([f"第 {x['position']} 章：{x['summary']}" for x in near if x["summary"]])
+        ),
+        section(
+            "没收的伏笔",
+            bulleted(
+                [
+                    x["what"] + planted_in(x["chapter_no"])
+                    for x in seeds.shortened(open_seeds, set())
+                    if not x["closed_later"]
+                ]
+            ),
+        ),
+        section("作者的要求", bulleted([*asked, *deduction.wishes(s, card_id)])),
+        section("已经提过的意见", bulleted(list(dict.fromkeys(told)))),
+    )
+
+
+def _read_span(reply: str, *, bodies: dict[str, str], numbers: dict[int, str], strict: bool = True) -> Found:
+    """「目标的结果」「主角的变化」只为让模型先想清楚再挑，这里不收。"""
+    data = extract_json(reply)
+    small, big = data.get("小改", []), data.get("要作者定", [])
+    if not isinstance(small, list) or not isinstance(big, list) or not {"小改", "要作者定"} & data.keys():
+        raise AgentOutputError("要有「小改」「要作者定」这两份列表，没有就写空列表")
+    out, wrong = Found([], [], 0), []
+    for read, items, into in ((_flaw, small, out.flaws), (_opinion, big, out.opinions)):
+        for x in items:
+            try:
+                into.append(read(x, bodies, numbers, strict))
+            except AgentOutputError as exc:
+                wrong.append(str(exc))
+    if wrong and strict:
+        raise AgentOutputError("；".join(wrong))
+    out.dropped = len(wrong)
+    return out
+
+
+def _flaw(data, bodies: dict[str, str], numbers: dict[int, str], strict: bool) -> dict:
+    """在哪一章以原句为准：抄了原句就找得到，章号写没写对都一样。"""
+    said = validate(_Flaw, data, "一处小改")
+    if not (at := find(said.quote, bodies)):
+        raise AgentOutputError(f"正文里没有「{said.quote[:30]}」：原句要逐字照抄，只抄一段里的")
+    text = f"{said.text.rstrip('。')}。{said.how}" if said.how else said.text
+    sort = said.sort if said.sort in (route_ideas.TURNING, *route_cells.POINT_KINDS) else ""
+    where = {"chapter_id": at[0], "index": at[1]}
+    return {**where, "kind": FLAW, "wrong": True, "quote": said.quote, "text": text, "against": "", "sort": sort}
+
+
+def _opinion(data, bodies: dict[str, str], numbers: dict[int, str], strict: bool) -> dict:
+    """改图的那几格写得不全：最后一次就不当改图的提议，意见照留。"""
+    said = validate(_Opinion, data, "一条要作者定的")
+    chapter_id = numbers.get(said.number)
+    if chapter_id not in bodies:
+        raise AgentOutputError(f"「第几章」写了 {said.number}，这一段里没有这一章")
+    idea = None
+    try:
+        idea = route_ideas.read(said.op, said, chapter_id, numbers) if said.op else None
+    except AgentOutputError:
+        if strict:
+            raise
+    affects = [numbers[n] for n in dict.fromkeys(said.affects) if n in numbers]
+    return {"chapter_id": chapter_id, "text": said.text, "how": said.how, "affects": affects, "idea": idea}
 
 
 def _whole(chapters: list[dict], bodies: dict[str, str]) -> str:
@@ -107,7 +225,7 @@ def card_problems(
 
 
 def _material(root: Path, novel_id: str, chapters: list[dict], bodies: dict[str, str]) -> tuple[str, BaseTool | None]:
-    """整张卡给模型看的样子，和要不要给它一个看全文的工具：不太长就全给，太长给每章的概述，自己挑着看。"""
+    """这几章给模型看的样子，和要不要给它一个看全文的工具：不太长就全给，太长给每章的概述，自己挑着看。"""
     if sum(map(len, bodies.values())) <= _WHOLE_MAX:
         return _whole(chapters, bodies), None
     by_number = {x["position"]: bodies[x["id"]] for x in chapters}

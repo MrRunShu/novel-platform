@@ -167,6 +167,8 @@ AI_ROUTES = (
     _NOVEL + "/world/decide",
     _NOVEL + "/inbox/{item_id}/act",
     *(_NOVEL + "/stages/{stage_id}/" + x for x in ("turn", "end")),
+    _CARD + "/reviews",
+    _NOVEL + "/reviews/{review_id}/go-on",
 )
 _AI_PATH = re.compile("|".join(re.sub(r"\{\w+\}", "[^/]+", path) for path in AI_ROUTES))
 

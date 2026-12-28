@@ -53,6 +53,7 @@ from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.stopping import Stopped, stop_on
 from novel_platform.storage import activity, card_names, changes, chat_sessions, drafts, novels, refs, transcript, turns
+from novel_platform.writing import reviewing
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -63,6 +64,7 @@ _HISTORY_EVENTS = ("changed", "started", "skill_read", "asked", "confirm")  # �
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
 _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
+_LET_GO_SECONDS = 2.0  # 审核停下以后，最多再等这么久它放手
 _STALE_CARD = "这张卡已经过时了（在别处答过，或换了新的卡），请看现在的这一张"
 
 _log = logging.getLogger(__name__)
@@ -650,12 +652,13 @@ class ChatManager:
 
     def rewind(self, novel_id: str, session_id: str, turn_id: str) -> list[dict]:
         """退回到作者的某一句之前：这一支从那里接着，书里那之后 AI 改的东西还原。返回没退的清单（见 turns.rewind）。
-        这本书还有 AI 的活在跑就拒绝。别的对话当前这一支里也有的句子（分叉前共有的）不撤书里的改动，列在清单里。"""
+        这本书还有 AI 的活在跑就拒绝；只剩审核在跑的，先停下它：不然写完一段的几分钟里退不了刚说的那句。别的对话当前这一支里也有的句子（分叉前共有的）不撤书里的改动，列在清单里。"""
         self._check_session(novel_id, session_id)
         root = self._service.root
         thread_id = self._thread_id(novel_id, session_id)
         claim = self._claim(thread_id, leaves_mark=False)  # 退回期间这个对话不能发话
         try:
+            self._stop_reviews(novel_id)
             others = [s["id"] for s in chat_sessions.list_sessions(root, novel_id) if s["id"] != session_id]
             return transcript.rewind(
                 root,
@@ -667,6 +670,12 @@ class ChatManager:
             )
         finally:
             self._release(thread_id, claim)
+
+    def _stop_reviews(self, novel_id: str) -> None:
+        running = self._service.jobs.running(novel_id)
+        if running and all(job.owner_id.startswith(reviewing.owner("")) for job in running):
+            reviewing.stop(self._service, novel_id)
+            activity.wait_idle(novel_id, _LET_GO_SECONDS)
 
     def fork(self, novel_id: str, session_id: str, turn_id: str) -> dict:
         """从作者的某一句分叉：新对话带着那一句之前的全部，原对话和书的内容都不动。返回新对话。"""

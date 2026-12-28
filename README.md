@@ -70,14 +70,17 @@ src/novel_platform/
   deduce/           推演：一步一步推出一张故事卡的剧情（先看 __init__.py 里的分工）
   skills/           写作技巧库：读文件、向量索引、检索
   writing/          写章
-    write_chapter.py  写章的活：一章章写，写完阶段、整张卡连读，停和接着做
+    write_chapter.py  写章的活：一章章写，停和接着做
     draft.py          写出一章的正文：重对停在哪、想、流式写、落笔
     bundle.py         写章材料 Material：想、写、改能看到什么只在这里挑
     facts.py          写到这一章为止定下的事，给检查和更新用（看得到秘密和状态）
     check.py          找一章的毛病：能数的程序数，别的问审核模型；不让改稿的人看到秘密
     revise.py         照毛病只改那几段：搜技巧、守住作者写过的段落和字数
-    polish.py         查和改的循环，最多两轮；三层检查都走它，改不好的进问题表
-    review.py         写完阶段、整张卡以后看什么，和整张卡的收尾（伏笔、升档）
+    polish.py         查和改的循环：每章两轮，审核三轮；改不好的进问题表
+    review.py         审一段、审整张卡看什么，回复怎么读，和整张卡的收尾（伏笔、升档）
+    reviewing.py      审核这件活：什么时候起、停、接着审，照作者一句话改一条意见；不占着卡
+    review_record.py  审过的每一次给页面看的样子
+    route_ideas.py    审核提议改图的四种：怎么读、怎么存、采纳以后怎么落
     chapter_update.py 写后更新：概述、对照打算、变化、新出场的人（待确认），把步归到故事线
     rework.py         作者对正文提意见，和只改正文的几段
     desk.py           一件写章的活里各步共用的东西
@@ -88,7 +91,7 @@ src/novel_platform/
     volume_plan.py    卷纲怎么来：问三件、别的由 AI 写、用之前补一次；volume_ai.py 问模型的两件事
     volume_text.py    卷纲写给模型看是什么样；world_text.py 这本书的底子写成文字
     promote.py        把一张故事卡升级为卷：只问一件，别的由 AI 反推
-    step_text.py      路线图上的步写成给模型看的话
+    step_text.py      路线图上的步、阶段卡写成给模型看的话
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
     db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级

@@ -1,6 +1,7 @@
 """带脚本回复的假模型页面服务：给真实浏览器验收用，不调真模型、不碰真实 data/。
 
     python tests/fake_app.py --port 8765
+    python tests/fake_app.py --port 8765 --review    多两张看审核用的卡，见 seed_review
 
 数据放在一个临时文件夹里，进程退出就没了。预置数据是 seed(svc)，模型的回复是 reply_for(role, user)；
 以后几段要验收别的页面时，往这两个函数里加东西。"""
@@ -16,13 +17,25 @@ import builders
 import fake_story
 import fake_world
 import this_copy
-from conftest import NO_PROBLEMS, FakeChat, FakeToolChat, ai_message, outline_reply, split_reply, write_skill
+from conftest import (
+    NO_PROBLEMS,
+    FakeChat,
+    FakeToolChat,
+    ai_message,
+    outline_reply,
+    raised,
+    reviewed,
+    slip,
+    split_reply,
+    write_skill,
+)
 from fake_embedder import FakeEmbedder
 from fake_keys import MemoryKeys
 from fake_models import FakeModels
 from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import SecretStr
 
+from novel_platform import inbox
 from novel_platform.app import create_app
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.models import Models
@@ -30,13 +43,16 @@ from novel_platform.llm.providers import Interface, ModelFacts, Provider
 from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import (
+    authors,
     cardstore,
     chapterstore,
     chat_sessions,
+    deduction,
     ids,
     kinds,
     lines,
     novels,
+    refs,
     route,
     seeds,
     setting_changes,
@@ -45,11 +61,21 @@ from novel_platform.storage import (
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.app_settings import SettingsStore
 from novel_platform.storage.model_lists import Listed
+from novel_platform.writing import ending, reviewing
 
 this_copy.check()
 
 ROLES = ("chapter_think", "chapter_write", "chapter_check", "chapter_revise", "chapter_update", "chapter_title")
-ROLES += ("stage_check", "card_check", "rework_check", "chapter_split", "chapter_outline", "outline_sync")
+ROLES += (
+    "stage_review",
+    "opinion_revise",
+    "chapter_merge",
+    "card_check",
+    "rework_check",
+    "chapter_split",
+    "chapter_outline",
+    "outline_sync",
+)
 ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
 ROLES += ("stage_card", "stage_turn", "chapter_ideas", "turning_point")
 ROLES += ("chat_title", "chat_system")
@@ -92,6 +118,8 @@ def _revise(user: str) -> str:
     blocks = dict(re.findall(r"［(\d+)］(.+)", user.split("## 正文\n")[1]))
     asked = user.split("## 要改的地方\n")[1]
     named = [n for n in dict.fromkeys(re.findall(r"第 (\d+) 段「", asked)) if "（不能动）" not in blocks[n]]
+    if not named and "个汉字，要减到" not in asked:  # 说的是一整章：挑最后一段能动的
+        named = [n for n, x in blocks.items() if "（不能动）" not in x][-1:]
     out = [f"【第 {n} 段】\n为什么：照说的改了\n{FIXED}{blocks[n].removeprefix(FIXED)}" for n in named]
     if "个汉字，要减到" in asked:
         spare = [n for n in blocks if n not in named][: 1 if TASKS[1] in user else 9]
@@ -102,8 +130,45 @@ def _revise(user: str) -> str:
 def _first_problem(user: str, kind: str, why: str, until: str = "\n## 出场的人") -> str:
     """连读：在最后一章里挑一处；改过的章就不再挑。"""
     last = user.split(until)[0].split("\n## ")[-1].split("\n", 1)[1]
-    said = [] if FIXED in last else [{"类别": kind, "原句": last[:20], "毛病": why, "依据": ""}]
+    said = [] if FIXED in last else [{"类别": kind, "原句": last.split("\n\n")[0][:20], "毛病": why, "依据": ""}]
     return _json({"问题": said})
+
+
+CUT = "审到一半断线"  # 作者对故事卡的要求里有这几个字，头一次审核就断，待处理里多一件「没做完」
+
+
+def _stage_review(user: str) -> str:
+    """审一段：最后一章挑一处小毛病（改过的不再挑），两条要作者定的，和改图的四种：
+    加一章、立转折点总有，两章以上多一条合成，三章以上多一条删。"""
+    if CUT in user and _nth(CUT) == 1:
+        raise RuntimeError("假模型断线")
+    parts = re.split(r"^## 第 (\d+) 章.*\n", user, flags=re.MULTILINE)[1:]
+    chapters = [(int(n), body.strip()) for n, body in zip(parts[::2], parts[1::2])]
+    last, body = chapters[-1]
+    small = [] if FIXED in body else [slip(body.split("\n\n")[0][:20], "和前一章的结尾是同一个样子", "换个收尾", 哪一类="日常")]
+    big = [
+        raised(last, "主角和开头比没有变化", "让他学会一条新规矩", 影响=[last]),
+        raised(chapters[0][0], "老周说过要回来，后面再没提", "后面让他露一面"),
+        raised(chapters[0][0], "节奏一直很紧", "松一口气", "加一章", 写什么="老周教他认路", 类型=["日常"]),
+        raised(
+            last, "这一段没有要他拿主意的事", "让他选一次", "立一个转折点", 怎么选="把手册交出去", 会怎样="没人再信他"
+        ),
+    ]
+    if len(chapters) > 1:
+        both = [n for n, _ in chapters[:2]]
+        big.append(raised(both[0], "两章写的是差不多的事", "并在一起写", "几章合成一章", 哪几章=both))
+    if len(chapters) > 2:
+        big.append(raised(chapters[1][0], "没有新的事", "删去不影响后面", "删一章"))
+    return reviewed(*small, big=big)
+
+
+def _opinion(user: str) -> str:
+    """照作者的话改一条意见：怎么改换成他说的，别的几格照抄。"""
+    old = dict(re.findall(r"^(\S+?)：(.*)$", user.split("## 原来的意见\n")[1].split("\n\n## ")[0], re.MULTILINE))
+    said = user.split("## 作者的想法\n")[1].strip()
+    lists = {k: old[k].split("、") for k in ("类型", "哪几章") if k in old}
+    same = {k: old[k] for k in ("写什么", "怎么选", "会怎样") if k in old}
+    return _json({"怎么改": f"照你说的：{said}", "会动哪几章": [], **same, **lists})
 
 
 def _chapter(title: str, han_count: int) -> str:
@@ -123,7 +188,13 @@ def _update(user: str) -> str:
     line = re.match(r"- ([^：\n]+)：", parts["没完的故事线"])
     free = re.search(r"^第 (\d+) 步（还没归哪条线）", parts["这一章写的步"], re.MULTILINE)
     change = {"谁": HERO, "栏": "能力", "什么": "看懂规则", "变成": "第二条", "为什么": "熬过一夜", "原文": quote}
-    aside = {"类型": ["关系", "日常"], "谁的视角": "", "一句话": "和老周分一壶热水", "影响": "老周肯给他留门", "原文": quote}
+    aside = {
+        "类型": ["关系", "日常"],
+        "谁的视角": "",
+        "一句话": "和老周分一壶热水",
+        "影响": "老周肯给他留门",
+        "原文": quote,
+    }
     seed = {"一句话": "老周夜里从不抬头", "原文": quote}
     return _json(
         {
@@ -243,8 +314,12 @@ def reply_for(role: str, user: str) -> str:
         return _revise(user)
     if role == "chapter_update":
         return _update(user)
-    if role == "stage_check":
-        return _first_problem(user, "重复", "和前一章的结尾是同一个样子")
+    if role == "stage_review":
+        return _stage_review(user)
+    if role == "opinion_revise":
+        return _opinion(user)
+    if role == "chapter_merge":
+        return _chapter("合好的一章", 900)
     if role == "card_check":
         return _first_problem(user, "可以更好", "最要紧的一下写得太快")
     if role == "rework_check":
@@ -460,6 +535,45 @@ def seed(svc: Service) -> dict:
     return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
 
 
+def seed_review(svc: Service, nid: str) -> dict:
+    """看审核用的两张卡，各有一个阶段、四章写好的正文。只在 --review 时加，别的验收不多出这两张。
+    review_card 还没审：点「这个阶段到这里结束」就审。five_card 审过了，待处理里五类各有：报错（又审一次，断了）、
+    待决定（一条意见点过「解决」，改好了）、问题、待入库、建议。"""
+    ready, five = (_written_card(svc, nid, name) for name in ("守夜人的约定", "天亮以前"))
+    root, card = svc.root, five["card"]
+    builders.entry(
+        root, nid, kinds.PLACE, "地下二层", intro="钥匙开不了的那一层", pending=True, born=five["chapters"][1]
+    )
+    ending.end_stage(svc, nid, five["stage"])
+    builders.finish_jobs(svc, nid)
+    said = [x for x in inbox.listing(svc, nid, card) if x["id"].startswith("issue:")]
+    inbox.act(svc, nid, said[-1]["id"], inbox.Reply("fix"))
+    builders.finish_jobs(svc, nid)
+    with novels.session(root, nid) as s:
+        deduction.add_wish(s, card, CUT)
+    reviewing.start_asked(svc, nid, card)
+    builders.finish_jobs(svc, nid)
+    return {"review_card": ready["card"], "review_stage": ready["stage"], "five_card": card}
+
+
+def _written_card(svc: Service, nid: str, name: str) -> dict:
+    root = svc.root
+    card = builders.card(root, nid, body=f"# {name}\n\n## 核心\n一个人守到天亮")
+    events = ("接过钥匙", "钥匙开不了地下二层", "老周替他值了半夜", "天亮前有人敲门")
+    chapters = [builders.planned_chapter(root, nid, card, story=x, title=x) for x in events]
+    with novels.session(root, nid) as s:
+        stage = route.add_stage(s, card, {"name": "头一夜", "goal": "守到天亮"}, route.USER)
+        steps = [route.add_step(s, stage, {"event": x, "kinds": ["麻烦"]}, route.USER, changes=[]) for x in events]
+        route.set_chapters(s, card, {c: [x] for c, x in zip(chapters, steps)})
+    for n, (chapter, title) in enumerate(zip(chapters, events), 1):
+        body = f"第{n}夜，{title}。\n\n{_han(200)}"
+        chapterstore.write_chapter_partial(root, nid, card, title, body, chapter_id=chapter)
+        chapterstore.finish_chapter(root, nid, card, chapter, title, body)
+        authors.mark(root, nid, refs.chapter_ref(chapter), refs.read_ref(root, nid, refs.chapter_ref(chapter)), "ai")
+        chapterstore.update_chapter(root, nid, card, chapter, {"summary": f"{title}。"})
+    return {"card": card, "stage": stage, "chapters": chapters}
+
+
 def _demo_models(key: str, url: str):
     """假服务商：密钥以 demo 开头才认；还多列一个没有内置的模型。"""
     if not key.startswith("demo"):
@@ -548,11 +662,14 @@ def build(root: Path):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--review", action="store_true")
     args = parser.parse_args()
     import uvicorn
 
     with tempfile.TemporaryDirectory(prefix="fake_app_", ignore_cleanup_errors=True) as root:
         app, made = build(Path(root))
+        if args.review:
+            print("看审核的卡：", seed_review(app.state.service, made["novel_id"]))
         print(f"假模型服务：http://127.0.0.1:{args.port}  预置的书 {made['novel_id']}，数据在 {root}（退出即删）")
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

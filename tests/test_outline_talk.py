@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import chat_history, update_reply
+from conftest import REVIEWED, chat_history, update_reply
 from test_outline import LAST, idea, ideas_reply, stage_reply
 from test_outline_edges import _settle, _stuck, _use
 from test_story_loop import Held, Loop
@@ -320,12 +320,12 @@ def test_a_batch_he_has_not_seen_is_not_settled(b):
 def test_a_broken_read_through_survives_the_next_stage_card(b):
     b.begin()
     b.write_next()
-    b.model.sides["stage_check"] = ""
+    b.model.sides["stage_review"] = ""
     b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1, "ends_stage": True}]})
     [broken] = b.items("job:")
     b.model.sides["stage_card"] = stage_reply(**LAST)
     assert b.draft("stage") and b.items("job:") == [broken]
-    b.model.sides["stage_check"] = '{"问题": []}'
+    b.model.sides["stage_review"] = REVIEWED
     b.act(broken, "yes")
     assert b.items("job:") == [] and b.items("idea:")
 

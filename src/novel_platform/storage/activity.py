@@ -5,6 +5,7 @@
 """
 
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -52,6 +53,13 @@ def working(novel_id: str) -> Iterator[None]:
 
 def busy(novel_id: str) -> bool:
     return _running[novel_id] > 0
+
+
+def wait_idle(novel_id: str, seconds: float) -> None:
+    """等在跑的活放手：叫停的活收完尾，到不再算「在跑」，中间还差一点点。等不到也不报错，由后面的 quiet 拒绝。"""
+    until = time.monotonic() + seconds
+    while busy(novel_id) and time.monotonic() < until:
+        time.sleep(0.01)
 
 
 @contextmanager

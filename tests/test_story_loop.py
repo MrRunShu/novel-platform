@@ -148,7 +148,7 @@ def test_a_stage_ends_and_then_the_card_ends(b):
     assert b.next()["kind"] == "chapter"
     b.write_next()
     assert b.next()["kind"] == "stage" and b.route()["chapters"][1]["ends_stage"]
-    assert (len(b.model.asked("stage_check")), b.model.asked("card_check")) == (1, [])
+    assert (len(b.model.asked("stage_review")), b.model.asked("card_check")) == (1, [])
 
     b.model.sides["stage_card"] = stage_reply(名字="进城", 上一阶段写完时="信了船家", **LAST)
     item = b.draft("stage")

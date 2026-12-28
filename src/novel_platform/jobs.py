@@ -86,6 +86,11 @@ class Job:
         if self.stopping.is_set():
             raise Stopped
 
+    def detail(self) -> dict:
+        """现在的进度。"""
+        row = store.read(self._root, self.novel_id, self.id)
+        return row["detail"] if row else {}
+
     def progress(self, step: str | None = None, **detail) -> None:
         """记下干到哪一步（不给就不换步），把 detail 并进已有的进度，并通知页面。
         这件活已经被收走（强行停掉、判成中断）时抛 Stopped。"""

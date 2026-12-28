@@ -6,7 +6,7 @@ from novel_platform import deduce, outline
 from novel_platform.planning import chapters, promote, volume_plan
 from novel_platform.storage import card_names, refs
 from novel_platform.world import blend, opening
-from novel_platform.writing import rework, write_chapter
+from novel_platform.writing import review_record, reviewing, rework, write_chapter
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -26,6 +26,7 @@ def report_of(service: "Service", novel_id: str, job: dict) -> dict | None:
         rework.KIND: _rework,
         volume_plan.KIND: _volume,
         promote.KIND: _promote,
+        reviewing.KIND: _review,
     }.get(job["kind"])
     found = make and make(service, novel_id, job)
     return found and {k: v for k, v in found.items() if v}
@@ -129,6 +130,27 @@ def _rework(service: "Service", novel_id: str, job: dict) -> dict | None:
     if result["edits"]:
         return None
     return {"title": "这几段没有改", "body": "\n".join(x["why"] for x in result["stuck"])}
+
+
+def _review(service: "Service", novel_id: str, job: dict) -> dict:
+    """审完一段：改好几处，几件等他定。review 是页面画审核结果卡用的数。"""
+    detail = job["detail"]
+    found = review_record.one(service, novel_id, detail["review_id"], done=True)
+    waiting = sum(x["state"] == "open" for x in found["opinions"])
+    tips, fixed = sum(x["state"] == "open" for x in found["ideas"]), len(found["fixes"])
+    told = [
+        f"改好了 {fixed} 处小毛病。" if fixed else "没有要改的小毛病。",
+        f"{waiting} 件等你定，可以先放着。" if waiting else "没有要你定的事。",
+        f"另有 {tips} 条改图的建议，不急。" if tips else "",
+        f"还有 {detail['dropped']} 条写得不对，没有留下。" if detail["dropped"] else "",
+        *detail["notes"],
+    ]
+    return {
+        "title": f"{job['label'].removeprefix('审核')}审完了",
+        "body": "\n".join(filter(None, told)),
+        "link": f"inbox:{detail['card_id']}",
+        "review": {"id": found["id"], "fixed": fixed, "waiting": waiting, "tips": tips},
+    }
 
 
 def _volume(service: "Service", novel_id: str, job: dict) -> dict | None:

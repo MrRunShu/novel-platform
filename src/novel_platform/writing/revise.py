@@ -11,7 +11,7 @@ from functools import partial
 from langchain_core.language_models import BaseChatModel
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.client import ask
+from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import paragraphs
@@ -37,12 +37,21 @@ class Revision:
 
 
 def revise(
-    model: BaseChatModel, material: Material, body: str, problems: list[dict], *, allowed: Collection[int]
+    model: BaseChatModel,
+    material: Material,
+    body: str,
+    problems: list[dict],
+    *,
+    allowed: Collection[int],
+    more: str = "",
 ) -> Revision:
-    """problems 见 check；allowed 是能动哪几段。写得不够好的，拿那个毛病去搜技巧；写错了的不搜。"""
+    """problems 见 check，审核挑的另有 sort 哪一类内容；allowed 是能动哪几段；more 是接在后面的另一份提示词。写得不够好的，拿那个毛病去搜技巧；写错了的不搜。"""
     skills = _skills([x for x in problems if not x["wrong"]])
     blocks = paragraphs.split(body)
-    listed = [f"{n}. {_where(x)}{x['text']}" for n, x in enumerate(problems, 1)]
+    listed = [
+        f"{n}. {_where(x)}{f'（{sort}）' if (sort := x.get('sort')) else ''}{x['text']}"
+        for n, x in enumerate(problems, 1)
+    ]
     numbered = [f"［{i + 1}］{'' if i in allowed else '（不能动）'}{x}" for i, x in enumerate(blocks)]
     user = joined(
         material.text(*_GIVEN),
@@ -54,7 +63,8 @@ def revise(
     most = len(blocks) if whole else len(problems) * 3 + 2
     parse = partial(_read, body=body, blocks=blocks, allowed=allowed, asked=len(problems), most=most)
     lenient = partial(parse, strict=False)
-    found = ask(model, "chapter_revise", user, parse, format_retries=1, block=BLOCK, lenient=lenient)
+    system = load_prompt("chapter_revise") + (load_prompt(more) if more else "")
+    found = ask(model, "chapter_revise", user, parse, format_retries=1, block=BLOCK, system=system, lenient=lenient)
     found.skills = [x.name for x in skills]
     return found
 

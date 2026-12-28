@@ -20,7 +20,7 @@ from novel_platform.storage import author_notes, cardstore, chapterstore, deduct
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
-from novel_platform.writing import ending, rework
+from novel_platform.writing import ending, reviewing, rework
 from novel_platform.writing.write_chapter import skip_update, start_writing
 
 if TYPE_CHECKING:
@@ -216,7 +216,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
 
     @ctx.tool("没结束")
     def end_stage(words: str, card: str = ""):
-        """他说这一段、这个阶段就写到这里了，用它结束现在这个阶段，接着就能定下一张阶段卡；写好的几章会在后台连起来读一遍。
+        """他说这一段、这个阶段就写到这里了，用它结束现在这个阶段，接着就能定下一张阶段卡；写好的几章会在后台审一遍。
         整张故事卡都不写了，用 plan_stage 起一张，再用 settle_draft 的 finish。他只是说一章写完了的，不要用。words、card 同 settle_draft。"""
         spoken.check(words, ctx.said, spoken.ENDED, "结束这个阶段")
         with novels.session(service.root, novel_id) as s:
@@ -263,6 +263,12 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
             for x in remarks
         ]
         return started(rework.start(service, novel_id, ctx.card(card), notes))
+
+    @ctx.tool("没开始审")
+    def review_now(card: str = ""):
+        """他说审一下、回头看看写得怎么样时用：在后台把还没审过的几章连起来审一遍（都审过了就再审最后那个阶段），小毛病直接改，
+        要动剧情的列出来等他定，不耽误接着写。写完一个阶段会自己审，不用催。card 同 plan_stage。"""
+        return started(reviewing.start_asked(service, novel_id, ctx.card(card)))
 
     @ctx.tool("没开始融合")
     def blend_world(main: str, others: list[str] | None = None, wish: str = ""):
@@ -311,6 +317,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         skip_record,
         write_chapter,
         revise_text,
+        review_now,
         blend_world,
         note_author,
     ]

@@ -2,7 +2,7 @@
 每个方法都是"调用 storage / planning / 模型"。
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -30,7 +30,7 @@ from novel_platform.storage import (
     state,
 )
 from novel_platform.world import blend, opening
-from novel_platform.writing import rework, write_chapter
+from novel_platform.writing import reviewing, rework, write_chapter
 
 _ON_CARD = (write_chapter.KIND, deduce.KIND, chapters.KIND)  # 做完以后，下一步还在那张故事卡上的活
 
@@ -47,14 +47,19 @@ class Service:
         self.chat = ChatManager(self)
         self.jobs.on_done = self._tell_done
 
-    def _tell_done(self, novel_id: str, job: dict) -> None:
-        """一件活做完：在对话里留一份交代，后面写上下一步。这件活还没放掉位子，算下一步时当它已经不占着了。"""
+    def _tell_done(self, novel_id: str, job: dict) -> Callable[[], None] | None:
+        """一件活做完：在对话里留一份交代，后面写上下一步。这件活还没放掉位子，算下一步时当它已经不占着了。
+        审核做完再问一次该不该审：审着的时候又写完了一段的，接上。"""
         following = None
         if job["kind"] in _ON_CARD:
             following = next_step.decide(next_step.card_now(self, novel_id, job["owner_id"], but=job["id"]))
         elif job["kind"] == opening.KIND:  # 开完书接着写第一张故事卡
             following = next_step.look(self, novel_id)
         self.chat.report(novel_id, job, following)
+        if job["kind"] not in reviewing.KINDS:
+            return None
+        card_id, auto = job["owner_id"].removeprefix(reviewing.owner("")), job["detail"].get("auto", False)
+        return lambda: reviewing.start_due(self, novel_id, card_id, auto=auto)
 
     # ---- 模型 ----
 
@@ -98,7 +103,7 @@ class Service:
     @contextmanager
     def _stopped(self, novel_id: str, owners: list[str], card_ids: list[str]) -> Iterator[None]:
         """在里面删这几张卡（和 owners 说的别的东西）：先停掉它们的活再删，不然活的存盘会把刚删掉的又建出来；删完清掉活的记录。"""
-        owners = [*owners, *(owner for x in card_ids for owner in (x, stages.names_owner(x)))]
+        owners = [*owners, *(owner for x in card_ids for owner in (x, stages.names_owner(x), reviewing.owner(x)))]
         for owner_id in owners:
             self.jobs.stop_and_wait(novel_id, owner_id)
         yield
@@ -144,12 +149,16 @@ class Service:
             return stages.describe(self, novel_id, owner_id, job["detail"]["change_id"])
         if kind == rework.KIND:
             return rework.start(self, novel_id, owner_id, job["detail"]["notes"])
+        if kind in reviewing.KINDS:
+            return reviewing.resume(self, novel_id, job)
         return write_chapter.resume_writing(self, novel_id, job_id)
 
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
-        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝。"""
-        for card_id in changes.touched_cards(self.root, novel_id, change_id):
+        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝；正在审的先停下。"""
+        cards = changes.touched_cards(self.root, novel_id, change_id)
+        for card_id in cards:
             self.ensure_card_free(novel_id, card_id)
+        reviewing.stop(self, novel_id, list(cards))
         act = changes.redo if back else changes.undo
         done = act(self.root, novel_id, change_id, confirm=confirm)
         for card_id in done.pop("draft_left", ()):

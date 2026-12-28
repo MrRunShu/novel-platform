@@ -1,4 +1,4 @@
-"""把路线图上的步写成给模型看的话。分章、写完后更新共用。"""
+"""把路线图上的步、阶段卡写成给模型看的话。起草、分章、写完后更新、审核共用。"""
 
 from novel_platform.storage import route
 from novel_platform.storage import setting_fields as fields
@@ -32,3 +32,33 @@ def change_text(found: Route, change: dict) -> str:
         return f"{what}{'多' if delta > 0 else '少'}了 {abs(delta):g} {change['unit']}".rstrip()
     told = change["value"] if change["value"] != name else ""
     return f"{what}变成：{told}" if told else f"{what}：{change['status'] or '有了'}"
+
+
+_STAGE_CELLS = {
+    "name": "名字",
+    "situation": "处境",
+    "goal": "阶段目标",
+    "pace": "节奏",
+    "before": "主角开始时",
+    "after": "主角写完时",
+    "last_ending": "上一个阶段的结尾",
+    "last_outcome": "上一个阶段的目标",
+}
+
+
+def stage_text(stage: dict, names: dict[str, str]) -> str:
+    """一张阶段卡写给模型看，定下的、还没定的都行。names 是引用内容叫什么 {引用: 名字}。"""
+    told = [f"{title}：{stage[cell]}" for cell, title in _STAGE_CELLS.items() if stage.get(cell)]
+    told += ending_text(stage)
+    told += [f"转折点（{'写过了' if x['chapter_id'] else '还没写'}）：{x['text']}" for x in stage["turns"]]
+    if names:
+        told.append(f"引用内容：{'、'.join(names.values())}")
+    return "\n".join(told)
+
+
+def ending_text(stage: dict) -> list[str]:
+    """结尾这一格写完以后才换成真写出来的；没换以前说清只是打算，不当成已经发生。"""
+    outcome = stage.get("outcome")
+    title = "结尾" if outcome or stage.get("after") else "打算怎么收尾"
+    told = ((title, stage["ending"]), ("目标的结果", outcome))
+    return [f"{label}：{text}" for label, text in told if text]

@@ -4,7 +4,7 @@ import json
 
 import builders
 import pytest
-from conftest import NO_PROBLEMS, UPDATE, FakeChat, ai_message, update_reply, write_skill
+from conftest import NO_PROBLEMS, REVIEWED, UPDATE, FakeChat, ai_message, reviewed, slip, update_reply, write_skill
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -453,11 +453,10 @@ def test_a_finished_stage_and_a_finished_card_are_each_read_once_in_full(tmp_pat
     texts = [f"# x\n\n第{n}章的正文。" for n in "一二三"]
     done = b.write(texts[0], UPDATE, texts[1], UPDATE, texts[2], UPDATE, rest=True)
     assert done.state == "done" and done.detail["wrote"] == 3
-    [stage], [card] = b.model.asked("stage_check"), b.model.asked("card_check")  # 只有一章的阶段不用连读
+    [stage, last], [card] = b.model.asked("stage_review"), b.model.asked("card_check")
     assert "第一章的正文" in stage and "第二章的正文" in stage and "第三章的正文" not in stage
+    assert "第三章的正文" in last and "第二章的正文" not in last  # 只有一章的阶段也审
     assert all(f"第{n}章的正文" in card for n in "一二三")
-    order = [x for x, _ in b.model.side_calls if x != "chapter_think"]
-    assert order == ["chapter_check", "chapter_check", "stage_check", "chapter_check", "card_check"]
 
 
 def test_a_card_is_not_finished_until_he_says_so(tmp_path):
@@ -468,14 +467,14 @@ def test_a_card_is_not_finished_until_he_says_so(tmp_path):
 
 
 def test_reading_a_stage_fixes_the_chapter_that_has_the_flaw_as_a_change_of_its_own(tmp_path):
-    repeat = flaw("他又愣了一下", "重复", "两章都这样收尾")
-    b = _staged(tmp_path, stage_check=[found(repeat), NO_PROBLEMS], chapter_revise=fixed((1, "他转身就走。")))
+    repeat = slip("他又愣了一下", "两章都这样收尾")
+    b = _staged(tmp_path, stage_review=[reviewed(repeat), REVIEWED], chapter_revise=fixed((1, "他转身就走。")))
     b.write("# x\n\n他愣了一下。", UPDATE, "# x\n\n他又愣了一下。", UPDATE, items=[{"mode": "new"}])
     b.write("# x\n\n他又愣了一下。", UPDATE)
     assert (b.body(0), b.body(1)) == ("他愣了一下。", "他转身就走。")
     assert [x["scope"] for x in b.rounds(1)] == ["stage"] and b.rounds(0) == []
     newest = changes.read_changes(tmp_path, b.nid)[0]
-    assert newest["summary"] == "AI 连起来读了一遍写完的阶段"
+    assert newest["summary"] == "AI 审了第 1～2 章"
     assert b.svc.undo_change(b.nid, newest["change_id"])["done"] and b.body(1) == "他又愣了一下。"
 
 
@@ -494,12 +493,12 @@ def _recorded(b) -> list[tuple[str, str]]:
 def test_a_chapter_changed_by_a_stage_read_is_updated_again_only_if_its_quotes_are_gone(tmp_path, author_agreed, auto):
     says = _state("他又愣了一下。")
     says_now = _state("他转身就走。")
-    read = found(flaw("他又愣了一下", "重复", "两章都这样收尾"))
-    b = _staged(tmp_path, stage_check=[read, NO_PROBLEMS], chapter_revise=fixed((1, "他转身就走。")))
+    read = reviewed(slip("他又愣了一下", "两章都这样收尾"))
+    b = _staged(tmp_path, stage_review=[read, REVIEWED], chapter_revise=fixed((1, "他转身就走。")))
     builders.character(tmp_path, b.nid, "船家")
     b.write("# x\n\n他愣了一下。", UPDATE, auto=auto)
     if author_agreed:  # 连读开始以前他就点了头
-        look = polish.polish_stage
+        look = polish.polish_span
 
         def agreed(*args):
             [(change_id, _)] = _recorded(b)
@@ -507,7 +506,7 @@ def test_a_chapter_changed_by_a_stage_read_is_updated_again_only_if_its_quotes_a
             return look(*args)
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(polish, "polish_stage", agreed)
+            patch.setattr(polish, "polish_span", agreed)
             b.write("# x\n\n他又愣了一下。\n\n天黑了。", says, says_now)
     else:
         b.write("# x\n\n他又愣了一下。\n\n天黑了。", says, says_now, auto=auto)
@@ -522,8 +521,8 @@ def test_a_chapter_changed_by_a_stage_read_is_updated_again_only_if_its_quotes_a
 
 def test_a_stage_read_that_leaves_every_quote_in_place_does_not_update_again(tmp_path):
     says = _state("天黑了。")
-    read = found(flaw("他又愣了一下", "重复", "两章都这样收尾"))
-    b = _staged(tmp_path, stage_check=[read, NO_PROBLEMS], chapter_revise=fixed((1, "他转身就走。")))
+    read = reviewed(slip("他又愣了一下", "两章都这样收尾"))
+    b = _staged(tmp_path, stage_review=[read, REVIEWED], chapter_revise=fixed((1, "他转身就走。")))
     builders.character(tmp_path, b.nid, "船家")
     b.write("# x\n\n他愣了一下。", UPDATE)
     b.write("# x\n\n他又愣了一下。\n\n天黑了。", says)
@@ -569,7 +568,9 @@ def test_without_asking_people_move_up_at_once(tmp_path):
     b = Book(tmp_path, card_check=found(该升档=rise)).ends(card=True)
     builders.character(tmp_path, b.nid, "船家", tier="工具人")
     done = b.write("# x\n\n船家看着他。", UPDATE, auto=True)
-    assert done.detail["notes"] == ["船家升为次要人物：替他引开了追兵。"]
+    assert done.detail["notes"] == []
+    [review] = [x for x in b.svc.jobs.snapshot(b.nid)["jobs"] if x["kind"] == "review"]
+    assert review["detail"]["notes"] == ["船家升为次要人物：替他引开了追兵。"]
     assert [x["kind"] for x in b.issues()] == ["补细节"]  # 不用他答，只提醒一句
     with novels.session(tmp_path, b.nid) as s:
         [man] = setting_view.read(s, setting_view.PLAN, timeline.so_far(s)).people
@@ -605,7 +606,6 @@ CUTS = [
     ("chapter_revise", 2),
     ("chapter_check", 3),
     ("chapter_update", 1),
-    ("card_check", 1),
 ]
 
 
@@ -618,7 +618,7 @@ def test_cut_at_any_step_it_goes_on_from_there_and_undoes_completely(tmp_path, r
     fixes = [fixed((2, "他用右手接住了刀。")), fixed((2, "刀到了他右手里。"))]
     if role == "chapter_revise":  # 改到一半断了，接着来先重新查一遍
         checks.insert(nth - 1, checks[nth - 1])
-    b = Book(tmp_path, model=model, chapter_check=checks, chapter_revise=fixes).ends(card=True)
+    b = Book(tmp_path, model=model, chapter_check=checks, chapter_revise=fixes)
     model.stop = (lambda: builders.stop_card(b.svc, b.nid, b.card)) if stopped else None
     cut = b.write(CHAPTER, UPDATE)
     b.svc = Service(tmp_path, FakeModels(lambda: model))  # 软件重开
@@ -641,38 +641,6 @@ def test_cut_at_any_step_it_goes_on_from_there_and_undoes_completely(tmp_path, r
         assert b.svc.undo_change(b.nid, record["change_id"])["done"]
     [chapter] = chapterstore.read_card_chapters(*b.at, statuses=chapterstore.CHAPTER_STATUSES)
     assert (chapter["status"], chapter["body"], chapter["update_error"], b.rounds()) == ("planned", "", "", [])
-
-
-def test_a_stage_read_cut_halfway_goes_on_with_the_remaining_round(tmp_path):
-    repeat = flaw("他又愣了一下", "重复", "两章都这样收尾")
-    model = Cut(responses=[], role="stage_check", nth=2)
-    b = Book(tmp_path, planned=2, model=model, stage_check=found(repeat), chapter_revise=fixed((1, "他又愣了一下下。")))
-    b.steps("一", "二", chapters=[[0], [1]])
-    b.ends(1, card=True)
-    b.write("# x\n\n甲。", UPDATE)
-    failed = b.write("# x\n\n他又愣了一下。", UPDATE)
-    assert (failed.state, failed.detail["round"]) == ("failed", 1)
-    row = write_chapter.resume_writing(b.svc, b.nid, failed.job["id"])
-    assert row["label"] == "检查写完的章" and b.svc.jobs.wait(row["id"], 20)
-    assert store.read(tmp_path, b.nid, row["id"])["state"] == "done"
-    assert len(b.rounds(1)) == 2 and len(b.issues()) == 1  # 一共还是两轮
-    assert len(b.model.asked("card_check")) == 1  # 后面排着的整张卡照样看了
-
-
-def test_a_card_read_that_never_began_still_has_both_rounds_after_a_stop(tmp_path, monkeypatch):
-    b = Book(tmp_path, chapter_check=[found(flaw()), NO_PROBLEMS]).ends(card=True)
-    real = write_chapter.review.due
-
-    def stop_now(*args):
-        builders.stop_card(b.svc, b.nid, b.card)
-        return real(*args)
-
-    monkeypatch.setattr(write_chapter.review, "due", stop_now)
-    stopped = b.write()
-    assert stopped.state == "stopped" and [x["mode"] for x in stopped.detail["todo"]] == ["card"]
-    assert (stopped.detail["wrote"], stopped.detail["round"]) == (1, 0)  # 那一章改过一轮，不算在整张卡头上
-    row = write_chapter.resume_writing(b.svc, b.nid, stopped.job["id"])
-    assert b.svc.jobs.wait(row["id"], 20) and len(b.model.asked("card_check")) == 1
 
 
 def test_going_on_after_a_break_counts_the_chapters_written_before_it(tmp_path):
@@ -821,7 +789,7 @@ def test_one_paragraph_is_not_reported_twice_by_two_readings(tmp_path):
     """单独查第二章时留过的，连起来读又说同一段：只留后一回说的那件。"""
     b = _staged(
         tmp_path,
-        stage_check=found(flaw("他又愣了一下", "对不上", "狼的数目和前一章不一样")),
+        stage_review=reviewed(slip("他又愣了一下", "狼的数目和前一章不一样")),
         chapter_revise="【改不了 1】没办法",
     )
     b.model.sides["chapter_check"] = [NO_PROBLEMS, found(flaw("他又愣了", "对不上", "狼的数目不对"))]

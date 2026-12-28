@@ -25,12 +25,13 @@ from novel_platform.storage.models import (
     Draft,
     FileToken,
     Job,
+    Review,
     SchemaInfo,
     SettledDraft,
 )
 
 _LOG, _CHANGES = ChangeLog.__tablename__, ChangeRecord.__tablename__
-# 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活和推演进行到哪、分章的方案、等作者定的建议）
+# 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活和推演进行到哪、分章的方案、等作者定的建议、审过哪几章）
 _NOT_RECORDED = {
     t.__tablename__
     for t in (
@@ -44,6 +45,7 @@ _NOT_RECORDED = {
         ChapterPlan,
         Draft,
         SettledDraft,
+        Review,
     )
 }
 UNDONE = "这次改动已经撤销了，不能再接着改"

@@ -100,7 +100,7 @@ def read_problems(reply: dict, bodies: dict[str, str], *, strict: bool) -> list[
         except AgentOutputError as exc:
             wrong.append(str(exc))
             continue
-        if at := _find(said.quote, bodies):
+        if at := find(said.quote, bodies):
             cells = {"chapter_id": at[0], "index": at[1], "wrong": said.kind in _WRONG}
             out.append({**cells, **said.model_dump(include={"kind", "quote", "text", "against"})})
         else:
@@ -110,7 +110,7 @@ def read_problems(reply: dict, bodies: dict[str, str], *, strict: bool) -> list[
     return out
 
 
-def _find(quote: str, bodies: dict[str, str]) -> tuple[str, int] | None:
+def find(quote: str, bodies: dict[str, str]) -> tuple[str, int] | None:
     """原句在哪一章第几段；标点、空白抄得不一样也认得出。一样的句子有几处时取最后一处：说重复的、说结尾的，要改的都是它。"""
     wanted = bare(quote)
     blocks = ((c, i, x) for c, body in bodies.items() for i, x in enumerate(paragraphs.split(body)))

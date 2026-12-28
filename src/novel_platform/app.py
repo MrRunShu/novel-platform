@@ -31,6 +31,7 @@ from novel_platform.api import meta as api_meta
 from novel_platform.api import opening as api_opening
 from novel_platform.api import outline as api_outline
 from novel_platform.api import reading as api_reading
+from novel_platform.api import reviews as api_reviews
 from novel_platform.api import route as api_route
 from novel_platform.api import settings as api_settings
 from novel_platform.api import stages as api_stages
@@ -164,6 +165,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_storage.router)
     app.include_router(api_jobs.router)
     app.include_router(api_route.router)
+    app.include_router(api_reviews.router)
     app.include_router(api_chapter_plans.router)
     app.include_router(api_deduce.router)
     app.include_router(api_outline.router)

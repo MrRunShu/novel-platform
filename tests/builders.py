@@ -26,12 +26,15 @@
 卡默认不属于任何卷：书可以一卷都没有，这是平常的样子。测试要卷，就自己建卷、把卷传给 card。
 """
 
+import threading
+import time
 from contextlib import ExitStack
 from pathlib import Path
 
 from sqlalchemy import select
 
 from novel_platform.storage import (
+    activity,
     cardstore,
     chapterstore,
     characters,
@@ -280,9 +283,25 @@ class Written:
 
 
 def finish_jobs(svc, novel_id: str) -> None:
-    """等这本书所有在跑的活结束。"""
+    """等这本书所有在跑的活结束，连它们做完以后接着起的（写完一段的审核、审完再审的）。"""
     for job in svc.jobs.snapshot(novel_id)["jobs"]:
         assert svc.jobs.wait(job["id"], _JOB_SECONDS), f"{job['label']}一直没结束"
+    until = time.monotonic() + _JOB_SECONDS
+    while svc.jobs.running(novel_id) or activity.busy(novel_id) or novel_id in activity.at_work():
+        assert time.monotonic() < until, "有活一直没结束"
+        time.sleep(0.005)
+
+
+def _finish_reviews(svc, novel_id: str, card_id: str) -> None:
+    """等这张卡的审核都结束。等的是线程：审完再问一次、接着起下一件，是在那件活结束以后做的。别的卡上的活不管。"""
+    while True:
+        mine = {f"job-{x['id']}" for x in svc.jobs.snapshot(novel_id)["jobs"] if x["owner_id"] == f"review:{card_id}"}
+        threads = [x for x in threading.enumerate() if x.name in mine]
+        if not threads:
+            return
+        for thread in threads:
+            thread.join(_JOB_SECONDS)
+            assert not thread.is_alive(), "审核一直没结束"
 
 
 def retry_update(svc, novel_id: str, card_id: str, chapter_id: str) -> dict:
@@ -301,10 +320,11 @@ def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, aut
 
 
 def write(svc, novel_id: str, card_id: str, **kw) -> Written:
-    """写章并等它结束。参数同 start_write。"""
+    """写章并等它结束，写完起的审核也等完（那是另一件活，不在返回的里面）。参数同 start_write。"""
     cursor = svc.jobs.snapshot(novel_id)["cursor"]
     job = start_write(svc, novel_id, card_id, **kw)
     assert svc.jobs.wait(job["id"], _JOB_SECONDS), "写章一直没结束"
+    _finish_reviews(svc, novel_id, card_id)
     events = [event[1:] for event in svc.jobs.feed(novel_id).since(cursor)]
     final = next(row for row in svc.jobs.snapshot(novel_id)["jobs"] if row["id"] == job["id"])
     return Written(final, [(name, data) for name, data in events if data.get("id", data.get("job_id")) == job["id"]])

@@ -115,7 +115,7 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     builders.do(tmp_path, nid, stage_end.end_card, fake_id("abc"))  # 他说这张卡写到这里结束
     _run(svc, nid)
     [file, whole] = sorted(files(tmp_path, nid), key=what_of)
-    assert file.startswith("页面任务/") and (what_of(file), what_of(whole)) == ("写_第1章", "连读整张卡")
+    assert file.startswith("页面任务/") and (what_of(file), what_of(whole)) == ("写_第1章", "审核_第1章")
     head, *calls = rows(tmp_path, nid, file)
     assert head["kind"] == "task" and "from_session" not in head
     assert len(calls) == 4 and set(kinds(calls)) == {"request"}
@@ -124,7 +124,7 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     fake.refill(CHAPTER, UPDATE)  # 重写是另一次活
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     _run(svc, nid, mode="rewrite", chapter_id=chapter["id"])
-    assert sorted(map(what_of, files(tmp_path, nid))) == ["写_第1章", "连读整张卡", "重写_第1章"]
+    assert sorted(map(what_of, files(tmp_path, nid))) == ["写_第1章", "审核_第1章", "重写_第1章"]
 
 
 def test_stop_is_recorded(tmp_path):

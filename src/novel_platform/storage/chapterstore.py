@@ -216,10 +216,20 @@ def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, title: str =
         return _chapter_dict(novels.files(root, novel_id), _row_dict(row), row.position)
 
 
-def plan_chapter(s: Session, card_id: str, *, source: str, ends_stage: bool = False) -> str:
-    """在调用方的事务里，在这张卡末尾加一个待写章，返回它的 id。source 是谁加的，ends_stage 是写完它这个阶段就完了。"""
+def plan_chapter(
+    s: Session, card_id: str, *, source: str, ends_stage: bool = False, after_id: str = "", story: str = ""
+) -> str:
+    """在调用方的事务里加一个待写章，返回它的 id。source 是谁加的，ends_stage 是写完它这个阶段就完了；
+    after_id 是排在哪一章后面，不给就在这张卡末尾。"""
     cardstore.card_row(s, card_id)
-    return _add_row(s, card_id, ids.new_id(s), status=PLANNED, source=source, ends_stage=ends_stage).id
+    row = _add_row(s, card_id, ids.new_id(s), status=PLANNED, source=source, ends_stage=ends_stage, story=story)
+    if after_id:
+        rows = [x for x in s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))]
+        rows.remove(row)
+        rows.insert(rows.index(chapter_row(s, card_id, after_id)) + 1, row)
+        renumber(rows)
+        s.flush()
+    return row.id
 
 
 def edit_outline(
@@ -317,7 +327,7 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
 
 
 # 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。rounds 每改一轮加一项
-# {scope: chapter 这一章 | stage 连读阶段 | card 整张卡, thought 怎么想的, skills 用到的技巧名,
+# {scope: chapter 这一章 | stage 审一段 | card 整张卡, review_id 是哪一次审核（查这一章的没有）, thought 怎么想的, skills 用到的技巧名,
 #  problems: [{kind, wrong, quote, text, against}], edits: [{index, before, after, why}], stuck: [{quote, why}]}
 NEW_WORK = {"idea": "", "thought": "", "looked": [], "checked": False, "rounds": []}
 

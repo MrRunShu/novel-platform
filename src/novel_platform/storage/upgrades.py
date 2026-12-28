@@ -11,5 +11,23 @@
 import sqlite3
 from collections.abc import Callable
 
+
+def _add_reviews(conn: sqlite3.Connection) -> None:
+    """32 → 33：多一张审核的表。只建新表，会记改动的表一格不动，所以以前的改动照样能撤。
+    以前写完的章当成审过（created 空着，见 models.Review）：不然下一次写完一章，前面几十章会一起审、一起改。"""
+    conn.execute(
+        "CREATE TABLE reviews (id TEXT NOT NULL, card_id TEXT NOT NULL, chapter_ids JSON NOT NULL, why TEXT NOT NULL, "
+        "opinions JSON NOT NULL, ideas JSON NOT NULL, created TEXT NOT NULL, PRIMARY KEY (id), "
+        "FOREIGN KEY(card_id) REFERENCES cards (id) ON DELETE CASCADE)"
+    )
+    conn.execute("CREATE INDEX ix_reviews_card ON reviews (card_id)")
+    conn.execute(
+        "INSERT INTO reviews (id, card_id, chapter_ids, why, opinions, ideas, created) "
+        "SELECT lower(hex(randomblob(6))), card_id, json_group_array(id), CASE finished WHEN 1 THEN 'card' ELSE 'before' END, "
+        "'[]', '[]', '' FROM (SELECT chapters.id, card_id, finished FROM chapters JOIN cards ON cards.id = card_id "
+        "WHERE status = 'done' ORDER BY card_id, chapters.position) GROUP BY card_id"
+    )
+
+
 # STEPS[n] 从 db.BASE_VERSION + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记
-STEPS: list[Callable[[sqlite3.Connection], None]] = []
+STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews]

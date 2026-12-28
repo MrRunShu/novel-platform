@@ -1055,8 +1055,7 @@ def test_an_accepted_record_whose_sentence_is_gone_can_be_dropped(svc, nid, worl
     [waiting] = builders.waiting_in(svc.root, nid, chapter)
     pending.accept(svc.root, nid, waiting["id"])
     chapterstore.finish_chapter(svc.root, nid, CA, chapter, "入席", "他走了。")
-    with svc.jobs.hold(nid, CA, "update", "更新") as job:
-        assert clear_if_gone(Desk(job, svc, CA, trace.Job("更新"), False), chapter)
+    assert clear_if_gone(svc.root, nid, CA, chapter)
     [item] = [x for x in inbox.listing(svc, nid) if x["id"].startswith("issue:")]
     assert "记过的一处，原文改掉了" in item["title"] and _shares(svc, nid) == (2, [])
     assert inbox.act(svc, nid, item["id"], inbox.Reply("fix"))["change_id"]

@@ -421,6 +421,23 @@ class Issue(Base):
     created: Mapped[str] = mapped_column(Text, default="")
 
 
+class Review(Base):
+    """写完一段，AI 回头审的一次，读写在 storage/reviews.py。在不在跑、第几轮只记在那件活上；改过的几处在各章 work 的 rounds 里（带 review_id）。
+    改动记录不记这张表：撤掉审核改的字，「审过」照样在。created 空着的不是真审过：升级上来的书，以前写的章当成审过。"""
+
+    __tablename__ = "reviews"
+    __table_args__ = (Index("ix_reviews_card", "card_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    chapter_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # 审的是哪几章，按先后
+    why: Mapped[str] = mapped_column(Text)  # 为什么审，取值见 reviews.py
+    # 审出来、要作者定的几条，正文在问题表里 [{issue_id, chapters 解决它要动哪几章, affects 会影响哪几章, revised 照他的话改过}]
+    opinions: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    ideas: Mapped[list[dict]] = mapped_column(JSON, default=list)  # 提议改图的几条，形状见 writing/route_ideas.py
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
 class Deduction(Base):
     """一次推演。谁在跑、停没停在 jobs 表；这里只存接着推要知道的。id 就是它那次改动的 id（changes）。
     改动记录不记这张表：撤掉一次推演，留下的这一行只说明有过这么一次。

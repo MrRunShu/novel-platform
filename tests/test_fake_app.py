@@ -302,3 +302,40 @@ def test_the_chat_script_fills_in_the_volume_plan(tmp_path):
     assert client.get(f"/api/novels/{nid}/volumes/{volume}").json()["ending"]["by"] == "ai"
     told = [x for x in svc.chat.history(nid, new["id"])["messages"] if x.get("event") == "report"]
     assert told[-1]["data"]["title"] == "卷纲写好了"
+
+
+def test_the_review_cards_show_one_of_every_kind_and_every_button_works(tmp_path):
+    """做审核页面用的两张卡：五类都有；停下的能接着审，意见能改，改过的能换回来，四种改图都能采纳。"""
+    app, made = fake_app.build(tmp_path)
+    client, book = TestClient(app), f"/api/novels/{made['novel_id']}"
+    svc = app.state.service
+    cards = fake_app.seed_review(svc, made["novel_id"])
+
+    def waiting(card: str, kind: str = "") -> list[dict]:
+        rows = client.get(f"{book}/inbox", params={"card": cards[card]}).json()
+        return [x for x in rows if x["id"].startswith(kind)]
+
+    def act(item: dict, key: str, **body) -> None:
+        got = client.post(f"{book}/inbox/{item['id']}/act", json={"key": key, **body})
+        assert got.status_code == 200, got.text
+        builders.finish_jobs(svc, made["novel_id"])
+
+    assert {x["kind"] for x in waiting("five_card")} == {"error", "decision", "issue", "new", "tip"}
+    act(waiting("five_card", "job:")[0], "yes")
+    assert waiting("five_card", "job:") == []
+
+    client.post(f"{book}/stages/{cards['review_stage']}/end")
+    builders.finish_jobs(svc, made["novel_id"])
+    url = f"{book}/cards/{cards['review_card']}/reviews"
+    [review] = client.get(url).json()
+    assert (review["state"], len(review["chapters"]), len(review["fixes"])) == ("done", 4, 1)
+    assert {x["op"] for x in review["ideas"]} == {"add", "drop", "merge", "turn"}
+    where = {k: review["fixes"][0][k] for k in ("chapter_id", "round", "index")}
+    assert client.post(f"{book}/reviews/{review['id']}/back", json=where).status_code == 200
+    act(waiting("review_card", "map:")[0], "revise", text="让老周教他认钥匙")
+    assert "让老周教他认钥匙" in "".join(x["body"] for x in waiting("review_card", "map:"))
+    for op in ("turn", "merge", "merge"):
+        act(next(x for x in waiting("review_card", "map:") if x["idea"]["op"] == op), "yes")
+    assert {x["idea"]["op"] for x in waiting("review_card", "map:")} == {"add"}  # 要删的那一章已经合没了
+    act(waiting("review_card", "map:")[0], "yes")
+    assert client.get(f"{book}/next", params={"card": cards["review_card"]}).json()["kind"] == "write"

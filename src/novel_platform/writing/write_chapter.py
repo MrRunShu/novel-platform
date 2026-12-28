@@ -1,9 +1,9 @@
-"""写章的活：在后台按顺序一章一章地写，写完一个阶段、写完整张卡再连起来看一遍。页面从这本书的事件流里看进度和逐字输出（见 jobs.py）。
+"""写章的活：在后台按顺序一章一章地写。页面从这本书的事件流里看进度和逐字输出（见 jobs.py）。
 
 每一章的步子（落在活的 step 上）：
   preparing 重对停在哪、拼材料 → thinking 想这章怎么写 → writing 流式出正文 → checking 查 ⇄ revising 改，最多两轮 → updating 写后更新
-阶段、整张卡的检查也是 checking、revising，scope 说在查哪一层。
-每一章从开写到更新做完算一次改动（changes.recording），断在哪一步都能整个撤掉；阶段、整张卡的修改各算一次。
+写完转折点、写完一个阶段、写得长了的审核是另一件活，不占着卡，每写完一章顺带问一次（reviewing.start_due）。
+每一章从开写到更新做完算一次改动（changes.recording），断在哪一步都能整个撤掉。
 没干完的活用 resume_writing 接着来：接着写、重新写还是只做剩下的，按停下的那一章的现状定。
 
 活的 detail：
@@ -30,11 +30,11 @@ from novel_platform.storage import cardstore, changelog, changes, chapterstore, 
 from novel_platform.storage import jobs as store
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
-from novel_platform.writing import polish, review
-from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
+from novel_platform.writing import polish, reviewing
+from novel_platform.writing.chapter_update import update_chapter
 from novel_platform.writing.check import HARD_LIMIT, han_count
 from novel_platform.writing.desk import Desk
-from novel_platform.writing.draft import UNFINISHED, Order, Pace, write_draft
+from novel_platform.writing.draft import Order, Pace, write_draft
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -44,7 +44,7 @@ KIND = "write"  # 这种活在 jobs 表里的名字
 UPDATE = "update"  # 只补写完以后的更新，detail 有 result（同 done 的一项）
 FINISH = "finish"  # 正文已经落笔、只做剩下的：只由 resume_writing 排进来，不是作者能点的
 _VERBS = {"new": "写", "continue": "续写", "rewrite": "重写", FINISH: "检查"}
-_SCOPES = {polish.STAGE: "写完的阶段", polish.CARD: "整张卡"}
+_OLD_READS = (polish.STAGE, polish.CARD)  # 旧版把连读排在写章后面；那时断掉的活里还有
 _AFTER_LANDING = ("checking", "revising", "updating")
 _UNKNOWN_ERROR = "更新失败，请稍后重试"
 _NOTHING = {"settings": 0, "lines": 0}
@@ -174,6 +174,7 @@ def start_update(service: "Service", novel_id: str, card_id: str, chapter_id: st
     def work(job: Job) -> None:
         with same_change(service.root, novel_id, chapter_id):
             job.progress(result=after_landing(Desk(job, service, card_id, call), chapter_id))
+        reviewing.start_due(service, novel_id, card_id)
 
     detail = {"chapter_id": chapter_id, "position": position, "result": None}
     return service.jobs.start(novel_id, card_id, UPDATE, f"更新第 {position} 章的记录", work, detail)
@@ -181,7 +182,7 @@ def start_update(service: "Service", novel_id: str, card_id: str, chapter_id: st
 
 def skip_update(service: "Service", novel_id: str, card_id: str, chapter_id: str) -> str:
     """作者说这一章的变化不记了，接着往下：去掉没做完的标记，返回这次改动的 id，能撤。他说过写完这一章阶段就完了的，照样算完。
-    只差这一步的那件写章活也就没有什么可接着做的了，拿掉；后面还有别的章、连读要做的留着。"""
+    只差这一步的那件写章活也就没有什么可接着做的了，拿掉；后面还有别的章要写的留着。"""
     service.ensure_card_free(novel_id, card_id)
     no = _shown(service.root, novel_id, chapterstore.read_card_chapter(service.root, novel_id, card_id, chapter_id))
     summary, target = f"第 {no} 章的变化没记上，不记了", refs.chapter_ref(chapter_id)
@@ -193,6 +194,7 @@ def skip_update(service: "Service", novel_id: str, card_id: str, chapter_id: str
     detail = left["detail"] if left else {}
     if detail.get("chapter_id") == chapter_id and len(detail["todo"]) <= 1 and not detail["rest"]:
         service.jobs.dismiss(novel_id, left["id"])
+    reviewing.start_due(service, novel_id, card_id)
     return change.id
 
 
@@ -212,45 +214,6 @@ def same_change(root: Path, novel_id: str, chapter_id: str) -> AbstractContextMa
     if change_id:
         return changes.continuing(root, novel_id, change_id)
     return changes.recording(root, novel_id, who="ai", kind=changes.WRITE, summary="补做了写完后的更新", target=ref)
-
-
-# ---- 一个阶段、整张卡 ----
-
-
-def _reviews_after(desk: Desk, item: dict, chapter_id: str) -> list[dict]:
-    """写完这一章以后要排进来的检查。重写的不排：那个阶段、那张卡早就写完过。"""
-    if "rewrite" in (item["mode"], item.get("was")):
-        return []
-    stage_id, whole = review.due(*desk.at, chapter_id)
-    stage = [{"mode": polish.STAGE, "stage_id": stage_id}] if stage_id else []
-    return stage + ([{"mode": polish.CARD}] if whole else [])
-
-
-def _review(desk: Desk, item: dict) -> list[str]:
-    done, target = item.get("round", 0), refs.card_ref(desk.card_id)
-    summary = f"AI 连起来读了一遍{_SCOPES[item['mode']]}"
-    desk.job.progress(scope=item["mode"], round=done, chapter_id=None, change_id=None)
-    with changes.recording(desk.root, desk.novel_id, who="ai", kind=changes.WRITE, summary=summary, target=target):
-        if item["mode"] == polish.STAGE:
-            notes = polish.polish_stage(desk, item["stage_id"], done)
-        else:
-            notes = polish.polish_card(desk, done)
-        for chapter in review.finished_chapters(*desk.at):
-            if any(
-                x["edits"]
-                for x in chapterstore.read_work(*desk.at, chapter["id"])["rounds"]
-                if x["scope"] == item["mode"]
-            ):
-                notes += _update_again(desk, chapter["id"])
-        return notes
-
-
-def _update_again(desk: Desk, chapter_id: str) -> list[str]:
-    """返回要告诉作者的话。连读改过的一章，记下的变化引的原文没有了，就照现在的正文重新更新。先标上没做完：断在哪里都补得回来。"""
-    with desk.job.saving():
-        if clear_if_gone(desk, chapter_id):
-            chapterstore.update_chapter(*desk.at, chapter_id, {"update_error": UNFINISHED})
-    return after_landing(desk, chapter_id)["notes"]
 
 
 # ---- 开始、接着来 ----
@@ -278,10 +241,9 @@ def start_writing(
     if not items and not rest:
         raise InvalidInput("没有要写的章")
     todo = [dict(x) for x in items] or [{"mode": "new"}]
-    writes = [x for x in todo if x["mode"] not in _SCOPES]
     at = service.root, novel_id, card_id
     positions = []
-    for n, item in enumerate(writes):  # 后面几章只先认一下在不在；轮到它时再细查
+    for n, item in enumerate(todo):  # 后面几章只先认一下在不在；轮到它时再细查
         if n == 0:
             chapter = _order(service, novel_id, card_id, item).chapter
             item["chapter_id"] = chapter["id"]
@@ -291,7 +253,7 @@ def start_writing(
             chapter = chapterstore.read_card_chapter(*at, item["chapter_id"])
         positions.append(_shown(service.root, novel_id, chapter))
     chapters = chapterstore.read_card_chapters(*at, statuses=chapterstore.CHAPTER_STATUSES)
-    named = {x["chapter_id"] for x in writes}
+    named = {x["chapter_id"] for x in todo}
     unwritten = [x for x in chapters if x["status"] != chapterstore.DONE and x["id"] not in named]
     done, notes = (before["done"], before["notes"]) if before else ([], [])
     turn = changelog.current()  # 这次请求是聊天里哪一句话起的头：写入记在那一句头上，能跟着退回
@@ -304,7 +266,7 @@ def start_writing(
 
     detail = {
         "wrote": len(done),
-        "total": len(done) + len(writes) + (len(unwritten) if rest else 0),
+        "total": len(done) + len(todo) + (len(unwritten) if rest else 0),
         "done": done,
         "notes": notes,
         "rest": rest,
@@ -312,15 +274,13 @@ def start_writing(
         "relay": relay,
         "todo": todo,
     }
-    return service.jobs.start(novel_id, card_id, KIND, _label(writes, positions, rest), work, detail)
+    return service.jobs.start(novel_id, card_id, KIND, _label(todo, positions, rest), work, detail)
 
 
-def _label(writes: list[dict], positions: list[int], rest: bool) -> str:
+def _label(todo: list[dict], positions: list[int], rest: bool) -> str:
     if rest:
         return "连续写章"
-    if not writes:
-        return "检查写完的章"
-    return f"{_VERBS[writes[0]['mode']]}第 {'、'.join(map(str, positions))} 章"
+    return f"{_VERBS[todo[0]['mode']]}第 {'、'.join(map(str, positions))} 章"
 
 
 def _work_through(
@@ -339,37 +299,35 @@ def _work_through(
             return
         item, *later = todo
         job.progress(todo=todo)
-        if item["mode"] in _SCOPES:
-            desk = Desk(job, service, card_id, trace.Job(f"连读{_SCOPES[item['mode']]}"), auto)
-            notes += _review(desk, item)
-        else:
-            order = _order(service, job.novel_id, card_id, item)
-            if done and done[-1]["chapter_id"] == order.chapter_id:  # 刚写完的章还算没写完：再写只会重复
-                raise RuntimeError("章表没有更新，先停在这里")
-            name = f"{_VERBS[order.mode]}_第{order.chapter['position']}章"
-            desk = Desk(job, service, card_id, trace.Job(name, chapter=order.chapter_id), auto)
-            result = _write_one(desk, order, pace)
-            notes += result.pop("notes")
-            done.append(result)
-            if tell:
-                service.chat.chapter_written(job.novel_id, result)
-            later = [*_reviews_after(desk, item, order.chapter_id), *later]
+        order = _order(service, job.novel_id, card_id, item)
+        if done and done[-1]["chapter_id"] == order.chapter_id:  # 刚写完的章还算没写完：再写只会重复
+            raise RuntimeError("章表没有更新，先停在这里")
+        name = f"{_VERBS[order.mode]}_第{order.chapter['position']}章"
+        desk = Desk(job, service, card_id, trace.Job(name, chapter=order.chapter_id), auto)
+        result = _write_one(desk, order, pace)
+        notes += result.pop("notes")
+        done.append(result)
+        if tell:
+            service.chat.chapter_written(job.novel_id, result)
         todo = later
         job.progress(wrote=len(done), done=done, notes=notes, todo=todo, round=0)
+        reviewing.start_due(service, job.novel_id, card_id, auto=auto)
 
 
 def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
     """接着一件停了、出错、中断的写章，返回新的那件活。停下的那一项按现状决定做什么：正文已经落笔的只做剩下的，
-    写到一半的接着写，还没落过笔的带着想好的打算重来，连读到一半的从下一轮接着。后面没做的照旧。
+    写到一半的接着写，还没落过笔的带着想好的打算重来。后面没做的照旧。旧版断在连读上的，改成审一次。
     was 是只做剩下的那一章原来怎么写的。"""
     job = service.jobs.read(novel_id, job_id)
     if job is None or job["kind"] != KIND or job["state"] not in (store.STOPPED, store.FAILED, store.INTERRUPTED):
         raise InvalidInput("没有可以接着写的，请重新开始")
     detail, card_id = job["detail"], job["owner_id"]
-    now, *later = detail["todo"] or [None]
-    if now and now["mode"] in _SCOPES:
-        now = {**now, "round": detail.get("round", 0)}
-    elif now and detail.get("chapter_id") == now.get("chapter_id"):
+    now, *later = [x for x in detail["todo"] if x["mode"] not in _OLD_READS] or [None]
+    if now is None and detail["todo"] and not detail["rest"]:
+        made = reviewing.start_asked(service, novel_id, card_id)
+        service.jobs.dismiss(novel_id, job_id)
+        return made
+    if now and detail.get("chapter_id") == now.get("chapter_id"):
         chapter = chapterstore.read_card_chapter(service.root, novel_id, card_id, now["chapter_id"])
         if job["step"] in _AFTER_LANDING:
             now = {"mode": FINISH, "was": now.get("was", now["mode"]), "chapter_id": chapter["id"]}

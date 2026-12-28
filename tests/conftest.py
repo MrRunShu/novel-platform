@@ -73,9 +73,26 @@ def fake_embedder():
 
 
 NO_PROBLEMS = '{"问题": []}'
+
+
+def reviewed(*small: dict, big: list[dict] = ()) -> str:
+    """审一段的回复：small 是 slip 造的小毛病，big 是 raised 造的、要作者定的。"""
+    return json.dumps({"小改": list(small), "要作者定": list(big)}, ensure_ascii=False)
+
+
+def slip(quote: str, text: str = "和前一章重复", how: str = "", **more) -> dict:
+    return {"第几章": 1, "原句": quote, "毛病": text, "怎么改": how, **more}
+
+
+def raised(n: int, text: str, how: str = "", op: str = "", **more) -> dict:
+    """第 n 章的一条意见；op 是「改图」那一格，more 是它要写的别的几格。"""
+    return {"第几章": n, "毛病": text, "怎么改": how, "改图": op, **more}
+
+
+REVIEWED = reviewed()  # 什么都没挑出来
 # 写章前后陪着的几次调用默认怎么答：想好了、没有毛病。测的不是它们的测试，就不用把它们的回复排进 responses
-SIDES = {"chapter_think": "先接住上一章，再往下走。"} | dict.fromkeys(
-    ("chapter_check", "stage_check", "card_check"), NO_PROBLEMS
+SIDES = {"chapter_think": "先接住上一章，再往下走。", "stage_review": REVIEWED} | dict.fromkeys(
+    ("chapter_check", "card_check"), NO_PROBLEMS
 )
 
 

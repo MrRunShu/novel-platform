@@ -14,6 +14,7 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.context import joined, section, unlisted
 from novel_platform.llm.loose import tell
 from novel_platform.planning import volume_text
+from novel_platform.planning.step_text import ending_text, stage_text
 from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, planted_in, refs_text, world
 from novel_platform.storage import (
     cardstore,
@@ -195,41 +196,11 @@ def names_of(s: Session, refs: list[str]) -> dict[str, str]:
     return out
 
 
-_STAGE_CELLS = {
-    "name": "名字",
-    "situation": "处境",
-    "goal": "阶段目标",
-    "pace": "节奏",
-    "before": "主角开始时",
-    "after": "主角写完时",
-    "last_ending": "上一个阶段的结尾",
-    "last_outcome": "上一个阶段的目标",
-}
-
-
-def stage_text(stage: dict, names: dict[str, str]) -> str:
-    """一张阶段卡写给模型看，定下的、还没定的都行。names 见 names_of。"""
-    told = [f"{title}：{stage[cell]}" for cell, title in _STAGE_CELLS.items() if stage.get(cell)]
-    told += _ending_text(stage)
-    told += [f"转折点（{'写过了' if x['chapter_id'] else '还没写'}）：{x['text']}" for x in stage["turns"]]
-    if names:
-        told.append(f"引用内容：{'、'.join(names.values())}")
-    return "\n".join(told)
-
-
-def _ending_text(stage: dict) -> list[str]:
-    """结尾这一格写完以后才换成真写出来的；没换以前说清只是打算，不当成已经发生。"""
-    outcome = stage.get("outcome")
-    title = "结尾" if outcome or stage.get("after") else "打算怎么收尾"
-    told = ((title, stage["ending"]), ("目标的结果", outcome))
-    return [f"{label}：{text}" for label, text in told if text]
-
-
 def _ended_text(stage: dict) -> str:
     """写完了、怎么收的尾已经记下的一个阶段：后面的不能当它没发生过。"""
     head = [f"名字：{stage['name']}", f"阶段目标：{stage['goal']}"]
     after = [f"主角写完时：{stage['after']}"] if stage["after"] else []
-    return "\n".join([*head, *_ending_text(stage), *after])
+    return "\n".join([*head, *ending_text(stage), *after])
 
 
 def _stage_section(s: Session, order: Timeline, settings: Settings, stage: dict | None) -> str:

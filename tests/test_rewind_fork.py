@@ -12,6 +12,8 @@ from conftest import (
     fake_id,
     outline_reply,
     pinned_card,
+    raised,
+    reviewed,
     split_reply,
     stored_memory,
     update_reply,
@@ -31,9 +33,11 @@ from novel_platform.storage import (
     db,
     kinds,
     novels,
+    reviews,
     route,
     shelf,
 )
+from novel_platform.writing import reviewing
 
 DOC_ID = fake_id("dc01")
 CARD_TEXT = "# 初见\n\n## 核心\n两人相遇"
@@ -134,7 +138,8 @@ class Book:
                     "chapter_plans",
                     "reworks",
                     "drafts",
-                ):  # 后台活干到哪一步、分章的方案、改好等他定的正文、起草好等他定的不跟着退回
+                    "reviews",
+                ):  # 后台活干到哪一步、分章的方案、改好等他定的正文、起草好等他定的、审过哪几章不跟着退回
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
                 rows = [
@@ -207,7 +212,9 @@ def _another_turn(b):
 
 
 def _end_stage(b):
-    return f"/stages/{_stage(b)}/end", None
+    stage = _stage(b)
+    b.reply(reviewed(big=[raised(1, "没有变化")]))  # 结束以后在后台审一次，审出来的跟着一起退
+    return f"/stages/{stage}/end", None
 
 
 def _rework(b):
@@ -232,6 +239,22 @@ def _retry_update(b):
         NO_PROBLEMS, update_reply(新出场=[{"名字": "阿蛮", "是什么": "人物", "档位": "工具人", "一句话": "船家的孙女"}])
     )
     return f"/cards/{cid}/chapters/{chapter}/update/retry", None
+
+
+def _review(b):
+    cid = b.card(done=1)
+    b.reply(reviewed(big=[raised(1, "没有变化")]))
+    return f"/cards/{cid}/reviews", None
+
+
+def _review_again(b):
+    cid = b.card(done=1)
+    b.reply("读不出来", "还是读不出来")
+    reviewing.start_asked(b.svc, b.nid, cid)
+    builders.finish_jobs(b.svc, b.nid)
+    [review] = builders.do(b.root, b.nid, reviews.listing, cid)
+    b.reply(reviewed(big=[raised(1, "没有变化")]))
+    return f"/reviews/{review['id']}/go-on", None
 
 
 def _decide(b):
@@ -292,6 +315,8 @@ CASES = {
     _CARD + "/rework": (_rework, False),
     _CARD + "/chapters/write": (_write_chapter, True),
     _CARD + "/chapters/{chapter_id}/update/retry": (_retry_update, True),
+    _CARD + "/reviews": (_review, True),
+    _NOVEL + "/reviews/{review_id}/go-on": (_review_again, True),
     _NOVEL + "/world/decide": (_decide, True),
     _NOVEL + "/pending/{obj_id}/accept": (_pending("accept"), True),
     _NOVEL + "/pending/{obj_id}/reject": (_pending("reject"), True),
@@ -372,6 +397,7 @@ _AUTHOR = {
     ("POST", "/seeds/{seed_id}/close"),
     ("DELETE", "/seeds/{seed_id}/close"),
     ("PUT", "/cards/{card_id}/paragraphs"),
+    ("POST", "/reviews/{review_id}/back"),
     ("POST", "/seeds"),
     ("PUT", "/seeds/{seed_id}"),
     ("DELETE", "/seeds/{seed_id}"),
