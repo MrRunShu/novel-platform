@@ -419,7 +419,12 @@ def test_writing_can_be_left_found_again_and_stopped_half_way(start, monkeypatch
     app.button("从断的地方接着写").click()
     app.settle(app.next_box.get_by_text("定第 2 章", exact=True))
 
-    # 重写：先说清盖掉什么；取消就什么都没动，改过的那段话还在
+    # 他亲手改过一段再重写：先说清盖掉什么；取消就什么都没动，改过的那段话还在
+    page.locator("p.cp-para").first.wait_for()
+    app.button("编辑正文").click()
+    page.locator(".cp-read [contenteditable], .cp-read textarea").first.fill("他亲手写的一段。")
+    app.button("保存", page.locator(".cp-read__top")).click()
+    page.locator("p.cp-para").filter(has_text="他亲手写的一段。").wait_for()
     read = "() => [...document.querySelectorAll('p.cp-para')].map((p) => p.innerText).join()"
     page.locator("p.cp-para").first.wait_for()
     before = page.evaluate(read)

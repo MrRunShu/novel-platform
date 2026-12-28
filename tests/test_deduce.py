@@ -1062,7 +1062,7 @@ def test_undoing_an_earlier_push_says_which_steps_stay(tale):
     first = t.look["run"]["id"]
     t.push(steps=3)
     asked = t.svc.undo_change(t.nid, first)
-    assert [x["reason"] for x in asked["kept"]] == ["第 4～6 步是接着这几步推的，会留在图上"]
+    assert [x["reason"] for x in asked["kept"]] == ["接着这几件写的，会留在图上"]
 
 
 # ---- 第一次用的作者撞上的 ----
