@@ -1,5 +1,6 @@
 // 一张故事卡：后端给的几份（卡、路线图、正在干的活）→ 故事卡页要的样子（形状见 cardpage/CardPage.js）。全是纯函数。
 import { refType } from "../ui/refs.js";
+import { placesOf } from "./workCard.js";
 
 const isDone = (c) => c.status === "done";
 const STATUS = { planned: "none", partial: "half", done: "done" };
@@ -63,9 +64,9 @@ const toChapter = (c, i) => ({ id: c.id, no: c.no || i + 1, title: c.title, stor
 
 /**
  * card、route 是后端的两份，job 是占着这张卡或最近一次的活，nodes 是全书的卡按先后（shapes.js 的 cardNodes）；
- * inbox 是这张卡的待处理（inbox.js 的 toItem）。返回的都是 CardPage 的同名输入。
+ * inbox 是这张卡的待处理（inbox.js 的 toItem），boxed 是定这一章的空框正摆着。返回的都是 CardPage 的同名输入。
  */
-export function toCardPage({ card, route }, { job, nodes, bookName, inbox = [] }) {
+export function toCardPage({ card, route }, { job, nodes, bookName, inbox = [], boxed = false }) {
   const at = nodes.findIndex((n) => n.id === card.id);
   const running = job?.state === "running";
   const busy = RUNS.includes(job?.state);
@@ -76,7 +77,8 @@ export function toCardPage({ card, route }, { job, nodes, bookName, inbox = [] }
     writing: (running && job.kind === "write" && job.detail.chapter_id) || "",
     revising: running && job.kind === "rework" ? job.detail.notes : [],
     broken: job?.state === "failed" ? job.error : inbox.find((x) => x.id.startsWith("job:"))?.body || "",
-    draft: toDraft(inbox),
+    places: running && job.kind === "rework" ? placesOf(job) : [],
+    draft: toDraft(inbox, boxed),
     cards: nodes.map((n) => ({ id: n.id, name: n.name || n.label })),
     card: {
       id: card.id,
@@ -95,8 +97,9 @@ export function toCardPage({ card, route }, { job, nodes, bookName, inbox = [] }
 }
 
 // 右边正摆着的那份草稿，图照它撑开。给已经定下的阶段加转折点不算：图不用动
-function toDraft(inbox) {
+function toDraft(inbox, boxed) {
   const idea = inbox.find((x) => x.draft)?.draft;
+  if (boxed || idea?.kind === "brief") return { kind: "chapter", name: "" };
   if (!idea || (idea.kind === "stage" && idea.stage)) return null;
   return { kind: idea.kind, name: (idea.kind === "stage" && idea.body.name) || "" };
 }

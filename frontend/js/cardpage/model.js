@@ -47,16 +47,12 @@ export const countWords = (text) => (text || "").replace(/\s/g, "").length;
 // 整章一起改字：改过的那几段 → [{ index, before, value }]，后端只动这几段。清空的一段就是删掉
 export const changedParagraphs = (before, now) => now.flatMap((value, index) => (value.trim() === before[index] ? [] : [{ index, before: before[index], value: value.trim() }]));
 
-/**
- * 照意见改好、等他定的几段，配到正文上：→ Map 第几段 → { id 待处理的编号, after, why, count 这一件一共几段 }。
- * 待处理里只写了改前改后，所以照原文认是哪一段。
- */
-export function revisionsOn(paras, items) {
+// 照意见改好、等他定的几处，配到这一章的正文上：→ Map 第几段 → { itemId 待处理的编号, edit }。那一段后来又变了的不配
+export function revisionsOn(paras, items, chapterId) {
   const found = new Map();
-  for (const item of items.filter((x) => x.id.startsWith("rework:"))) {
-    for (const d of item.diff) {
-      const index = paras.indexOf(d.before.trim());
-      if (index >= 0) found.set(index, { id: item.id, after: d.after, why: d.name.slice(d.name.indexOf("：") + 1), count: item.diff.length });
+  for (const item of items) {
+    for (const edit of item.edits || []) {
+      if (edit.chapter_id === chapterId && paras[edit.index] === edit.before.trim()) found.set(edit.index, { itemId: item.id, edit });
     }
   }
   return found;
@@ -64,7 +60,8 @@ export function revisionsOn(paras, items) {
 
 // 待处理的一件右边给哪几个按钮：[{ key, text, tip, primary }]。回答和聊天里那张卡用同一套 key；
 // "open" 不是回答：要细看、要填的去右边展开那张卡
-function buttonsOf({ type, kind, yes, no, options, more = [], draft }) {
+function buttonsOf({ type, kind, yes, no, options, more = [], draft, edits }) {
+  if (edits) return [{ key: "open", text: COMMON.see, primary: true }]; // 一处处看，和正文旁边是同一套
   if (type === "error") return [{ key: "yes", text: yes || COMMON.resume, primary: true }, ...more, ...(no ? [{ key: "no", text: no }] : [])];
   if (type === "proposal") return [{ key: "yes", text: yes || COMMON.adopt, primary: true }, ...more, { key: "no", text: no || COMMON.ignore }];
   if (type === "question" && ["issue", "tip"].includes(kind) && options) return options.map((o, i) => ({ key: o.key, text: o.text, tip: o.effect, primary: !i && o.key !== "ignore" }));
@@ -92,7 +89,7 @@ export function inboxRows(items) {
       groups: item.type === "batch" ? item.groups : null,
       yes: item.yes,
       talk: !!item.talk, // 聊天里那张卡能逐项写意见
-      diff: item.diff || [],
+      diff: item.edits ? [] : item.diff || [],
       opinion: item.can_revise ? item : null,
       waiting: !!item.can_revise && !!item.busy,
     }))

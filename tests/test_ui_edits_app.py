@@ -408,12 +408,11 @@ def test_a_new_card_brings_its_first_stage_and_nothing_after_it(start):
     app.idea("stage_card")
     app.shot("阶段卡自己出来")
     app.press("确定")
-    app.next_box.get_by_text("定第 1 章", exact=True).wait_for()
+    app.idea("chapter_ideas")
     app.page.wait_for_timeout(1500)
-    assert app.leaf.count() == 0 and app.chat.locator(".ch-pg").count() == 0
-    app.next("定第 1 章")
-    app.idea("chapter_ideas").locator("[data-idea='1'] .ch-ck").click()
-    app.press("确认并写作")
+    assert app.own.input_value() == "" and app.chat.locator(".ch-pg").count() == 0  # 定这一章的空框，不起草
+    app.ask_ideas().locator("[data-idea='1'] .ch-ck").click()
+    app.start_writing()
     app.settle(app.next_box.get_by_text("定第 2 章", exact=True))
     app.page.wait_for_timeout(1500)
     assert app.leaf.count() == 0 and app.next_box.locator(".ui-next__go").inner_text().startswith("去做")

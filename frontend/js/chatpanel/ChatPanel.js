@@ -20,6 +20,7 @@ const PRESSED_MS = 3000; // 他点过以后这么久之内换的，才算是他�
 //   undoEdit(id)          把左边改过的一处撤回去
 //   row(row, 动作)        记录里一行上的事：undo retry go next rewind fork
 //   card(card, 回答)      待处理的一张卡；回答的形状见 cards.js
+//   opinion(章 id, 文字)   对写好的一整章提修改意见，收下了就 resolve
 //   searchSessions renameSession removeSession
 export default {
   components: { ChatDock, ChatLog, ChatStatusBar, Composer, ConfirmDialog, Glyph, NextBox, SessionSwitcher },
@@ -77,7 +78,7 @@ export default {
       rewinding.value = null;
     }
 
-    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs"), skills: computed(() => props.skills?.data?.skills || []), review: computed(() => props.review), edits: computed(() => props.edits), openEdits });
+    providePanel({ go: (ref, more) => emit("go", ref, more), opinion: props.actions.opinion, rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs"), skills: computed(() => props.skills?.data?.skills || []), review: computed(() => props.review), edits: computed(() => props.edits), openEdits });
 
     // 点完「确定」「去做」，同一处马上换成「撤销」「停」：手慢再点一下就误按了
     const settling = ref(false);

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { newDraft, queueCards } from "../../frontend/js/chatpanel/cardQueue.js";
-import { OWN, carryOver, chapterAnswer, chapterRedo, finishAnswer, hasChoice, hasPick, slotOf, stageAgain, stageAnswer, turnAnswer, turnDone, turnEnds, turnRedo } from "../../frontend/js/chatpanel/ideaEdits.js";
+import { OWN, againNow, briefAnswer, briefLines, briefNames, briefWords, bringBack, carryOver, chapterAnswer, chapterRedo, finishAnswer, hasChoice, hasPick, modeOf, slotOf, stageAgain, stageAnswer, turnAnswer, turnRedo, writeLine } from "../../frontend/js/chatpanel/ideaEdits.js";
 import { sessionSub, snippet } from "../../frontend/js/chatpanel/labels.js";
 import { jobText } from "../../frontend/js/labels/base.js";
 
@@ -18,7 +18,7 @@ test("出错最前，然后问题、确认、建议；同一档按来的先后�
   assert.equal(cards[0].id, "b"); // 不动传进来的
 });
 
-// ---- AI 起草的三种卡：他动过什么 → 交出去的回答 ----
+// ---- AI 起草的四种卡：他动过什么 → 交出去的回答 ----
 
 const stageDraft = (more = {}, body = {}) => ({
   id: "d1", kind: "stage", no: 2, stage: null, said: [], names: {},
@@ -31,6 +31,11 @@ const chapterDraft = (more = {}, body = {}) => ({
   ...more,
 });
 const turnDraft = (more = {}) => ({ id: "d1", kind: "turn", no: 5, stage: null, said: [], names: {}, body: { what: "撞上一队兵", options: [{ text: "跑", effect: "丢了东西" }, { text: "躲", effect: "饿一晚" }], names: [], turn: "", points: [] }, ...more });
+const briefDraft = (more = {}, body = {}) => ({
+  id: "d1", kind: "brief", no: 5, stage: { id: "z", goal: "活下来" }, said: [], names: {},
+  body: { lines: [{ id: "1", text: "天亮了。", by: "ai" }, { id: "2", text: "路上碰见另一个领主。", by: "author" }, { id: "3", text: "来的人叫顾长川。", by: "ai" }], names: [{ name: "顾长川", what: "东边的领主", said: "另一个领主" }], weight: "着重写见面。", weight_by: "ai", stop: "门口", ends_stage: false, goal: "", split: null, changed: [], ...body },
+  ...more,
+});
 const cardOf = (draft) => ({ id: `idea:${draft.id}`, card_id: "c", draft });
 
 test("阶段卡：只交改过的格子；改回原样不算；空着的转折点不交", () => {
@@ -53,26 +58,26 @@ test("阶段卡重来、换一个转折点：他写过的格子不盖；换掉�
   assert.deepEqual([redone.cells.goal, redone.opinion], ["有口饭吃", ""]);
 });
 
-test("这一章写什么：挑几条、改字、自己写、写转折点、改目标、收尾，都一起交", () => {
+test("这一章写什么：挑几条、改字、自己写、写转折点、改目标，都一起交", () => {
   const draft = chapterDraft();
   const edits = newDraft(cardOf(draft));
   assert.equal(hasPick(draft, edits), false);
-  Object.assign(edits, { on: { 1: true, 3: true, 2: false }, texts: { 1: "一改", 3: "三" }, ends: { 1: true, 3: false } });
-  assert.deepEqual(chapterAnswer(draft, edits).body, { picked: [{ n: 1, text: "一改", ends_stage: true }, { n: 3, ends_stage: false }] });
-  Object.assign(edits, { on: {}, own: " 去河边 ", ownEnds: true, turn: true, goal: "换个目标" });
-  assert.deepEqual(chapterAnswer(draft, edits).body, { picked: [], own: "去河边", own_ends_stage: true, turn: true, goal: "换个目标" });
+  Object.assign(edits, { on: { 1: true, 3: true, 2: false }, texts: { 1: "一改", 3: "三" } });
+  assert.deepEqual(chapterAnswer(draft, edits).body, { picked: [{ n: 1, text: "一改" }, { n: 3 }] });
+  Object.assign(edits, { on: {}, own: " 去河边 ", turn: true, goal: "换个目标" });
+  assert.deepEqual(chapterAnswer(draft, edits).body, { picked: [], own: "去河边", turn: true, goal: "换个目标" });
   assert.equal(hasPick(draft, edits), true);
 });
 
 test("换一批：勾着的带着改过的字留下，还勾着；自己写的一条还在；意见用过就清", () => {
   const draft = chapterDraft();
-  const edits = { ...newDraft(cardOf(draft)), on: { 2: true }, texts: { 1: "没勾的改了", 2: "二改" }, ends: { 2: true }, own: "去河边", opinion: "别打架 ", goal: "换个目标" };
+  const edits = { ...newDraft(cardOf(draft)), on: { 2: true }, texts: { 1: "没勾的改了", 2: "二改" }, own: "去河边", opinion: "别打架 ", goal: "换个目标" };
   const asked = chapterRedo(draft, edits);
   // 他改过、还没交的也带上，AI 看得到
-  assert.deepEqual(asked, { key: "redo", text: "别打架", keep: [{ n: 2, text: "二改" }], body: { picked: [{ n: 2, text: "二改", ends_stage: true }], own: "去河边", goal: "换个目标" } });
+  assert.deepEqual(asked, { key: "redo", text: "别打架", keep: [{ n: 2, text: "二改" }], body: { picked: [{ n: 2, text: "二改" }], own: "去河边", goal: "换个目标" } });
   // 有几条没补上时，留着的那条会往前挪：第几条、怎么勾的照新的一份说的
-  const now = carryOver({ ...edits, asked }, cardOf(chapterDraft({ id: "d2" }, { picked: [{ n: 1, ends_stage: true }], own: "去河边", own_ends_stage: false, goal: "换个目标" })));
-  assert.deepEqual([now.on, now.texts, now.ends, now.own, now.goal, now.opinion], [{ 1: true }, {}, { 1: true }, "去河边", "换个目标", ""]);
+  const now = carryOver({ ...edits, asked }, cardOf(chapterDraft({ id: "d2" }, { picked: [{ n: 1 }], own: "去河边", goal: "换个目标" })));
+  assert.deepEqual([now.on, now.texts, now.own, now.goal, now.opinion], [{ 1: true }, {}, "去河边", "换个目标", ""]);
   // 不是他点的（在聊天里说了一句，AI 重出了一份）：勾的对不上了，写的字还在
   const other = carryOver(edits, cardOf(chapterDraft({ id: "d3" })));
   assert.deepEqual([other.on, other.own, other.opinion], [{}, "去河边", "别打架 "]);
@@ -84,13 +89,13 @@ test("转折点：选一种只交改过的字；选了自己写的就交自己�
   assert.equal(hasChoice(edits), false);
   Object.assign(edits, { pick: 2, effects: { 2: "饿两晚" }, own: "写过又没选" });
   assert.deepEqual(turnAnswer(draft, edits).body, { pick: { n: 2, effect: "饿两晚" } });
-  Object.assign(edits, { pick: OWN, what: "撞上两队兵", ends: true });
-  assert.deepEqual(turnAnswer(draft, edits).body, { what: "撞上两队兵", own: "写过又没选", ends_stage: true });
+  Object.assign(edits, { pick: OWN, what: "撞上两队兵" });
+  assert.deepEqual(turnAnswer(draft, edits).body, { what: "撞上两队兵", own: "写过又没选" });
   assert.equal(hasChoice({ ...edits, own: " " }), false);
 });
 
 test("从转折点退回来：先前挑的、改过的字、自己写的、改过的目标都照着填上，再交上去是一样的", () => {
-  const back = { picked: [{ n: 1, text: "一改", ends_stage: true }, { n: 3 }], own: "去河边", own_ends_stage: true, goal: "换个目标" };
+  const back = { picked: [{ n: 1, text: "一改" }, { n: 3 }], own: "去河边", goal: "换个目标" };
   const draft = chapterDraft({}, back);
   const edits = newDraft(cardOf(draft));
   assert.deepEqual([edits.on, edits.own, edits.goal], [{ 1: true, 3: true }, "去河边", "换个目标"]);
@@ -110,18 +115,61 @@ test("撤销「定下」以后摆回来的转折点：先前选的、自己写�
   assert.deepEqual(back({ pick: null, own: "" }), [0, "", {}]);
 });
 
-test("写完转折点这一章阶段完没完：没说过跟着勾上的几条；说过就带过去，转折点卡照它勾", () => {
-  const draft = chapterDraft();
-  const edits = { ...newDraft(cardOf(draft)), on: { 3: true }, turn: true };
-  assert.equal(turnEnds(draft, edits), true);
-  assert.equal("turn_ends_stage" in chapterAnswer(draft, edits).body, false);
-  assert.equal(chapterAnswer(draft, { ...edits, turnEnds: false }).body.turn_ends_stage, false);
+test("空框和三条主意是一张卡的两边：没有主意就是自己写；写转折点的勾退回来还在", () => {
+  const blank = chapterDraft({}, { ideas: [], write_turn: true });
+  assert.equal(modeOf(blank, newDraft(cardOf(blank))), OWN);
+  assert.deepEqual(chapterAnswer(blank, newDraft(cardOf(blank))).body, { picked: [], turn: true });
+  const ideas = chapterDraft();
+  assert.deepEqual([modeOf(ideas, newDraft(cardOf(ideas))), modeOf(ideas, { mode: OWN })], ["ideas", OWN]);
+});
+
+test("给他看的那段话：改名跟着变，改过的那句不算 AI 的；没动过的不交", () => {
+  const draft = briefDraft();
+  const edits = newDraft(cardOf(draft));
+  assert.deepEqual(briefAnswer(draft, edits), { key: "yes", body: {} });
+  edits.renamed["顾长川"] = "沈砚";
+  assert.equal(briefLines(draft, edits)[2].text, "来的人叫沈砚。");
+  writeLine(draft, edits, "3", "来的人叫沈砚，没带兵。"); // 换过名字以后再改字：交上去是原来的名字，后台一起换
+  assert.deepEqual(briefLines(draft, edits).map((x) => x.ai), [true, false, false]);
+  edits.gone["1"] = true;
+  assert.deepEqual(briefAnswer(draft, edits).body, { lines: [{ id: "2" }, { id: "3", text: "来的人叫顾长川，没带兵。" }], names: [{ name: "顾长川", to: "沈砚" }] });
+  edits.renamed["顾长川"] = "顾安"; // 再改一次名，改过字的那句也跟着变
+  assert.equal(briefLines(draft, edits)[1].text, "来的人叫顾安，没带兵。");
+});
+
+test("不要名字：写成他原来的说法，没说过就写那是什么人；那一句去掉了，名字也不列", () => {
+  const draft = briefDraft();
+  const edits = { ...newDraft(cardOf(draft)), refused: { 顾长川: true } };
+  assert.equal(briefLines(draft, edits)[2].text, "来的人叫另一个领主。");
+  assert.deepEqual(briefAnswer(draft, edits).body, { names: [{ name: "顾长川", to: "" }] });
+  draft.body.names[0].said = "";
+  assert.equal(briefLines(draft, edits)[2].text, "来的人叫东边的领主。");
+  assert.deepEqual(briefNames(draft, { ...edits, gone: { 3: true } }), []);
+});
+
+test("退回上一步：亲手改的字接到上一步里；勾的那条里有原句就换那条，没有就接在自己写的后面", () => {
+  const draft = briefDraft();
+  const edits = { ...newDraft(cardOf(draft)), texts: { 2: "桥上碰见另一个领主。" }, weight: "洞里细写。" };
+  const words = briefWords(draft, edits);
+  const own = chapterDraft({}, { ideas: [], own: "路上碰见另一个领主。" });
+  assert.equal(bringBack(cardOf(own), words).own, "桥上碰见另一个领主。洞里细写。");
+  const ideas = chapterDraft({}, { picked: [{ n: 1, text: "路上碰见另一个领主。" }] });
+  const back = bringBack(cardOf(ideas), words);
+  assert.deepEqual([back.texts, back.own], [{ 1: "桥上碰见另一个领主。" }, "洞里细写。"]);
+  assert.equal(bringBack(cardOf(turnDraft()), words), null);
+});
+
+test("照现在的重写：不带意见，改过的照样带上；打到一半的那句留着", () => {
+  const draft = stageDraft();
+  const edits = { ...newDraft(cardOf(draft)), cells: { pace: "平稳" }, opinion: "太赶了" };
+  const asked = againNow(draft, edits);
+  assert.deepEqual(asked, { key: "redo", text: "", body: { pace: "平稳" } });
+  assert.equal(carryOver({ ...edits, asked }, cardOf(stageDraft({ id: "d2" }))).opinion, "太赶了");
+});
+
+test("转折点重来：改过的一起带上", () => {
   const turn = turnDraft();
-  turn.body.ends_stage = true;
-  const mine = newDraft(cardOf(turn));
-  assert.equal(turnDone(turn, mine), true);
-  assert.deepEqual(turnAnswer(turn, { ...mine, pick: 1 }).body, { pick: { n: 1 } });
-  assert.deepEqual(turnRedo(turn, { ...mine, what: "撞上两队兵", ends: false, opinion: "别太惨 " }), { key: "redo", text: "别太惨", body: { what: "撞上两队兵", ends_stage: false } });
+  assert.deepEqual(turnRedo(turn, { ...newDraft(cardOf(turn)), what: "撞上两队兵", opinion: "别太惨 " }), { key: "redo", text: "别太惨", body: { what: "撞上两队兵" } });
 });
 
 test("阶段卡重来、换一个转折点：他改过、还没交的格子也带上；意见只跟着重来", () => {

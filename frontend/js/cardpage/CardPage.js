@@ -22,6 +22,7 @@ export const emptyView = () => ({
   filter: "all", // 审核页签只看哪一类
   stage: "", // 审核页签看哪个阶段：阶段 id｜"*" 全部；空 = 没点过，自己挑一个
   review: "", // 从别处点名要看的那一次审核
+  para: null, // 开着的那一章翻到第几段：{ index, quiet 他正看着改过的一处就不翻 }。每次给一个新的
 });
 
 // 故事卡页的中间内容区：页头 → 卡纲 → 剧情路线图 → 下半块（章节、审核、人物与伏笔三个页签；点一章，章节那一页就地变成正文，图压矮）。
@@ -41,7 +42,8 @@ export default {
     writing: { type: String, default: "" }, // 正在写哪一章（章 id）
     busy: Boolean, // AI 正在这张卡上干活（写章、起草、改正文……）
     doing: { type: String, default: "" }, // 干的是什么（写第 16 章），没有是空的
-    revising: { type: Array, default: () => [] }, // AI 正在照意见改哪几段，见 ChapterPane
+    revising: { type: Array, default: () => [] }, // AI 正在照哪几条意见改，见 reviewModel.js 的 settledOf
+    places: { type: Array, default: () => [] }, // 正在改正文的哪几段、各改到哪了 [{ chapter_id, index, state }]
     broken: { type: String, default: "" }, // 上一章是怎么断的
     inbox: { type: Array, default: () => [] }, // 待处理，见 InboxPanel
     todoCount: { type: Number, default: 0 }, // 等他定几件：和侧栏上是同一个数
@@ -77,7 +79,7 @@ export default {
     ]);
     const onMap = ref(""); // 图上点着哪一章
     const lastRead = ref(""); // 刚看过哪一章：回到清单停在它那里
-    const read = (id) => go({ tab: "chapters", chapterId: id, readSize: "low" });
+    const read = (id) => go({ tab: "chapters", chapterId: id, readSize: "low", para: null });
     function back() {
       lastRead.value = props.view.chapterId;
       go({ chapterId: "" });
@@ -139,7 +141,7 @@ export default {
                     @read="read" @next="next" @suggest-turn="suggestTurn" @revise="act('revise', $event)" @discuss="act('discuss', $event)"
                     :reviews="reviews?.stale ? null : reviews?.data" :tips="tips" :stop-review="stopReview" @review="toReview" @tip="toTip" />
         <section class="ui-card cp-low" data-land :aria-label="LOWER.label">
-          <ChapterPane v-if="chapter" :chapter="chapter" :chapters="story.chapters" :story="own.get(chapter.id).story" :detail="chapterDetail" :broken="broken" :items="inbox" :revising="revising" :busy="busy" :perform="perform"
+          <ChapterPane v-if="chapter" :chapter="chapter" :chapters="story.chapters" :story="own.get(chapter.id).story" :detail="chapterDetail" :broken="broken" :items="inbox" :places="places" :para="view.para" :busy="busy" :perform="perform"
                        @back="back" @open="read" @retry="act('reload-chapter')" />
           <template v-else>
             <div class="cp-tabs" role="tablist" :aria-label="LOWER.label">

@@ -130,7 +130,7 @@ def test_writing_goes_on_while_a_review_runs_and_its_result_waits_its_turn(app, 
 
     # 审着的时候定下一章，正填着时审完了：填着的卡还在，结果卡只占一行；定完了它才摊开
     app.next("定第 17 章")
-    ideas = app.idea("chapter_ideas")
+    ideas = app.ask_ideas()
     hold.off()
     done = page.locator("[data-kind=review]").last
     done.get_by_text("2 件等你定").wait_for()
@@ -138,7 +138,7 @@ def test_writing_goes_on_while_a_review_runs_and_its_result_waits_its_turn(app, 
     assert app.button("现在看").count() == 0
     app.shot("审核_填着卡时审完")
     ideas.get_by_role("checkbox").first.click()
-    app.button("确认并写作", ideas).click()
+    app.start_writing()
     app.next_box.get_by_text("定第 18 章", exact=True).wait_for()
 
     # 现在看：一件一件定，写着第几件、共几件；写一句让 AI 改，改完还是这一件
@@ -271,9 +271,9 @@ def test_the_map_goes_where_he_writes_while_a_review_runs(app, hold):
     app.button("审这一段").click()
     lit.nth(3).wait_for()
     app.next("定第 17 章")
-    ideas = app.idea("chapter_ideas")
+    ideas = app.ask_ideas()
     ideas.get_by_role("checkbox").first.click()
-    app.button("确认并写作", ideas).click()
+    app.start_writing()
     page.locator(".sr-low").wait_for()  # 看着它写：图压矮，还看得出正在审
     page.locator(".sr-low__lit").wait_for(state="attached")
     app.shot("路线图_审着写")

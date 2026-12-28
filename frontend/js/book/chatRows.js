@@ -5,8 +5,9 @@ import { CHAT } from "./labels.js";
 const PLACES = ["card", "volume", "stage", "step", "chapter", "read", "line", "seed", "entry", "person", "system", "kind", "template", "blend", "inbox", "page"];
 const linkOf = (ref) => (ref && PLACES.includes(refType(ref)) ? ref : "");
 
-const reportRow = ({ title, body, link, sections = [], skills = [], next, change_id, undone }) => ({
-  kind: "report", title, body, link: linkOf(link), sections, skills, change_id, undone, step: next, next: next && { text: next.text, action: next.label },
+// written 是写好了的那一章，chapters 是一次写好的几章，见 chatpanel/WrittenChapter.js
+const reportRow = ({ title, body, link, sections = [], skills = [], next, change_id, undone, written, chapters }) => ({
+  kind: "report", title, body, link: linkOf(link), sections, skills, change_id: change_id || written?.change_id, undone, written, chapters, step: next, next: next && { text: next.text, action: next.label },
 });
 
 const EVENTS = {

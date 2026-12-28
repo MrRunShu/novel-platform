@@ -17,6 +17,14 @@ export const openDraftsOf = (bookId) => (book.value = bookId);
 export const hasDrafts = (...kinds) =>
   [...kept].some(([key, draft]) => changed(draft) && (kinds.length ? kinds : [""]).some((kind) => key.startsWith(full(kind))));
 export const peekDraft = (key) => kept.get(full(key))?.now; // 打到一半的内容；没有就是 undefined
+// 别处替他放回来的字（退回上一步、停下以后）：那张表单开着就换上，没开着，下次打开就是它
+export function putDraft(key, now) {
+  const it = kept.get(full(key));
+  if (it) it.now = now;
+  else shelf.setItem(SAVED + full(key), JSON.stringify(now));
+}
+// 这样东西身上哪几格还有记进浏览器、没交上去的字：of 是引用，返回格子的名字
+export const savedIn = (of) => Object.keys(shelf || {}).filter((k) => k.startsWith(SAVED + full(of + "/"))).map((k) => k.slice((SAVED + full(of + "/")).length));
 export const isKept = (key) => kept.get(full(key))?.busy === false; // 正在存的不算：多半马上就清掉了
 // 东西删掉以后，它身上没存的字也不要了。of 是引用（line:l1）
 export function dropDrafts(of) {

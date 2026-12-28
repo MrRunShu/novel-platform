@@ -131,11 +131,12 @@ const OPENING = {
   定书名: [6, "定书名"],
 };
 const CLOSING = ["checking", "naming", "recap"]; // 推完了在收尾，不是第几步的事
-const OUTLINE = { stage: "正在起草阶段卡", another_turn: "正在想一个转折点", chapter: "正在想这一章写什么", turn: "正在想转折点怎么选" };
+const OUTLINE = { stage: "正在起草阶段卡", another_turn: "正在想一个转折点", chapter: "正在想这一章写什么", brief: "正在补这一章写什么", turn: "正在想转折点怎么选" };
 const JOBS = {
   push: (j) => (CLOSING.includes(j.phase) ? "推演收尾" : COMMON.step(j.n)),
   repush: (j) => `重新推演第 ${j.n} 步`,
   outline: (j) => OUTLINE[j.act] || "正在构思",
+  newcomers: () => "正在看有没有书里还没有的人和东西",
   write: (j) => COMMON.chapter(j.n),
   write_many: (j) => `第 ${j.n} 章（共 ${j.of} 章）`,
   rewrite: (j) => `重写第 ${j.n} 章`,

@@ -54,8 +54,9 @@ test("整章改字：只交改过的几段，带着原文；清空的一段是�
 });
 
 test("改好的几段：照原文认是第几段；认不出的不摆", () => {
-  const item = { id: "rework:1", diff: [{ name: "第 3 章：压短了", before: "二", after: "两" }, { name: "第 3 章：别的", before: "别的章的", after: "x" }] };
-  assert.deepEqual([...revisionsOn(["一", "二"], [{ id: "issue:1" }, item])], [[1, { id: "rework:1", after: "两", why: "压短了", count: 2 }]]);
+  const edit = { id: "c3:1", chapter_id: "c3", index: 1, before: "二", after: "两", why: "压短了" };
+  const item = { id: "rework:1", edits: [edit, { ...edit, chapter_id: "c4" }, { ...edit, index: 0 }] }; // 别的章的、那一段后来又变了的不配
+  assert.deepEqual([...revisionsOn(["一", "二"], [{ id: "issue:1" }, item], "c3")], [[1, { itemId: "rework:1", edit }]]);
 });
 
 const rowOf = (item) => inboxRows([{ id: "x", kind: "decision", title: "标题", ...item }])[0];

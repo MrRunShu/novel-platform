@@ -340,18 +340,20 @@ def test_adding_a_turning_point_to_a_settled_stage_asks_only_that(show):
 def test_ideas_for_a_chapter_are_ticked_rewritten_and_swapped(show):
     g, area = show("ideas")
     leaf = area.locator(".ch-leaf")
-    write = leaf.get_by_role("button", name="确认并写作")
+    write = leaf.get_by_role("button", name="下一步")
     assert write.is_disabled()
     second, third = leaf.locator("[data-idea='2']"), leaf.locator("[data-idea='3']")
     assert "用上旧人：苏清月" in second.inner_text() and "苏清月视角" in third.inner_text()
-    assert third.get_by_role("checkbox", name="写完这一章，这个阶段就完了").get_attribute("aria-checked") == "true"
     second.locator("textarea").click()  # 点进去改字，不算勾
     assert write.is_disabled()
     second.locator("textarea").fill("莎莎拉他去集市，钱袋丢了")
     assert write.is_enabled()  # 改了字就是要它
-    second.get_by_role("checkbox", name="写完这一章，这个阶段就完了").click()
-    # 自己写的一条，和修改意见，各有一格
-    leaf.get_by_label("自行填写本章内容").fill("他去河边")
+    # 自己写的在另一边，和修改意见各有一格；换回来，会带上什么写在卡上
+    leaf.get_by_role("button", name="‹ 自己写").click()
+    leaf.get_by_label("这一章写什么").fill("他去河边")
+    assert "勾选的 1 条主意会一起带上" in leaf.inner_text()
+    leaf.get_by_role("button", name="让 AI 出主意").click()
+    assert "你自己写的会一起带上：他去河边" in leaf.inner_text()
     say = leaf.get_by_label("修改意见")
     say.fill("少打架")
     say.press("Enter")
@@ -361,19 +363,20 @@ def test_ideas_for_a_chapter_are_ticked_rewritten_and_swapped(show):
         "key": "redo",
         "text": "少打架",
         "body": {
-            "picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}],
+            "picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了"}],
             "own": "他去河边",
         },  # 改过的，AI 看得到
         "keep": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了"}],
     }
     assert say.input_value() == "少打架"  # 新的一批到了才清
-    leaf.get_by_label("自行填写本章内容").fill("")
+    leaf.get_by_role("button", name="‹ 自己写").click()
+    leaf.get_by_label("这一章写什么").fill("")
     leaf.locator("[data-idea='turn']").click()
     leaf.get_by_label("阶段目标").fill("先活过这个月")
     write.click()
     leaf.wait_for(state="detached")
     assert calls(g, "card")[-1]["body"] == {
-        "picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了", "ends_stage": True}],
+        "picked": [{"n": 2, "text": "莎莎拉他去集市，钱袋丢了"}],
         "turn": True,
         "goal": "先活过这个月",
     }
@@ -381,7 +384,8 @@ def test_ideas_for_a_chapter_are_ticked_rewritten_and_swapped(show):
 
 def test_a_stage_can_end_here_from_the_chapter_card(show):
     g, area = show("ideas")
-    area.get_by_role("button", name="这个阶段到这里结束").click()
+    area.get_by_role("button", name="‹ 自己写").click()
+    area.get_by_role("button", name="结束这个阶段").click()
     area.locator(".ch-leaf").wait_for(state="detached")
     assert calls(g, "card")[-1] == {"id": "idea:c1", "key": "end"}
 
@@ -389,7 +393,7 @@ def test_a_stage_can_end_here_from_the_chapter_card(show):
 def test_a_turning_point_waits_for_his_choice(show):
     g, area = show("turning")
     leaf = area.locator(".ch-leaf")
-    write = leaf.get_by_role("button", name="按此写作")
+    write = leaf.get_by_role("button", name="下一步")
     assert write.is_disabled() and "请先选择" in leaf.inner_text() and "黑旗领：东边另一位领主" in leaf.inner_text()
     leaf.get_by_label("填写其他选择").fill("装死")
     leaf.locator("[data-way='2'] textarea").first.click()  # 写了又去点别的一种：最后点的算
@@ -404,7 +408,7 @@ def test_while_the_ai_thinks_again_nothing_can_be_settled_but_it_can_be_stopped(
     leaf = area.locator(".ch-leaf")
     assert "正在想这一章写什么" in leaf.locator(".ch-dots").inner_text()
     leaf.locator("[data-idea='1'] .ch-ck").click()
-    for name in ("确认并写作", "换一批", "这个阶段到这里结束"):
+    for name in ("下一步", "换一批"):
         assert leaf.get_by_role("button", name=name).is_disabled(), name
     area.locator(".ch-stop").click()
     assert "stop-job" in g.log()
@@ -733,12 +737,13 @@ def test_deleting_an_earlier_chapter_does_not_lose_the_card_he_is_filling(show):
     """卡摆着的时候前面删了一章，第几章变了：卡还在，他打的字、勾的都在，还能交。"""
     g, area = show("ideas")
     leaf = area.locator(".ch-leaf")
-    leaf.get_by_label("自行填写本章内容").fill("他去河边")
+    leaf.get_by_role("button", name="‹ 自己写").click()
+    leaf.get_by_label("这一章写什么").fill("他去河边")
     g.page.evaluate("Object.assign(__cases.ideas.cards[0].draft, { no: 26 })")
     g.page.evaluate("Object.assign(__cases.ideas.cards[0], { title: '第 26 章写什么？' })")
     leaf.get_by_text("第 26 章写什么？").wait_for()
-    assert leaf.get_by_label("自行填写本章内容").input_value() == "他去河边"
-    leaf.get_by_role("button", name="确认并写作").click()
+    assert leaf.get_by_label("这一章写什么").input_value() == "他去河边"
+    leaf.get_by_role("button", name="下一步").click()
     leaf.wait_for(state="detached")
     assert calls(g, "card")[-1]["body"]["own"] == "他去河边"
 

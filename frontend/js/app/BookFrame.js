@@ -136,14 +136,14 @@ export default {
     const ways = useGoTo({ router, book, openForm, nowCard: () => route.params.card });
     const goTo = (ref, more) => (pane.value === "chat" && (pane.value = "both"), ways.goTo(ref, more));
     // 聊天里的「查看 ›」：人已经在那一页时，也翻到那一处、亮一下，不能像没点着
-    async function show(ref) {
+    async function show(ref, more = {}) {
       const was = route.fullPath;
       try {
-        await goTo(ref === "page:world" ? "kind:" : ref, { fresh: true });
+        await goTo(ref === "page:world" ? "kind:" : ref, { fresh: true, ...more });
       } catch (e) {
         return say(reasonOf(e)); // 那样东西已经没了
       }
-      if (route.fullPath !== was) return;
+      if (route.fullPath !== was || more.para != null) return; // 说了是哪一段的，由正文自己翻过去
       await nextTick();
       requestAnimationFrame(() => landHere(document.querySelector(".ui-two__main"), refType(ref)));
     }
@@ -171,7 +171,7 @@ export default {
     }
     const wake = () => pane.value === "main" && (pane.value = "both");
     const { cardView, lineView, wish, seek } = ways;
-    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes: usePref(`notes:${id}`, []), wake, leave: leaveChapters, say: (e) => say(reasonOf(e)) });
+    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes: usePref(`notes:${id}`, []), boxAt: usePref(`box:${id}`, ""), wake, leave: leaveChapters, say: (e) => say(reasonOf(e)) });
     use(() => (route.meta.chat === "world" || inbox.value.data?.some((x) => x.type === "template") ? templates : null));
     const shelf = useShelf(() => templates.data || { groups: [], templates: [] });
     shelf.open();

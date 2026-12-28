@@ -3,16 +3,21 @@ import { COMMON } from "../labels/base.js";
 import { SkillsUsed } from "../ui/index.js";
 import OpinionCard from "../review/OpinionCard.js";
 import BlendCard from "./BlendCard.js";
+import BriefCard from "./BriefCard.js";
+import CardFoot from "./CardFoot.js";
 import { batchItems, isTicked } from "./cardQueue.js";
+import FixCard from "./FixCard.js";
 import { CARD } from "./labels.js";
 import IdeasCard from "./IdeasCard.js";
 import Lines from "./Lines.js";
 import { usePanel } from "./panelContext.js";
+import NewcomersCard from "./NewcomersCard.js";
 import NoteLine from "./NoteLine.js";
 import StageCard from "./StageCard.js";
 import StoryCard from "./StoryCard.js";
 import TemplateCard from "./TemplateCard.js";
 import TurnCard from "./TurnCard.js";
+import WorkCard from "./WorkCard.js";
 
 // 「等你动手」的几种卡的中间部分和按钮。外框（标签、标题、收起、报错）在 ChatDock.js。
 // 每种卡都是同一套输入：card（后端给的）、draft（作者填到一半的，见 cardQueue.js 的 newDraft）、busy；
@@ -27,32 +32,15 @@ const onEnter = (e, run) => {
   run();
 };
 
-// 卡最下面一行：左边 查看、跳过，右边 还缺什么、别的办法（card.more：[{ key, text }]）、次按钮、主按钮
-const Foot = {
-  props: { card: { type: Object, required: true }, busy: Boolean, skip: Boolean, blocked: Boolean, need: String, no: String, yes: String, busyText: String },
-  emits: ["skip", "more", "no", "yes"],
-  setup: () => ({ go: usePanel().go, COMMON, CARD }),
-  template: `
-    <div class="ch-acts">
-      <button v-if="card.link" type="button" class="ui-lk ui-lk--s ch-acts__left" @click="go(card.link)">{{ COMMON.see }}</button>
-      <button v-if="skip" type="button" class="ui-lk ui-lk--s ui-lk--gray ch-acts__left" :disabled="busy" @click="$emit('skip')">{{ CARD.skip }}</button>
-      <span class="ui-sp"></span>
-      <span v-if="need" class="ch-need">{{ need }}</span>
-      <button v-for="m in card.more" :key="m.key" type="button" class="ui-b2" :disabled="busy" @click="$emit('more', m.key)">{{ m.text }}</button>
-      <button v-if="no" type="button" class="ui-b2" :disabled="busy" @click="$emit('no')">{{ no }}</button>
-      <button v-if="yes" type="button" class="ui-b1" :disabled="busy || blocked" @click="$emit('yes')">{{ busy ? busyText || COMMON.busy : yes }}</button>
-    </div>`,
-};
-
 const changeLines = (card) =>
   [
     { label: CARD.changes, text: card.changes, tone: "changes" },
     { label: CARD.keeps, text: card.keeps, tone: "keeps" },
   ].filter((r) => r.text);
 
-// 问题卡：要他看过再答的摆在前面（card.details），点子带名字（选项的 name），第一个是推荐的（card.why 是理由）。点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框。card.note：点选项时能附一句
+// 问题卡：要他看过再答的摆在前面（card.details），点子带名字（选项的 name），第一个是推荐的（card.why 是理由）。card.by_ai：这几条是 AI 定的，放最前面。点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框。card.note：点选项时能附一句
 const QuestionCard = {
-  components: { Foot, Lines, SkillsUsed },
+  components: { CardFoot, Lines, SkillsUsed },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
@@ -65,10 +53,12 @@ const QuestionCard = {
     }
     const pick = (key) => emit("answer", { key, ...(props.card.note && { text: props.draft.own.trim() }) });
     const own = () => props.draft.own.trim() && !props.busy && emit("answer", { key: "own", text: props.draft.own.trim() });
-    return { input, ownOpen, toggleOwn, pick, own, onEnter, COMMON, CARD };
+    return { input, ownOpen, toggleOwn, pick, own, onEnter, go: usePanel().go, COMMON, CARD };
   },
   template: `
     <div class="ch-leaf__body">
+      <div v-if="card.by_ai" class="ch-byme"><b>{{ CARD.byAi }}</b>
+        <button v-for="x in card.by_ai" :key="x.ref + x.text" type="button" @click="go(x.ref)"><b>{{ x.name }}</b>{{ x.text }}</button></div>
       <Lines v-if="card.details" :rows="card.details" />
       <SkillsUsed :names="card.skills" />
       <input v-if="card.note" v-model="draft.own" type="text" class="ui-in" :placeholder="CARD.note" :aria-label="CARD.note" :disabled="busy">
@@ -81,12 +71,12 @@ const QuestionCard = {
         <button type="button" class="ui-b1" :disabled="busy || !draft.own.trim()" @click="own">{{ busy ? COMMON.busy : CARD.submit }}</button>
       </div>
     </div>
-    <Foot v-if="card.link || card.skippable" :card="card" :busy="busy" :skip="card.skippable" @more="$emit('answer', { key: $event })" @skip="$emit('answer', { key: 'skip' })" />`,
+    <CardFoot v-if="card.link || card.skippable" :card="card" :busy="busy" :skip="card.skippable" @more="$emit('answer', { key: $event })" @skip="$emit('answer', { key: 'skip' })" />`,
 };
 
 // 确认卡：会动哪些、不会动哪些；升级时多一格卷名。按钮上的字由后端给具体动作
 const ConfirmCard = {
-  components: { Foot, Lines },
+  components: { CardFoot, Lines },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
@@ -99,12 +89,12 @@ const ConfirmCard = {
       <label v-if="card.input" class="ch-kv ch-kv--mid"><span class="ch-kv__k">{{ card.input.label }}</span>
         <input v-model="draft.value" type="text" class="ui-in" :placeholder="card.input.placeholder" :disabled="busy" @keydown.enter="onEnter($event, yes)"></label>
     </div>
-    <Foot :card="card" :busy="busy" :no="card.no || COMMON.cancel" :yes="card.yes" :busy-text="card.busy_text" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
+    <CardFoot :card="card" :busy="busy" :no="card.no || COMMON.cancel" :yes="card.yes" :busy-text="card.busy_text" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 
 // 建议卡：新规则、新线、整张卡、改已有的东西。点「忽略」先出一格原因，可以空着；后端给了别的说法（保留原文……）的，点了就算
 const ProposalCard = {
-  components: { Foot, Lines },
+  components: { CardFoot, Lines },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
@@ -128,13 +118,13 @@ const ProposalCard = {
         <button type="button" class="ui-b2" :disabled="busy" @click="ignore">{{ COMMON.ignore }}</button>
       </div>
     </div>
-    <Foot :card="card" :busy="busy" :no="reasonOpen ? '' : card.no || COMMON.ignore" :yes="card.yes || COMMON.adopt" @more="$emit('answer', { key: $event })" @no="askReason" @yes="$emit('answer', { key: 'yes' })" />`,
+    <CardFoot :card="card" :busy="busy" :no="reasonOpen ? '' : card.no || COMMON.ignore" :yes="card.yes || COMMON.adopt" @more="$emit('answer', { key: $event })" @no="askReason" @yes="$emit('answer', { key: 'yes' })" />`,
 };
 
 // 批量建议卡：每样一个勾、先全勾上（要逐条确认的先不勾），一次交上去。勾着的原样采纳，没勾的不要。
 // 能写意见的（card.talk）：点那段字，就在它下面写一句，写完收成一句批注；写了意见的那几样交给 AI 改
 const BatchCard = {
-  components: { Foot, NoteLine },
+  components: { CardFoot, NoteLine },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
@@ -182,22 +172,23 @@ const BatchCard = {
     <div v-if="card.talk" class="ch-acts ch-acts--ruled">
       <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busy" @click="$emit('answer', { key: 'no' })">{{ CARD.ignoreAll }}</button><span class="ui-sp"></span>
       <button type="button" class="ui-b1" :disabled="busy || none" @click="yes">{{ busy ? COMMON.busy : CARD.pickedYes(card.yes || COMMON.adopt, picks.length, held.length) }}</button></div>
-    <Foot v-else :card="card" :busy="busy" :no="card.no || CARD.ignoreAll" :yes="CARD.pickedYes(card.yes || COMMON.adopt, picks.length)" :blocked="none" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
+    <CardFoot v-else :card="card" :busy="busy" :no="card.no || CARD.ignoreAll" :yes="CARD.pickedYes(card.yes || COMMON.adopt, picks.length)" :blocked="none" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 
 // 活儿断了：写明原因和前面还在不在（在 card.body 里），从断的地方接着；card.no 是另一条路（「手动处理」）
 const ErrorCard = {
-  components: { Foot },
+  components: { CardFoot },
   props: cardProps,
   emits: ["answer"],
   setup: () => ({ COMMON }),
-  template: `<Foot :card="card" :busy="busy" :no="card.no" :yes="card.yes || COMMON.resume" @more="$emit('answer', { key: $event })" @no="$emit('answer', { key: 'no' })" @yes="$emit('answer', { key: 'yes' })" />`,
+  template: `<CardFoot :card="card" :busy="busy" :no="card.no" :yes="card.yes || COMMON.resume" @more="$emit('answer', { key: $event })" @no="$emit('answer', { key: 'no' })" @yes="$emit('answer', { key: 'yes' })" />`,
 };
 
 // 加一种确认、提问都不用改这里：种类只管长相，写什么由后端给
 export const CARDS = {
   question: QuestionCard, confirm: ConfirmCard, proposal: ProposalCard, batch: BatchCard, template: TemplateCard, blend: BlendCard, error: ErrorCard,
-  story: StoryCard, stage_card: StageCard, chapter_ideas: IdeasCard, turning_point: TurnCard,
+  story: StoryCard, stage_card: StageCard, chapter_ideas: IdeasCard, turning_point: TurnCard, chapter_brief: BriefCard,
+  newcomers: NewcomersCard, work: WorkCard,
 };
-// 审出来的意见（能写一句让 AI 改的）在后端也是 question，要给他看的多几样
-export const viewFor = (card) => (card.can_revise ? OpinionCard : CARDS[card.type]);
+// 审出来的意见（能写一句让 AI 改的）在后端也是 question，照意见改好的正文（edits）也是 proposal，要给他看的多几样
+export const viewFor = (card) => (card.can_revise ? OpinionCard : card.edits ? FixCard : CARDS[card.type]);

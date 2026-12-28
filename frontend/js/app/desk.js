@@ -1,11 +1,14 @@
 import { computed, nextTick, ref, shallowReactive, shallowRef, watch } from "vue";
 import { inboxAt, toItem } from "../book/inbox.js";
 import { create } from "../book/story.js";
+import { workCard } from "../book/workCard.js";
 import { batchItems } from "../chatpanel/cardQueue.js";
-import { slotOf } from "../chatpanel/ideaEdits.js";
+import { wantedOf } from "../chatpanel/fixes.js";
+import { bringBack, briefWords, remindOf, slotOf } from "../chatpanel/ideaEdits.js";
 import { reviewOwner } from "../review/model.js";
-import { dropDrafts, peekDraft } from "../ui/drafts.js";
+import { dropDrafts, peekDraft, putDraft } from "../ui/drafts.js";
 import { REMOVE } from "../labels/base.js";
+import { openChapterBox } from "./chapterBox.js";
 import { DESK, REMOVING } from "./labels.js";
 import { ask } from "./notice.js";
 import { SKIP, openWalk } from "./reviewWalk.js";
@@ -21,6 +24,7 @@ const STOP_EVERY = 100; // 毫秒
  *   cards      要他动手的几张：刚请他定的、AI 停下来问的、这一页的待处理。能等的先只列在左边，点了「选择」（pin）才拿过来
  *   offer(卡)  请他定一件（升级……）；卡自己带 answer 的就用它，没带的和待处理同一种回答
  *   newStory({ volumeId, where, called, names })  在聊天栏里新建一张故事卡；typing 是正在新建的那张 { volumeId, text 打到一半的梗概 }，没在建是 null
+ *   boxed      定这一章的空框正摆着（见 chapterBox.js）
  *   proceed(卡 id)  照后端说的下一步走
  *   leadOn(卡 id)  他刚建好这张故事卡：接着起草第一张阶段卡，自己摆出来
  *   stopDrafting()  这张卡上只是在起草的话先停掉，返回停没停
@@ -29,7 +33,7 @@ const STOP_EVERY = 100; // 毫秒
  *   leave(卡 id, 章 id 们)  这几章要没了：正开着的话先离开
  *   say        出了事、旁边没有地方写原因时说一句
  */
-export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes, wake, leave, say: tell }) {
+export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes, boxAt, wake, leave, say: tell }) {
   const offered = shallowRef(null);
   const pinnedId = ref("");
   const onward = ref(false); // 意见改完、他也定了以后，接着往下做
@@ -54,21 +58,48 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   const lastStage = (cardId) => book.card(cardId).data?.route.stages.at(-1) || null;
   const inbox = computed(() => (book.inbox.data || []).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id), lastStage: lastStage(x.card_id), sideJob: book.jobOf(reviewOwner(x.card_id)), cardJob: book.jobOf(x.card_id) })));
   const all = computed(() => inbox.value.filter((x) => !aside.has(x.id) && !beingRevised(x))); // 聊天栏里摆的；页面上列全部，件数才和侧栏对得上
+  const box = openChapterBox(book, { place, kept: boxAt });
   // 定下了、丢掉了、别处答过了的：他在上面打到一半的字不要了。只是换到别的页看不见，字还留着
   watch(() => book.inbox.data?.map(slotOf), (now, before) => {
-    if (now) for (const slot of before || []) if (!now.includes(slot)) dropDrafts(`inbox:${slot}`);
+    if (now) for (const slot of before || []) if (!now.includes(slot)) (dropDrafts(`inbox:${slot}`), settled(slot, now));
   });
+  // 嘴上定的、在别的窗口定的也一样：阶段卡定了，接着摆出定这一章的空框；这一章写什么定了，空框里的字已经用上了
+  function settled(slot, now) {
+    const [, cardId, kind] = slot.startsWith("idea:") ? slot.split(":") : [];
+    if (kind === "stage") box.wait(cardId);
+    if (kind !== "brief" || now.some((x) => x.startsWith(`idea:${cardId}:`))) return;
+    dropDrafts(`inbox:idea:${cardId}:chapter`);
+    box.hide();
+  }
   // 开书问到确认那一步才收这批新设定。刚答完一问的一瞬间后台会把它们先列出来，别闪给他看：点了也收不下
   const early = (x) => opening.value && x.kind === "new" && !x.card_id;
   const here = computed(() => inboxAt(all.value, place.value, cardIds()).filter((x) => !early(x)));
   const walk = openWalk({ items: here, show: (id) => (id ? pin(id) : (pinnedId.value = "")) });
-  const cards = computed(() => [offered.value, chat.state.question, chat.confirm.value, ...here.value.filter((x) => x.id === pinnedId.value || x.aside || !x.canWait).map(walk.dress)].filter(Boolean));
+  // AI 正照他的话做的一件，和做好以后等他看的摆在同一个地方；照他又说的一句重新改时，原来那一份先收着
+  const work = computed(() => {
+    const job = place.value.kind === "card" ? book.jobOf(place.value.id) : null;
+    const card = workCard(job, book.inbox.data || []);
+    return card && { ...card, answer: () => book.change("POST", `/jobs/${job.id}/stop`) };
+  });
+  const isShown = (x) => (x.id === pinnedId.value || x.aside || !x.canWait) && !(work.value && x.edits && x.busy);
+  const cards = computed(() => [offered.value, chat.state.question, chat.confirm.value, box.card.value, work.value, ...here.value.filter(isShown).map(walk.dress)].filter(Boolean));
 
   const jobState = computed(() => book.jobOf(place.value.owner)?.state);
   const running = computed(() => jobState.value === "running");
   watch(jobState, (now) => {
     if (["stopped", "failed"].includes(now)) onward.value = false;
+    const job = book.jobOf(place.value.owner);
+    if (now === "stopped" && job.kind === "rework" && !job.detail.again) giveBack(job.detail.notes);
   });
+  // 改到一半停了：意见放回他写的地方。后来又打了字的，接在前面
+  function giveBack(notes) {
+    for (const { chapter_id: id, index, text, issue_id: issue } of notes) {
+      if (issue) continue;
+      const whole = `chapter:${id}/opinion`;
+      if (index == null) putDraft(whole, [text, peekDraft(whole)].filter(Boolean).join("\n"));
+      else putDraft(`chapter:${id}/op${index}`, { text, quote: "" });
+    }
+  }
 
   function offer(card) {
     offered.value = card;
@@ -105,8 +136,13 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   }
   // 删一章、换成合好的一章：那几章马上就没了
   const goneBy = ({ idea }, { key }) => (key === "yes" && idea && (idea.op === "drop" || idea.merged) ? idea.chapters.map((c) => c.chapter_id) : []);
-  async function send(card, reply) {
+  // 勾了哪几处记在卡上，左边、待处理里点「采用」的也照它
+  const draftOf = (card) => peekDraft(`inbox:${slotOf(card)}/answer`);
+  const withPicks = (card, reply) => (card.edits && reply.key === "yes" && !reply.picks ? { ...reply, picks: wantedOf(draftOf(card), card.edits) } : reply);
+  async function send(card, given) {
+    const reply = withPicks(card, given);
     if (reply.held?.length) return revise(card, reply);
+    const words = card.draft?.kind === "brief" && reply.key === "no" && draftOf(card) ? briefWords(card.draft, draftOf(card)) : [];
     if (card.id === chat.state.question?.id) return chat.answer(card, reply);
     const asked = card.id === chat.confirm.value?.id;
     opening.value = card.id.startsWith("open:");
@@ -122,10 +158,18 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     } finally {
       opening.value = false;
     }
+    if (words.length) bringWords(card.card_id, words);
     if (card.id === offered.value?.id) offered.value = null; // 等的时候他也许又请了别的一件
     if (asked) chat.putAside();
-    if (reply.key === "no" && book.inbox.data.some((x) => x.id === card.id)) aside.add(card.id);
+    if (reply.key === "no" && book.inbox.data.some((x) => x.id === card.id && !x.parked)) aside.add(card.id);
     if (made?.chapter_id && place.value.id === card.card_id) await goTo(`chapter:${made.chapter_id}`); // 定下就开写：左边看着它写
+  }
+  // 从「开始写」以前那段话退回上一步：他在上面亲手改的字接到上一步里
+  function bringWords(cardId, words) {
+    const back = inbox.value.find((x) => x.card_id === cardId && x.draft);
+    const edits = back && bringBack(back, words);
+    if (edits) putDraft(`inbox:${slotOf(back)}/answer`, edits);
+    else putDraft(`inbox:idea:${cardId}:brief/answer`, remindOf(words));
   }
   // 有几样他写了意见：先把别的定下来，再把意见一起说给 AI。AI 改的时候，那几样先不摆出来催他
   async function revise(card, { text, ...reply }) {
@@ -151,7 +195,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     notes: () => submitNotes(),
     world: () => (cards.value[0] ? pin(cards.value[0].id) : book.change("POST", "/opening/resume")), // 「想写什么样的世界」就摆在下面
     stage: (cardId) => draftIdea(cardId, "stage"),
-    chapter: (cardId) => draftIdea(cardId, "chapter"),
+    chapter: (cardId) => box.show(cardId).then(() => pin(`box:${cardId}`)),
     write: (cardId) => post(cardId, "/chapters/write", { items: [{ mode: "new" }] }),
   };
   async function proceed(cardId = place.value.kind === "card" ? place.value.id : "") {
@@ -238,7 +282,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   }
 
   return {
-    cards, request, offer, newStory, typing, pin, lookAt, act, answer, proceed, leadOn, stopDrafting, quotes, notes, quote, note, submitNotes, handOver, say, inbox,
+    cards, boxed: computed(() => !!box.card.value), request, offer, newStory, typing, pin, lookAt, act, answer, proceed, leadOn, stopDrafting, quotes, notes, quote, note, submitNotes, handOver, say, inbox,
     dropQuote: (id) => (quotes.value = quotes.value.filter((q) => q.id !== id)),
     dropNote: (id) => (notes.value = notes.value.filter((n) => n.id !== id)),
     fill: (text) => ((request.value = { text }), wake()),

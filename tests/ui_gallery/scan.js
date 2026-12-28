@@ -84,6 +84,10 @@
     for (let a = e; a && a !== document.body; a = a.parentElement) if (getComputedStyle(a).position === "sticky") return a;
     return null;
   };
+  // 排在同一段里的几截字是接着排的，折了行外框才交叠，不算压住
+  const inline = (e) => /^inline(-block)?$/.test(getComputedStyle(e).display);
+  const blockOf = (e) => (inline(e) ? blockOf(e.parentElement) : e);
+  const sameFlow = (a, b) => inline(a) && inline(b) && blockOf(a) === blockOf(b);
   // 文字重叠：只比同一格里的；一个包着另一个的不算
   const groups = new Map();
   for (const leaf of leaves) {
@@ -96,7 +100,7 @@
       for (let j = i + 1; j < list.length; j++) {
         const a = list[i];
         const b = list[j];
-        if (a.e.contains(b.e) || b.e.contains(a.e) || stuck(a.e) !== stuck(b.e)) continue;
+        if (a.e.contains(b.e) || b.e.contains(a.e) || stuck(a.e) !== stuck(b.e) || sameFlow(a.e, b.e)) continue;
         const ox = Math.min(a.t.right, b.t.right) - Math.max(a.t.left, b.t.left);
         const oy = Math.min(a.t.bottom, b.t.bottom) - Math.max(a.t.top, b.t.top);
         if (ox >= TOLERANCE && oy >= TOLERANCE) add("文字重叠", a.e, Math.min(ox, oy));

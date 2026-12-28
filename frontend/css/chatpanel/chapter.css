@@ -1,0 +1,95 @@
+/* 聊天栏里写一章的来回：开写前给他看的那段话、AI 正在做的一件、写好了的一章、照意见改好的几处、故事里的新内容。尺寸照定稿画布 StoryFull。 */
+.ch .ch-area--own { height: 112px; line-height: 1.8; }
+
+/* 开写前给他看的那段话：他说的是黑字，AI 补的标黄 */
+.ch-brief { max-height: 240px; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--ui-line-paper); border-radius: var(--ui-r-12); background: var(--ui-surface); font-size: 14.5px; line-height: 1.95; overflow-y: auto; overflow-wrap: anywhere; }
+.ch-brief--dim { opacity: 0.55; }
+.ch-line { border-radius: 4px; outline: none; cursor: text; }
+.ch-line[contenteditable="false"] { cursor: default; }
+.ch-line:not([contenteditable="false"]):hover { background: rgba(31, 42, 36, 0.05); }
+.ch-line:focus { box-shadow: 0 0 0 2px var(--ui-mid-green); }
+.ch-line mark { padding: 2px 1px; border-radius: 4px; background: #FBF1C6; color: inherit; }
+.ch-brief__ai { padding: 2px 0 2px 2px; border-radius: 4px; background: #FBF1C6; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.ch-brief__x { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; line-height: 20px; vertical-align: middle; cursor: pointer; }
+.ch .ch-brief__x { color: var(--ui-ai-ink); font-family: var(--ui-font); font-size: 14px; }
+.ch-brief__x:hover:enabled { background: var(--ui-ai-line); }
+.ch-brief__key { display: inline-block; width: 12px; height: 12px; margin-right: 5px; border-radius: 3px; background: var(--ui-ai-bg); box-shadow: inset 0 0 0 1px var(--ui-ai-line); vertical-align: -1px; }
+.ch .ch-x--in { min-height: 24px; padding: 0 6px; }
+
+/* AI 起的新名字，一行一个 */
+.ch-name { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: var(--ui-fs-13); color: var(--ui-muted); }
+.ch-name__k { flex: none; }
+.ch .ch-name__in { flex: none; box-sizing: border-box; height: 30px; max-width: 45%; padding: 0 8px; border: 1px solid var(--ui-ai-line); border-radius: var(--ui-r-8); outline: none; background: var(--ui-ai-wash); font-size: 13.5px; color: var(--ui-ink); }
+.ch .ch-name__in:focus { border-color: var(--ui-mid-green); background: var(--ui-surface); }
+.ch-name__of { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.ch-name .ch-x { min-height: 30px; margin-right: -8px; }
+
+/* 照意见改了哪几处；装得太满 */
+.ch-changed { padding: 6px 12px; border-left: 3px solid var(--ui-ai-line); font-size: var(--ui-fs-13); line-height: 1.7; overflow-wrap: anywhere; }
+.ch-changed b { display: block; font-weight: 600; color: var(--ui-ai-ink); }
+.ch-changed s { margin-right: 6px; color: var(--ui-muted); }
+.ch-split { padding: 10px 12px; border-radius: var(--ui-r-12); background: var(--ui-ref); font-size: var(--ui-fs-13); line-height: 1.6; overflow-wrap: anywhere; }
+.ch-split > b { display: block; }
+.ch-split ol { margin: 4px 0 6px; padding-left: 20px; }
+.ch-split__act { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ch-split .ui-b2 { flex: none; background: var(--ui-surface); }
+
+/* 写好以后材料又改过 */
+.ch-stale { display: flex; align-items: center; gap: 8px; padding: 6px 4px 6px 12px; border-radius: var(--ui-r-12); background: var(--ui-ref); font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-kind-seed); }
+.ch-stale span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* 他说的那句意见；要改哪几处、各改到哪了 */
+.ch-told { max-height: 96px; box-sizing: border-box; padding: 8px 12px; border-radius: var(--ui-r-12); background: var(--ui-soft); font-size: var(--ui-fs-14); line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; overflow-y: auto; }
+.ch-place { display: flex; align-items: center; gap: 10px; min-height: 32px; padding-left: 4px; font-size: var(--ui-fs-14); line-height: 1.5; }
+.ch-place span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ch-place small, .ch-fix small, .ch-checks small { flex: none; font-size: var(--ui-fs-12); color: var(--ui-muted); }
+.ch-place > i { flex: none; width: 9px; height: 9px; box-sizing: border-box; border: 1.5px solid var(--ui-faint); border-radius: 50%; }
+.ch-place[data-state="done"] > i { border-color: var(--ui-mid-green); background: var(--ui-mid-green); }
+.ch-place[data-state="doing"] > i { border-color: var(--ui-honey); background: var(--ui-honey); box-shadow: 0 0 0 4px rgba(231, 196, 67, 0.25); }
+.ch-fix { display: flex; align-items: center; gap: 4px; }
+.ch-fix .ch-ck { flex: none; margin: 0; }
+.ch-fix__see { flex: 1; min-width: 0; padding: 5px 8px; border: 0; border-radius: var(--ui-r-8); background: transparent; text-align: left; line-height: 1.5; cursor: pointer; }
+.ch .ch-fix__see { font-size: var(--ui-fs-14); }
+.ch-fix__see:hover { background: var(--ui-soft-2); }
+.ch-fix__see span, .ch-fix__see small { display: block; overflow-wrap: anywhere; }
+.ch-fix--no .ch-fix__see span { color: var(--ui-muted); text-decoration: line-through; }
+
+/* 写好了的一章 */
+.ch-wrote { display: flex; flex-direction: column; gap: 8px; }
+.ch-wrote__name { display: flex; justify-content: space-between; gap: 8px; min-height: 32px; margin: 0 -6px; padding: 0 6px; border: 0; border-radius: var(--ui-r-8); background: transparent; text-align: left; align-items: center; cursor: pointer; }
+.ch .ch-wrote__name { font-size: var(--ui-fs-14); font-weight: 600; }
+.ch-wrote__name:hover { background: var(--ui-hover); }
+.ch-wrote__name span { flex: none; font-size: var(--ui-fs-12); font-weight: 400; color: var(--ui-muted); }
+.ch-checks { display: flex; flex-direction: column; gap: 2px; padding: 6px 12px 8px; border-radius: var(--ui-r-12); background: var(--ui-tray-2); font-size: var(--ui-fs-13); }
+.ch-checks__top, .ch-checks__row { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.ch-checks__top { color: var(--ui-muted); }
+.ch-checks__top span, .ch-checks__row span { flex: 1; min-width: 0; }
+.ch-checks__top .ch-x { min-height: 28px; margin-right: -8px; }
+.ch-checks__row > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-mid-green); }
+.ch-checks__row--no > i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ui-bad); }
+.ch .ch-checks__row--no small { color: var(--ui-err-text); }
+.ch-checks__more { align-self: flex-start; min-height: 28px; margin-left: -8px; }
+.ch-ba { margin: 2px 0 4px; overflow: hidden; border: 1px solid var(--ui-ai-line); border-radius: var(--ui-r-12); line-height: 1.7; overflow-wrap: anywhere; }
+.ch-ba > div { padding: 6px 10px; }
+.ch-ba b { margin-right: 8px; font-family: var(--ui-font); font-size: var(--ui-fs-12); color: var(--ui-muted); }
+.ch-ba__old { background: var(--ui-tray-2); color: var(--ui-ink-2); text-decoration: line-through; text-decoration-color: rgba(74, 82, 76, 0.5); }
+.ch-ba__old b { display: inline-block; }
+.ch-ba__new { background: var(--ui-ai-wash); }
+.ch-ba .ch-ba__new b { color: var(--ui-ai-ink); }
+.ch-ba__why { font-size: var(--ui-fs-12); color: var(--ui-muted); }
+
+/* 故事里写到、书里还没有的人和东西，一样一块 */
+.ch-new { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px 10px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-12); background: var(--ui-surface); }
+.ch-new__top { display: flex; align-items: center; gap: 8px; }
+.ch-new__kind { flex: none; font-size: var(--ui-fs-12); font-weight: 700; color: var(--ui-kind-seed); }
+.ch .ch-new__name { flex: 1; font-family: var(--ui-font-work); font-size: var(--ui-fs-17); line-height: 26px; }
+.ch-new__from { padding: 2px 4px; font-size: var(--ui-fs-13); line-height: 22px; color: var(--ui-ink-2); overflow-wrap: anywhere; }
+.ch-new__clash { padding: 6px 10px; border-radius: var(--ui-r-8); background: var(--ui-err-bg); font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-err-ink); overflow-wrap: anywhere; }
+.ch-new > .ui-seg { align-self: flex-start; }
+
+/* 「整套世界观这样定」最前面：靠什么变强里由 AI 定的几条 */
+.ch-byme { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: var(--ui-r-12); background: var(--ui-ai-wash); box-shadow: inset 0 0 0 1px var(--ui-ai-line); font-size: var(--ui-fs-13); line-height: 1.6; }
+.ch-byme > b { color: var(--ui-ai-ink); }
+.ch-byme button { margin: 0 -6px; padding: 4px 6px; border: 0; border-radius: var(--ui-r-8); background: transparent; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ch-byme button b { margin-right: 8px; }
+.ch-byme button:hover { background: var(--ui-ai-tag); }

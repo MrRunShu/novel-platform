@@ -1,6 +1,7 @@
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
 import { EditInPlace, Glyph, StateBlock, useDraft, useTask } from "../ui/index.js";
+import { landOn } from "../ui/land.js";
 import ChapterBrief from "./ChapterBrief.js";
 import ChapterText from "./ChapterText.js";
 import { CHAPTER, CHAPTERS } from "./labels.js";
@@ -22,7 +23,8 @@ export default {
     detail: { type: Object, default: null },
     broken: { type: String, default: "" }, // 断了的原因
     items: { type: Array, default: () => [] }, // 这张卡的待处理：照意见改好的几段从这里认
-    revising: { type: Array, default: () => [] }, // AI 正在改的 [{ chapter_id, index }]
+    places: { type: Array, default: () => [] }, // AI 正在改的 [{ chapter_id, index, state }]
+    para: { type: Object, default: null }, // 翻到第几段 { index, quiet }，见 CardPage 的 view
     busy: Boolean, // AI 正在这张卡上干活
     perform: { type: Function, required: true },
   },
@@ -42,8 +44,8 @@ export default {
     const unwritten = computed(() => !live.value && props.chapter.state === "empty");
     const paras = computed(() => paragraphs(own.value?.text));
     const words = computed(() => countWords(own.value?.text));
-    const waiting = computed(() => props.revising.filter((n) => n.chapter_id === props.chapter.id).map((n) => n.index));
-    const revisions = computed(() => revisionsOn(paras.value, props.items));
+    const waiting = computed(() => new Map(props.places.filter((x) => x.chapter_id === props.chapter.id).map((x) => [x.index, x.state])));
+    const revisions = computed(() => revisionsOn(paras.value, props.items, props.chapter.id));
     const points = computed(() => pointsOf(props.chapter));
 
     const act = (type, more = {}) => props.perform({ type, chapterId: props.chapter.id, ...more });
@@ -57,6 +59,20 @@ export default {
       return edits.length ? act("edit-text", { edits }) : true;
     });
 
+    // 点名要看的那一段：等正文出来了翻过去，亮一下
+    const inSight = (el) => {
+      const [at, box] = [el, body.value].map((x) => x.getBoundingClientRect());
+      return at.top >= box.top && at.top < box.bottom;
+    };
+    watch(() => [props.para, paras.value.length > 0], async ([to, ready], before) => {
+      if (!to || !ready || (before && to === before[0] && before[1])) return;
+      await nextTick();
+      await nextTick(); // 换了章的，等它先回到最上面
+      if (to.quiet && [...body.value.querySelectorAll("[data-fix]")].some(inSight)) return;
+      const el = body.value?.querySelector(`[data-para="${to.index}"]`);
+      el?.scrollIntoView({ block: "center" });
+      landOn(el);
+    }, { immediate: true });
     // 换一章从头看；正在写的跟着往下滚，他往上翻了就不拉他
     watch(() => props.chapter.id, () => (task.clear(), nextTick(() => body.value && (body.value.scrollTop = 0))));
     watch(() => own.value?.text?.length, async () => {
@@ -99,7 +115,7 @@ export default {
           <p v-if="live && !paras.length" class="cp-read__wait">{{ CHAPTER.waiting }}</p>
           <div v-else-if="unwritten" class="cp-read__none"><span>{{ CHAPTER.unwritten }}</span><button type="button" class="cp-pb" :disabled="busy || !!task.busy" @click="press('write-chapter')">{{ CHAPTER.write }}</button></div>
           <ChapterText v-if="paras.length" :chapter-id="chapter.id" :paras="paras" :writing="live && phase !== 'checking' && phase !== 'revising'" :fixed="live || broke || busy" :editing="draft && !live ? draft.now : null" :waiting="waiting" :revisions="revisions"
-                       :send="(index, text) => act('opinion', { index, before: paras[index], text })" :answer="(id, key) => perform({ type: 'inbox', id, answer: { key } })" />
+                       :send="(index, text) => act('opinion', { index, before: paras[index], text })" />
           <div v-if="broke" class="cp-broke" role="status"><b>{{ CHAPTER.broke }}</b><span>{{ broken }}{{ CHAPTER.kept(words) }}</span>
             <button type="button" class="cp-pb" :disabled="busy || !!task.busy" @click="press('resume-chapter')">{{ CHAPTER.resume }}</button><button type="button" class="cp-sb" :disabled="busy || !!task.busy" @click="press('rewrite-chapter')">{{ CHAPTER.rewrite }}</button></div>
         </template>

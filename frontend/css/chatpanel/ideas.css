@@ -74,10 +74,6 @@
 .ch .ch-tick[aria-checked="true"] { color: var(--ui-deep); }
 .ch-tick[aria-checked="true"] i { border-color: var(--ui-mid-green); }
 .ch-tick[aria-checked="true"] i::after { content: '✓'; }
-.ch-endhere { align-self: flex-start; min-height: 28px; padding: 0 4px; border: 0; border-radius: var(--ui-r-8); background: transparent; text-decoration: underline; text-decoration-color: var(--ui-dashed); text-underline-offset: 3px; cursor: pointer; }
-.ch .ch-endhere { font-size: var(--ui-fs-12); color: var(--ui-muted); }
-.ch-endhere:hover:enabled { background: var(--ui-hover); color: var(--ui-ink-2); }
-.ch-endhere:disabled { opacity: 0.5; cursor: default; }
 
 /* 整块让他写的格子 */
 .ch-area { width: 100%; box-sizing: border-box; min-height: 38px; max-height: 132px; padding: 7px 12px; border: 1px solid var(--ui-dashed); border-radius: var(--ui-r-12); background: var(--ui-surface); outline: none; resize: none; overflow-y: auto; line-height: 22px; color: var(--ui-ink); }

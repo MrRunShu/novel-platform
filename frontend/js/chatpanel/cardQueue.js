@@ -1,7 +1,7 @@
 // 「等你动手」的几张卡：谁排前面、还剩几件、打到一半的内容初始是什么。不碰页面。
 import { newEdits } from "./ideaEdits.js";
 
-const ORDER = { error: 0, question: 1, template: 1, confirm: 2, story: 2, blend: 2, stage_card: 2, chapter_ideas: 2, turning_point: 2, proposal: 3, batch: 3 };
+const ORDER = { error: 0, question: 1, template: 1, confirm: 2, story: 2, blend: 2, stage_card: 2, chapter_ideas: 2, turning_point: 2, chapter_brief: 2, newcomers: 2, work: 2, proposal: 3, batch: 3 };
 
 const LAST = 9; // 旁边那件活（审核）断了：不能把他正填着的卡顶下去
 
@@ -18,6 +18,7 @@ export const isTicked = (card, draft, it) => !(draft.off[it.id] ?? !!(it.one_by_
 // 作者在这张卡上填到一半的东西。收起、换到下一张再回来都还在
 export function newDraft(card) {
   if (card.draft) return newEdits(card);
+  if (card.type === "newcomers") return { things: {} }; // 每样他选了什么、改了哪几格
   if (card.type === "story") return { premise: "", name: "", scenes: [], scene: "", given: [] }; // given：AI 想过的几个梗概
   return {
     own: "",

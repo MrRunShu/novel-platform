@@ -11,6 +11,7 @@ export const useBook = () => inject(KEY);
 /**
  * 去看某样东西只有这一处：goTo(引用, 多带的)。引用的种类见 ui/refs.js。
  * openForm(kind) 新建（故事卡在聊天栏里填，别的在侧栏旁的框里）；nowCard() 是正开着的故事卡。
+ * 多带 para 是正文第几段，从 0 数（chapter）。
  * 多带 review 是翻到哪一次审核（inbox）。
  * 多带 fresh 是从头看它：那张卡里正开着的一章先收起来，路线图回到大图（聊天里的「查看 ›」、点了「去做」）。
  * 各页「正在看什么」也放在这里，换到别的页再回来还在：
@@ -59,7 +60,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     volume: (id) => at(`/volume/${id}`),
     stage: (id, _, ref) => onCard(ref, { type: "stage", id }),
     step: (id, _, ref) => onCard(ref, { type: "step", id }), // 图也许已经被他拖到别处：每次都走过去、闪几下
-    chapter: async (id) => toCard((await book.get(`/chapters/${id}`)).card_id, { tab: "chapters", chapterId: id, readSize: "low" }),
+    chapter: async (id, more) => toCard((await book.get(`/chapters/${id}`)).card_id, { tab: "chapters", chapterId: id, readSize: "low", para: more?.para == null ? null : { index: more.para } }),
     read(id, more) {
       book.readAt.value = { key: id, no: 0 };
       seek.value = more?.quote ? { id, quote: more.quote } : null;

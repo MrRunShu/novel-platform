@@ -33,7 +33,7 @@ export default {
     // whole 是整本书的（没归到哪张卡的新人物、新线）：列在这里给他看到，不算这张卡的件数
     const inbox = computed(() => inboxAt(desk.inbox.value, { kind: "card", id: cardId.value }).map((x) => ({ ...x, whole: !x.card_id })));
     const todoCount = computed(() => countInbox(ownInbox(desk.inbox.value, { type: "card", id: cardId.value }))); // 和侧栏上那个数同一种算法
-    const page = computed(() => raw.value && toCardPage(raw.value, { job: job.value, nodes: nodes.value, bookName: title.value || COMMON.unnamed, inbox: inbox.value }));
+    const page = computed(() => raw.value && toCardPage(raw.value, { job: job.value, nodes: nodes.value, bookName: title.value || COMMON.unnamed, inbox: inbox.value, boxed: desk.boxed.value }));
     const people = computed(() => picking.value && { world: world.value?.data || null, seeds: lines.value?.data?.seeds || null, error: (!world.value?.data && world.value?.error) || (!lines.value?.data && lines.value?.error) || "" });
 
     // ---- 正在看的那一章 ----
@@ -51,6 +51,12 @@ export default {
     watch(cardId, (id) => (kept = id ? book.reviews(id).data : null), { immediate: true, flush: "sync" });
     const reviewed = use(() => cardId.value && book.reviews(cardId.value));
     const reviews = computed(() => ({ data: reviewed.value?.data || null, error: reviewed.value?.error || "", stale: !!kept && reviewed.value?.data === kept, slot: book.jobOf(reviewOwner(cardId.value)) }));
+
+    // 照意见改好了：他正开着那一章的话，翻到头一处
+    watch(() => inbox.value.filter((x) => x.edits && !x.busy).map((x) => x.id), (now, before) => {
+      const made = inbox.value.find((x) => now.includes(x.id) && x.edits && !before.includes(x.id))?.edits.find((x) => x.chapter_id === chapterId.value);
+      if (made) view.value = { ...view.value, para: { index: made.index, quiet: true } };
+    });
 
     const act = computed(() => cardActions(book, cardId.value, () => ({ ...raw.value, job: job.value })));
     // 删一章是真的删掉，先问

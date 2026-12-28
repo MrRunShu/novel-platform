@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 import socket
 import threading
 
@@ -104,8 +105,31 @@ class App:
         return card
 
     def next(self, name: str):
-        """聊天栏最上面那个框写着这一步了，就点它。"""
+        """聊天栏最上面那个框写着这一步了，就点它。定这一章的空框自己摆出来了的，不用点。"""
+        if re.fullmatch(r"定第 \d+ 章", name):
+            box = self.page.locator(".ch-leaf[data-card=chapter_ideas]")
+            self.next_box.get_by_text(name, exact=True).or_(box).first.wait_for()
+            if box.count():
+                return
         self.next_box.get_by_text(name, exact=True).click()
+
+    @property
+    def own(self):
+        """定这一章那张卡上，他自己写的框。"""
+        return self.idea("chapter_ideas").get_by_label("这一章写什么")
+
+    def ask_ideas(self):
+        """在定这一章的框上请 AI 出三条主意。"""
+        card = self.idea("chapter_ideas")
+        self.button("让 AI 出主意", card).click()
+        card.locator("[data-idea='3']").wait_for()
+        return card
+
+    def start_writing(self) -> None:
+        """这一章写什么定好了：点「下一步」，看过 AI 补完的那段话，开始写。"""
+        self.button("下一步", self.idea("chapter_ideas")).click()
+        self.button("开始写", self.idea("chapter_brief")).click()
+        self.page.locator(".ch-leaf[data-card=chapter_brief]").wait_for(state="detached")
 
     @property
     def next_box(self):
@@ -234,10 +258,10 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
 
     # 第 1 章挑一条，看它是怎么写出来的
     app.next("定第 1 章")
-    ideas = app.idea("chapter_ideas")
+    ideas = app.ask_ideas()
     assert ideas.get_by_label("阶段目标").input_value() == "把箱子送到塔顶"
     ideas.locator("[data-idea='1'] .ch-ck").click()
-    app.press("确认并写作")
+    app.start_writing()
     app.settle(app.report("写好了第 1 章"))
     page.locator(".cp-process__line").click()
     page.locator(".cp-process__sec[data-sec=changed]").wait_for()
@@ -245,13 +269,15 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
 
     # 第 2 章从交代里点：写转折点，先停下来问他怎么选；写完这一章阶段就完了
     app.button("定第 2 章", app.report("写好了第 1 章")).click()
-    app.idea("chapter_ideas").locator("[data-idea=turn] .ch-ck").click()
-    app.idea("chapter_ideas").locator("[data-idea='3'] .ch-ck").click()
-    app.press("确认并写作")
+    ideas = app.ask_ideas()
+    ideas.locator("[data-idea=turn] .ch-ck").click()
+    ideas.locator("[data-idea='3'] .ch-ck").click()
+    app.press("下一步")
     turning = app.idea("turning_point")
     app.shot("流程_等选")
     turning.locator("[data-way='2'] .ch-tpo__mk").click()
-    app.press("按此写作")
+    app.press("下一步")
+    app.press("开始写")
     asked = app.settle(app.report("写好了第 2 章"))
     assert any("新内容，采纳吗" in x for x in asked)  # 阶段写完，新出场的人才拿来问
 
@@ -263,7 +289,7 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     app.press("结束这张故事卡")
     app.settle(app.next_box.get_by_text("写下一张故事卡", exact=True))
 
-    # 对一段提意见，只改那一段，看过改前改后再采用；两边都能定，左边定了右边那张卡跟着收走
+    # 对一段提意见，只改那一段，看过改前改后再采用；采用以前正文不变
     page.locator(".cp-row[data-chapter]").first.click()
     para = page.locator("p.cp-para").nth(1)
     before = para.inner_text()
@@ -271,12 +297,11 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     app.button("修改", para).click()
     page.locator(".cp-op textarea").fill("写得再狼狈一点")
     app.button("提交，AI 据此修改这一段").click()
-    desk.get_by_text("照意见改好了 1 段").wait_for()
+    desk.get_by_text("改好了 1 处，看过再采用").wait_for()
     app.shot("流程_改前改后")
     assert before.removesuffix("修改").strip() in page.locator(".cp-diff__old").inner_text()
-    app.button("采用", page.locator(".cp-diff")).click()
+    app.press("采用 1 处")
     page.wait_for_function("(t) => document.querySelectorAll('p.cp-para')[1].innerText !== t", arg=before)
-    desk.get_by_text("照意见改好了 1 段").wait_for(state="detached")
     app.settle(app.next_box.get_by_text("写下一张故事卡", exact=True))
 
     # 升级为卷，只问一件；第二张卡建在这一卷里

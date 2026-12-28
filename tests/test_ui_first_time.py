@@ -204,16 +204,17 @@ def test_a_card_without_a_name_from_stage_to_chapter(start, monkeypatch, width):
 
     monkeypatch.setattr(fake_app, "reply_for", slow)
     app.next("定第 1 章")
+    app.button("让 AI 出主意", app.leaf).click()
     assert reached.wait(10)
     app.chat.locator(".ch-pg").get_by_text("正在想这一章写什么").wait_for()
     app.shot("正在想这一章写什么")
     app.button("停止", app.chat.locator(".ch-pg")).click()
     release.set()
     app.next("定第 1 章")
-    ideas = app.idea("chapter_ideas")
+    app.idea("chapter_ideas")
     # 自己写一条，改了还能停、能看着它写
-    ideas.get_by_label("自行填写本章内容").fill("他把箱子扔进河里")
-    app.press("确认并写作")
+    app.own.fill("他把箱子扔进河里")
+    app.start_writing()
     page.locator(".cp-read").wait_for()  # 左边翻到这一章，看着它写
     app.settle(app.report("写好了第 1 章"))
     app.button("‹ 章节").click()
@@ -303,7 +304,7 @@ def test_words_not_sent_yet_survive_a_reload_book_by_book(start):
 
 @WIDTHS
 def test_an_opinion_on_one_paragraph_changes_only_that_one(start, width):
-    """停在一段上浮出「修改」；交了意见那一段写着正在改；改好了先看改前改后，保留原文就一个字不动。"""
+    """停在一段上浮出「修改」；交了意见那一段写着正在改；改好了先看改前改后，不要就一个字不动。"""
     app = start(width)
     page, made = app.page, app.made
     app.go(f"/n/{made['novel_id']}/card/{made['written_card']}")
@@ -319,9 +320,9 @@ def test_an_opinion_on_one_paragraph_changes_only_that_one(start, width):
     page.locator(".cp-op textarea").press("Enter")
     diff = page.locator(".cp-diff")
     diff.wait_for()
-    assert "写得再狼狈一点" in diff.inner_text() and diff.count() == 1
+    assert "写得再狼狈一点" in app.leaf.inner_text() and diff.count() == 1
     app.shot("正文_改前改后")
-    app.button("保留原文", diff).click()
+    app.press("都不要")
     diff.wait_for(state="detached")
     page.mouse.move(5, 5)
     assert paras.all_inner_texts() == before
@@ -338,10 +339,10 @@ def test_how_a_stage_ended_is_kept_for_the_ai_and_not_shown(start, width):
     app.press("确定")
     # 自己写一条，写完阶段就完了
     app.next("定第 1 章")
-    ideas = app.idea("chapter_ideas")
-    ideas.get_by_label("自行填写本章内容").fill("他把箱子扔进河里")
-    ideas.get_by_role("checkbox", name="写完这一章，这个阶段就完了").last.click()
-    app.press("确认并写作")
+    app.own.fill("他把箱子扔进河里")
+    app.press("下一步")
+    app.idea("chapter_brief").get_by_role("checkbox", name="这个阶段就结束").click()
+    app.press("开始写")
     app.settle(app.next_box.get_by_text("定下一张阶段卡", exact=True))
     app.button("‹ 章节").click()
 
@@ -395,8 +396,8 @@ def test_writing_can_be_left_found_again_and_stopped_half_way(start, monkeypatch
 
     monkeypatch.setattr(fake_app.FakeChat, "_stream", slow)
     app.next("定第 1 章")
-    app.idea("chapter_ideas").locator("[data-idea='1'] .ch-ck").click()
-    app.press("确认并写作")
+    app.ask_ideas().locator("[data-idea='1'] .ch-ck").click()
+    app.start_writing()
     assert reached.wait(20)
     page.locator(".cp-caret").wait_for()
     page.reload()
@@ -468,8 +469,8 @@ def test_taking_back_a_settled_card_brings_it_back_with_his_words(start):
     app.press("确定")
 
     app.next("定第 1 章")
-    app.idea("chapter_ideas").locator("[data-idea='1'] .ch-ck").click()
-    app.press("确认并写作")
+    app.ask_ideas().locator("[data-idea='1'] .ch-ck").click()
+    app.start_writing()
     app.settle(app.next_box.get_by_text("定第 2 章", exact=True))
     app.button("撤销", settled.last).click()
     app.chat.locator(".ch-fail").get_by_text("先撤").wait_for()
@@ -485,41 +486,37 @@ def test_deleting_a_chapter_keeps_the_card_that_is_being_settled(start):
     clear_loose(app)
     app.next_box.locator("button.ui-next__seg").click()
     app.press("确定")
-    app.next_box.get_by_text("定第").click()
-    ideas = app.idea("chapter_ideas")
-    ideas.get_by_label("自行填写本章内容").fill("他把箱子扔进河里")
+    app.own.fill("他把箱子扔进河里")
     page.locator(".cp-row[data-chapter]").first.click()
     app.button("编辑正文").click()
     app.button("删除这一章", page.locator(".cp-read__top")).click()
     app.button("删除这一章", page.locator("dialog")).click()
     page.locator("dialog").wait_for(state="detached")
-    assert app.idea("chapter_ideas").get_by_label("自行填写本章内容").input_value() == "他把箱子扔进河里"
-    app.press("确认并写作")
+    assert app.own.input_value() == "他把箱子扔进河里"
+    app.start_writing()
     page.locator(".cp-read").wait_for()
 
 
 @WIDTHS
 def test_a_turning_point_can_wait_and_what_he_picked_comes_back(start, width):
-    """写转折点前停下来问；他说先不定，前面那几条建议回来，挑过的、改过的字、自己写的都在。"""
+    """写转折点前停下来问；他点上一步，前面那几条建议回来，挑过的、改过的字、自己写的都在。"""
     app = start(width)
     app.new_book("送货的")
     app.new_card("送箱子", "阿吉接了送货的活")
     app.press("确定")
     app.next("定第 1 章")
-    ideas = app.idea("chapter_ideas")
+    app.own.fill("他给家里写信")
+    ideas = app.ask_ideas()
     ideas.get_by_label("第 1 条").fill("箱子在桥上开口了")
-    ideas.get_by_label("自行填写本章内容").fill("他给家里写信")
     ideas.locator("[data-idea=turn] .ch-ck").click()
-    ideas.locator("[data-idea=turn] .ch-tick").click()
-    app.press("确认并写作")
-    turn = app.idea("turning_point")
-    assert turn.get_by_role("checkbox", name="写完这一章，这个阶段就完了").get_attribute("aria-checked") == "true"
-    app.button("先不定", turn).click()
+    app.press("下一步")
+    app.button("上一步", app.idea("turning_point")).click()
     ideas = app.idea("chapter_ideas")
     assert ideas.locator("[data-idea='1'] .ch-ck").get_attribute("aria-checked") == "true"
     assert ideas.get_by_label("第 1 条").input_value() == "箱子在桥上开口了"
-    assert ideas.get_by_label("自行填写本章内容").input_value() == "他给家里写信"
-    app.shot("转折点_先不定")
+    app.button("‹ 自己写", ideas).click()
+    assert app.own.input_value() == "他给家里写信"
+    app.shot("转折点_上一步")
 
 
 def test_the_log_stays_at_the_newest_line(start):

@@ -61,7 +61,10 @@
 .cp .cp-pick { position: absolute; z-index: 30; transform: translate(-50%, -100%); padding: 4px 12px; border: 0; border-radius: var(--ui-r-pill); background: var(--ui-ink); color: var(--ui-surface); font-weight: 700; line-height: 20px; white-space: nowrap; box-shadow: 0 6px 16px rgba(31, 42, 36, 0.3); cursor: pointer; }
 .cp-op { margin: -6px 0 14px; }
 .cp-op__quote { margin-bottom: 8px; padding-left: 8px; border-left: 2px solid #B9AD93; color: var(--ui-ink-2); }
-.cp-op--wait { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: var(--ui-r-14); background: #F6F1E6; }
+/* AI 正照意见改的几段 */
+.cp .cp-para--wait { padding-right: 58px; background: var(--ui-ai-wash); }
+.cp .cp-para--now { background: var(--ui-ai-bg); }
+.cp-para__state { position: absolute; right: 8px; top: 6px; font-family: var(--ui-font); font-size: var(--ui-fs-12); line-height: 18px; text-indent: 0; color: var(--ui-ai-ink); }
 .cp-diff { margin: 0 0 14px; overflow: hidden; border: 1.5px solid var(--ui-ai-line); border-radius: var(--ui-r-14); }
 .cp-diff__old, .cp-diff__new { padding: 8px 14px; line-height: 1.8; overflow-wrap: anywhere; white-space: pre-line; }
 .cp-diff__old { background: var(--ui-tray-2); color: var(--ui-ink-2); font-size: 14.5px; text-decoration: line-through; text-decoration-color: rgba(74, 82, 76, 0.5); }
@@ -70,7 +73,9 @@
 .cp-diff__new span { color: var(--ui-ai-ink); }
 .cp-diff__acts { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .cp-diff__said { flex: 1; color: var(--ui-muted); }
-.cp-diff__note { padding: 0 12px 8px; color: var(--ui-muted); font-size: var(--ui-fs-12); }
+.cp-diff--no { border-color: var(--ui-line-paper); }
+.cp-diff--no .cp-diff__old { color: var(--ui-ink); text-decoration: none; }
+.cp-diff--no .cp-diff__new { background: var(--ui-tray-2); color: var(--ui-muted); text-decoration: line-through; }
 .cp-broke { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0 14px; padding: 10px 14px; border-radius: var(--ui-r-14); background: #F8E9E1; color: var(--ui-map-turn-text); }
 .cp-broke b { flex: none; }
 .cp-broke span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }

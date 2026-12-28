@@ -130,7 +130,14 @@ export default {
       fork: (row) => chat.fork(row),
       reask: (row) => book.change("POST", "/opening/reask", { slot: row.reask }),
     };
+    // 在「写好了」的卡上对整章说的一句：左边翻到那一章，看着它改
+    async function opinion(chapterId, text) {
+      const { card_id: cardId } = await book.get(`/chapters/${chapterId}`);
+      await book.change("POST", `/cards/${cardId}/rework`, { notes: [{ chapter_id: chapterId, text }] });
+      if (place.value.kind === "card" && place.value.id === cardId) await goTo(`chapter:${chapterId}`);
+    }
     const actions = {
+      opinion,
       send: desk.say,
       row: (row, name) => rowActions[name](row),
       card: desk.act,

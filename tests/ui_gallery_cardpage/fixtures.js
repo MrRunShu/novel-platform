@@ -62,7 +62,7 @@ export const INBOX = [
   { id: "issue:4", kind: "tip", type: "question", title: "第 16–17 章节奏重复", points: [point("", "两章都在拉矿。")], link: "chapter:c16", options: [SETTLE[2]] },
 ];
 export const BROKEN_JOB = { id: "job:9", kind: "error", type: "error", title: "写第 27 章", body: "模型额度用完。", yes: "从中断处继续", more: [{ key: "no", text: "不用了" }] };
-export const reworkOf = (index, after, more = []) => ({ id: "rework:7", kind: "decision", type: "proposal", title: "照意见改好了 1 段", yes: "采用", link: "chapter:c22", diff: [{ name: "第 22 章：照说的压短了", before: TEXT[index], after }, ...more] });
+export const reworkOf = (index, after, more = []) => ({ id: "rework:7", kind: "decision", type: "proposal", title: "照意见改好了 1 段", yes: "采用", link: "chapter:c22", edits: [{ id: "c22:" + index, chapter_id: "c22", no: 22, index, before: TEXT[index], after, why: "照说的压短了" }, ...more], stuck: [], opinions: [{ chapter_id: "c22", index, text: "压短一点" }] });
 export const LONG = "一个特别长的名字用来看会不会把旁边的东西挤出去因为作者真的会这样起名字的而且还不止一次地这样起";
 
 export const mainCard = (more = {}) => ({

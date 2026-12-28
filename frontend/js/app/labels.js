@@ -45,6 +45,11 @@ export const DESK = {
   outline: "卷纲",
 };
 
+// 定这一章的空框里先替他填好的字，从哪来
+export const BOX = {
+  from: { left: "上一章拆开时留下的，先替你放在这里。", broken: "上一回没有补完，你写的都在。" },
+};
+
 // 聊天栏最上面那个框：下一步
 export const NEXT = {
   now: "正在",
@@ -60,8 +65,10 @@ export const NEXT = {
   cards: { first_card: "写第一张故事卡", next_card: "写下一张故事卡" },
   firstStage: "定第一张阶段卡",
   nextStage: "定下一张阶段卡",
+  edits: (n) => `看改好的 ${n} 处`,
+  things: (n) => `定 ${n} 样新内容`,
   write: (n) => `写第 ${n} 章`,
   rewrite: (n) => `重写第 ${n} 章`,
   resume: (n) => `接着写第 ${n} 章`,
-  draft: { stage: (n) => (n > 1 ? "下一张阶段卡" : "第一张阶段卡"), chapter: (n) => `第 ${n} 章写什么`, turn: (n) => `第 ${n} 章的转折点怎么选` },
+  draft: { stage: (n) => (n > 1 ? "下一张阶段卡" : "第一张阶段卡"), chapter: (n) => `第 ${n} 章写什么`, brief: (n) => `第 ${n} 章写什么`, turn: (n) => `第 ${n} 章的转折点怎么选` },
 };

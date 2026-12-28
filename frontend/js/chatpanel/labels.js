@@ -80,6 +80,7 @@ export const DOCK = {
   skipped: (label) => `${label} · 没有填`,
   busy: (doing) => `正在${doing}，好了才能定`,
   below: "下面还有 ↓",
+  rewrite: "照现在的重写",
 };
 
 export const CARD = {
@@ -92,6 +93,7 @@ export const CARD = {
   reason: "原因（可选）",
   why: (text) => `推荐：${text}`,
   note: "附一句话（可选）",
+  byAi: "这几条是 AI 定的",
   pickedYes: (yes, n, m = 0) => [(n || !m) && `${yes} ${n} 样`, m && `${m} 样让 AI 改`].filter(Boolean).join("，"),
   ignoreAll: "全部忽略",
   talkLead: "哪样想改，点那段字写一句",
@@ -124,7 +126,7 @@ export const TEMPLATE = {
 // 融合方案那张卡
 export const MIX = { adoptHint: "写进去的先是待确认，可以撤销", see: "在蓝本里看每一类怎么来 ›" };
 
-// AI 起草、等他定的三种卡
+// AI 起草、等他定的四种卡
 export const IDEA = {
   cells: { name: "名字", situation: "处境", goal: "阶段目标", pace: "节奏", ending: "结尾", refs: "引用内容", turns: "转折点" },
   lastDone: (name) => (name ? `上一段「${name}」写完了，主角的变化：` : "上一段写完了，主角的变化："),
@@ -153,22 +155,29 @@ export const IDEA = {
   finish: "结束这张故事卡",
   finishTip: "不再往下写新的阶段，这张故事卡到这里结束",
   // 这一章写什么
-  ideasHint: "可以多选；点击文字可修改。确认后开始写作。",
+  ideasHint: "可以多选，点击文字可修改。",
   ideaLabel: (n) => `第 ${n} 条`,
   goalKind: "阶段目标",
   othersView: "他人视角",
   viewOf: (name) => `${name}视角`,
   uses: (type, name) => `${{ seed: "用上伏笔", person: "用上旧人", entry: "用上设定" }[type] || "用上写过的事"}：${name}`,
-  endsStage: "写完这一章，这个阶段就完了",
   writeTurning: "这一章写转折点",
   writeTurningHint: "阶段卡里定的。选了，写之前会先停下来问你怎么选。",
-  ownHint: "自行填写本章内容",
+  ownHint: "写一写这一章的剧情，一句话也行，AI 帮你补完整",
+  ownLabel: "这一章写什么",
+  askIdeas: "让 AI 出主意",
+  byHand: "‹ 自己写",
+  withPicks: (n) => `勾选的 ${n} 条主意会一起带上`,
+  without: "不带",
+  withOwn: (text) => `你自己写的会一起带上：${text}`,
+  next: "下一步",
+  back: "上一步",
+  backTip: "回到上一步，写过的、挑过的都在",
   chapterOpinion: "修改意见，例：多写点日常",
-  endHere: "这个阶段到这里结束",
-  endHereTip: "不再往下写这个阶段，接着定下一张阶段卡",
+  endHere: "结束这个阶段",
+  endHereTip: "不再往下写这个阶段，去定下一张阶段卡",
   swap: "换一批",
   swapTip: "没选中的换成新的；写了修改意见，就按意见提",
-  write: "确认并写作",
   // 转折点
   what: "出了什么事",
   turnPickHint: "所选即为后文走向。点击文字可修改。",
@@ -176,9 +185,100 @@ export const IDEA = {
   effectLabel: (n) => `第 ${n} 种会怎样`,
   ownWay: "填写其他选择",
   pickFirst: "请先选择",
-  writeThis: "按此写作",
-  noTurning: "先不定",
-  noTurningTip: "回到「这一章写什么」那几条建议，挑过的、改过的字都在",
+};
+
+// 开写前给他看的那段话
+export const BRIEF = {
+  whole: "这一章写什么",
+  line: (n) => `第 ${n} 句`,
+  weight: "着重写哪里，哪里一句带过",
+  drop: "去掉这一句",
+  byAi: (n) => `黄色的 ${n} 句是 AI 补的。都能改，不要的点 × 去掉。`,
+  allYours: "没有 AI 补的内容。点文字能改。",
+  gone: (n) => `去掉了 ${n} 句`,
+  restore: "放回来",
+  newName: "新名字",
+  nameOf: (name) => `「${name}」改名`,
+  said: (text) => `你写的「${text}」`,
+  refuse: "不要",
+  unnamed: (text) => `不起名字，写成「${text}」`,
+  rename: (name) => `还叫「${name}」`,
+  changed: (wish, n) => (wish ? `照「${wish}」改了 ${n} 处` : `改了 ${n} 处`),
+  full: (n) => `装得有点满，建议分成 ${n} 章`,
+  restKept: "剩下的留着，定下一章时先摆出来",
+  onlyFirst: "只写第 1 份",
+  opinion: "修改意见，例：考核的人不要提前到",
+  ends: (name) => (name ? `写完这一章，「${name}」这个阶段就结束` : "写完这一章，这个阶段就结束"),
+  start: "开始写",
+};
+
+// AI 正照他的话在做的一件
+export const WORK = {
+  state: { waiting: "等着", doing: "正在改", done: "改好了", stuck: "没改成" },
+  stop: "停",
+  stopping: "正在停…",
+};
+
+// 照意见改好的正文
+export const FIX = {
+  place: (no, n) => `${no ? `第 ${no} 章` : ""}第 ${n} 段`,
+  see: "在左边看改前改后 ›",
+  unsaid: "照意见改的一处",
+  want: "采用这一处",
+  refuse: "不要这一处",
+  stuck: (where, why) => `${where}，${why}`,
+  notDone: (text) => `没有改：${text}。`,
+  again: "还不满意，再说一句",
+  submit: "提交，AI 照这一句重新改",
+  none: "都不要",
+  take: (n) => `采用 ${n} 处`,
+};
+
+// 写好了的一章
+export const WRITTEN = {
+  name: ({ no, title }) => `第 ${no} 章${title ? `「${title}」` : ""}`,
+  unfold: "展开",
+  checked: "写完检查过",
+  unchecked: "没有检查记录",
+  read: "看正文 ›",
+  fine: "没有问题",
+  failed: "没查成",
+  fixed: (n) => `改了 ${n} 处`,
+  left: (n, left) => `查出 ${n} 处，${left} 处没改好`,
+  fixes: (n) => `看改过的 ${n} 处 ›`,
+  before: "改前",
+  after: "改后",
+  cut: "整段删去",
+  opinion: "修改意见，例：第二窝清得太快，写细一点",
+  opinionOn: (no) => `对第 ${no} 章的修改意见`,
+  submit: "提交，AI 据此修改正文",
+};
+
+// 故事里写到、书里还没有的人和东西
+export const NEWCOMERS = {
+  hint: "每样自己选。没选的算这次不用，以后不再提。",
+  name: "名字",
+  nameless: "还没有名字，先写着你的叫法。",
+  intro: "一句话",
+  from: "出处",
+  tier: "档位",
+  tiers: ["主要人物", "次要人物", "工具人"].map((x) => ({ value: x, label: x })),
+  home: "主要归属",
+  noHome: "未分配",
+  newHome: (name) => `＋ 新建「${name}」`,
+  together: "书里还没有，和这个人一起建好。",
+  stance: "立场",
+  canBlank: "可留空",
+  clash: (text) => `和已有的设定对不上：${text}`,
+  way: (name) => `「${name}」怎么办`,
+  ways: [
+    { value: "build", label: "现在建" },
+    { value: "name", label: "先记名字" },
+    { value: "skip", label: "这次不用" },
+  ],
+  rest: (n) => `${n} 样没选`,
+  needName: "名字不能空着",
+  laterTip: "先往下写，留在待处理里，什么时候定都行",
 };
 
 // 新建故事卡

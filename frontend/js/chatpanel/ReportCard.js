@@ -3,6 +3,7 @@ import { COMMON } from "../labels/base.js";
 import { Glyph, SkillsUsed } from "../ui/index.js";
 import { REPORT, ROW } from "./labels.js";
 import { useRowAction, usePanel } from "./panelContext.js";
+import WrittenChapter from "./WrittenChapter.js";
 
 const MANY = 5; // 一栏超过这么多条先收着
 const SHOWN = 3; // 收着时露出几条
@@ -41,7 +42,7 @@ const Section = {
 // latest：是不是最近的一份；working：有活在跑，或者断在半路。最近的一份摊开，开始新活就自动收成一行，以后不再自己弹开。
 // 「下一步」只有最近的一份、闲着的时候才给；按钮还要和现在的下一步是同一件：写着「定第 4 章」，点了就得是定第 4 章
 export default {
-  components: { Glyph, Section, SkillsUsed },
+  components: { Glyph, Section, SkillsUsed, WrittenChapter },
   props: { row: { type: Object, required: true }, latest: Boolean, working: Boolean },
   setup(props) {
     const current = computed(() => props.latest && !props.working);
@@ -55,7 +56,10 @@ export default {
     const { go, next } = usePanel();
     const doable = computed(() => current.value && !!props.row.next?.action && ["kind", "label", "target"].every((key) => props.row.step[key] === next.value?.[key]));
     const goNext = () => (props.row.next.link ? go(props.row.next.link) : action.run("next"));
-    return { ...action, current, open, go, doable, goNext, COMMON, ROW };
+    const chapters = computed(() => (props.row.written ? [props.row.written] : props.row.chapters || []));
+    // 写好了的那一章自己有一张卡，「已更改」那一栏说的是同一件事
+    const sections = computed(() => (props.row.written ? props.row.sections.filter((s) => s.kind !== "changed") : props.row.sections));
+    return { ...action, chapters, sections, current, open, go, doable, goNext, COMMON, ROW };
   },
   template: `
     <div v-if="!open" class="ch-n">
@@ -67,7 +71,8 @@ export default {
       <i class="ch-mk ch-mk--ai" aria-hidden="true"></i>
       <button type="button" class="ch-rp__head" aria-expanded="true" @click="open = false"><span>{{ row.title }}</span><Glyph name="down" class="ch-cv ch-cv--up" /></button>
       <div v-if="row.body || row.link" class="ch-rp__body">{{ row.body }}<button v-if="row.link" type="button" class="ch-x ch-x--go" @click="go(row.link)">{{ COMMON.see }}</button></div>
-      <Section v-for="s in row.sections" :key="s.kind" :section="s" />
+      <WrittenChapter v-for="(c, i) in chapters" :key="c.chapter_id" :chapter="c" :named="chapters.length > 1" :unfolded="i === chapters.length - 1" />
+      <Section v-for="s in sections" :key="s.kind" :section="s" />
       <SkillsUsed :names="row.skills" />
       <div v-if="current && row.next && (doable || !row.next.action)" class="ch-sec ch-sec--next">
         <span class="ch-sec__label">{{ COMMON.nextStep }}</span>

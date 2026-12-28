@@ -498,7 +498,7 @@ def test_the_card_the_chapter_and_the_answer_all_say_what_was_used(start, monkey
     page.wait_for_function("(e) => !e.isConnected || e.value.startsWith('第2批')", arg=old)
     assert ideas.locator(".ui-skills").inner_text() == "用了 Skill：打斗节奏"
     ideas.locator("[data-idea='1'] .ch-ck").click()
-    app.press("确认并写作")
+    app.start_writing()
     app.report("写好了第 1 章").wait_for()
     process = page.locator(".cp-process__row")
     process.wait_for()

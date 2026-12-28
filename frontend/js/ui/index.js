@@ -28,7 +28,7 @@ export { default as SkillsUsed } from "./SkillsUsed.js";
 export { default as StateBlock } from "./StateBlock.js";
 export { default as TwoPane } from "./TwoPane.js";
 export { useDismiss } from "./dismiss.js";
-export { openDraftsOf, hasDrafts, peekDraft, isKept, dropDrafts, useDraft, useForm } from "./drafts.js";
+export { openDraftsOf, hasDrafts, peekDraft, putDraft, savedIn, isKept, dropDrafts, useDraft, useForm } from "./drafts.js";
 export { LINE_COLORS, NO_LINE_COLOR, NO_LINE_INK, lineInk, lineMap, nextLineColor } from "./linePalette.js";
 export { refOf, refType, refId } from "./refs.js";
 export { roomAround } from "./room.js";

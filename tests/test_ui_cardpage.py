@@ -307,23 +307,18 @@ def test_an_opinion_on_a_few_words_is_seen_before_and_after_then_decided(show):
     area.press("Enter")
     sent = did(g)
     assert (sent["type"], sent["index"], sent["text"]) == ("opinion", 1, f"针对「{quote}」：压短一点")
-    assert case.locator(".cp-op--wait").count() == 1
+    assert case.locator(".cp-para--wait").inner_text().endswith("正在改")
     assert button(case, "编辑正文").is_disabled()
 
-    # 改好了：改前改后摆在那一段下面，写着他刚才的意见
+    # 改好了：那一段换成改前改后；这里去掉、要回来，采用在右边那张卡上点
     g.page.evaluate("window.__scenes.read.revised()")
     diff = case.locator(".cp-diff")
-    assert "压短一点" in diff.locator(".cp-diff__said").inner_text()
+    assert "采用后替换这一段" in diff.inner_text()
     g.shot("故事卡页_改前改后", case.locator(".g-frame"))
-    button(diff, "重新修改").click()
-    assert did(g) == {"type": "inbox", "id": "rework:7", "answer": {"key": "no"}}
-    assert "压短一点" in case.locator(".cp-op textarea").input_value()  # 上一次的意见放回来接着改
-    button(case.locator(".cp-op"), "取消").click()
-
-    g, case = show("read-diff")
-    button(case, "采用").click()
-    assert did(g) == {"type": "inbox", "id": "rework:7", "answer": {"key": "yes"}}
-    assert case.locator(".cp-diff").count() == 0
+    button(diff, "这一处不要").click()
+    assert case.locator(".cp-diff--no").count() == 1 and "保留原文" in diff.inner_text()
+    button(diff, "还是要改").click()
+    assert case.locator(".cp-diff--no").count() == 0
 
 
 def test_editing_the_whole_text_only_sends_what_changed(show):

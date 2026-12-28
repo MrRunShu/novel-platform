@@ -19,7 +19,7 @@ function runText(run) {
   return what ? what(run.n) : jobText(run).replace(NEXT.now, "");
 }
 
-const titleOf = ({ draft, title, body }) => (draft && !(draft.kind === "stage" && draft.stage) ? NEXT.draft[draft.kind](draft.no) : title || body);
+const titleOf = ({ draft, title, body, things, edits }) => (things && NEXT.things(things.length)) || (edits && NEXT.edits(edits.length)) || (draft && !(draft.kind === "stage" && draft.stage) ? NEXT.draft[draft.kind](draft.no) : title || body);
 
 /**
  * run 是占着这一页的、AI 正在干的活（cardShapes.js 的 toRun，没有是 null）；card 是右边摆在最前的、等他动手的那张卡；

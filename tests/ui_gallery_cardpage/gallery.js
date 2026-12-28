@@ -23,7 +23,7 @@ const written = (done, stages, more = {}) => {
 function demo(name, title, data, view = {}, more = {}) {
   const s = reactive({
     name, title, width: WIDE, loading: false, error: "", card: mainCard(), cards: [{ id: "k1", name: "没有领地的英雄" }, { id: "k2", name: "故事二" }, { id: "k3", name: "蓝星的集市" }],
-    lines: LINES.map((l) => ({ ...l, seeds: [] })), draft: null, writing: "", busy: false, doing: "", revising: [], broken: "", inbox: [], chapterDetail: null, reviews: { data: [], error: "", slot: null }, ...data, view: { ...emptyView(), ...view }, ...more,
+    lines: LINES.map((l) => ({ ...l, seeds: [] })), draft: null, writing: "", busy: false, doing: "", revising: [], places: [], broken: "", inbox: [], chapterDetail: null, reviews: { data: [], error: "", slot: null }, ...data, view: { ...emptyView(), ...view }, ...more,
   });
   const chapter = (id) => s.route.chapters.find((c) => c.id === id);
   const doing = {
@@ -37,7 +37,7 @@ function demo(name, title, data, view = {}, more = {}) {
       s.chapterDetail.text = paras.filter(Boolean).join("\n\n");
     },
     opinion: (a) => {
-      s.revising = [{ chapter_id: a.chapterId, index: a.index }];
+      s.places = [{ chapter_id: a.chapterId, index: a.index, state: "doing" }];
       s.busy = true;
     },
     // 「修改」以后还是这一条，AI 改着；别的回答，这一条就收走了
@@ -63,7 +63,7 @@ function demo(name, title, data, view = {}, more = {}) {
   s.act = (a) => note(name, "act", a);
   s.todo = () => s.inbox.filter((x) => x.kind !== "tip").length;
   // 测试用：AI 照意见改好了
-  s.revised = () => Object.assign(s, { revising: [], busy: false, inbox: [...s.inbox, reworkOf(1, "林烬蹲在祭坛的台阶上啃饼，觉得这个人可以处。")] });
+  s.revised = () => Object.assign(s, { places: [], busy: false, inbox: [...s.inbox, reworkOf(1, "林烬蹲在祭坛的台阶上啃饼，觉得这个人可以处。")] });
   return s;
 }
 
@@ -136,7 +136,7 @@ const App = {
     <h1>故事卡页演示页</h1>
     <div v-for="s in scenes" :key="s.name" class="g-case" :data-case="s.name"><h3>{{ s.title }}（{{ s.name }}）</h3>
       <div class="g-frame" :class="{ 'g-frame--short': s.short }" :style="{ width: s.width + 'px' }">
-        <CardPage v-model:view="s.view" :card="s.card" :cards="s.cards" :route="s.route" :lines="s.lines" :draft="s.draft" :writing="s.writing" :reviews="s.reviews" :busy="s.busy" :doing="s.doing" :revising="s.revising" :broken="s.broken" :inbox="s.inbox" :todo-count="s.todo()"
+        <CardPage v-model:view="s.view" :card="s.card" :cards="s.cards" :route="s.route" :lines="s.lines" :draft="s.draft" :writing="s.writing" :reviews="s.reviews" :busy="s.busy" :doing="s.doing" :revising="s.revising" :places="s.places" :broken="s.broken" :inbox="s.inbox" :todo-count="s.todo()"
                   :chapter-detail="s.chapterDetail" :people="s.people" :loading="s.loading" :error="s.error" closable :perform="s.perform"
                   @act="s.act" @go="note(s.name, 'go', $event)" @close="note(s.name, 'close')" @retry="note(s.name, 'retry')" />
       </div>
