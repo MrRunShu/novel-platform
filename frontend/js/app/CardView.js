@@ -2,11 +2,12 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { cardActions } from "../book/cardActions.js";
 import { toCardPage, toChapterDetail } from "../book/cardShapes.js";
-import { countInbox, inboxAt } from "../book/inbox.js";
+import { countInbox, inboxAt, ownInbox } from "../book/inbox.js";
 import { use } from "../book/resource.js";
 import { toLine } from "../book/shapes.js";
 import CardPage from "../cardpage/CardPage.js";
 import { COMMON, REMOVE } from "../labels/base.js";
+import { reviewOwner } from "../review/model.js";
 import { dropDrafts, refOf } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
 import { DESK, PROMOTE, REMOVING } from "./labels.js";
@@ -29,7 +30,9 @@ export default {
 
     const job = computed(() => book.jobOf(cardId.value));
     const raw = computed(() => source.value?.data);
-    const inbox = computed(() => inboxAt(desk.inbox.value, { kind: "card", id: cardId.value }));
+    // whole 是整本书的（没归到哪张卡的新人物、新线）：列在这里给他看到，不算这张卡的件数
+    const inbox = computed(() => inboxAt(desk.inbox.value, { kind: "card", id: cardId.value }).map((x) => ({ ...x, whole: !x.card_id })));
+    const todoCount = computed(() => countInbox(ownInbox(desk.inbox.value, { type: "card", id: cardId.value }))); // 和侧栏上那个数同一种算法
     const page = computed(() => raw.value && toCardPage(raw.value, { job: job.value, nodes: nodes.value, bookName: title.value || COMMON.unnamed, inbox: inbox.value }));
     const people = computed(() => picking.value && { world: world.value?.data || null, seeds: lines.value?.data?.seeds || null, error: (!world.value?.data && world.value?.error) || (!lines.value?.data && lines.value?.error) || "" });
 
@@ -42,6 +45,10 @@ export default {
       return toChapterDetail(data.chapter, data.material, job.value, job.value && book.live[job.value.id]);
     });
     const chapterOf = (id) => raw.value.route.chapters.find((c) => c.id === id);
+
+    // ---- 审过的每一次：看着审核页签时才读，后台审着就跟着变 ----
+    const reviewed = use(() => (view.value.tab === "inbox" && !chapterId.value && cardId.value ? book.reviews(cardId.value) : null));
+    const reviews = computed(() => ({ data: reviewed.value?.data || null, error: reviewed.value?.error || "", slot: book.jobOf(reviewOwner(cardId.value)) }));
 
     const act = computed(() => cardActions(book, cardId.value, () => ({ ...raw.value, job: job.value })));
     // 删一章是真的删掉，先问
@@ -100,6 +107,7 @@ export default {
       "need-people": () => (picking.value = true),
       "discuss-item": ({ id }) => desk.pin(id),
       "reload-chapter": () => reading.value.load(),
+      "reload-reviews": () => reviewed.value.load(),
       "reload-people": () => [world.value, lines.value].forEach((r) => r.load()),
       failed: ({ reason }) => say(reason),
       discuss: quote,
@@ -107,10 +115,10 @@ export default {
     };
     const onAct = ({ type, ...more }) => doing[type](more);
     const error = computed(() => (raw.value ? "" : source.value?.error || ""));
-    return { source, view, page, inbox, todoCount: computed(() => countInbox(inbox.value)), detail, people, lines: computed(() => (lines.value?.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
+    return { source, view, page, inbox, todoCount, detail, people, reviews, lines: computed(() => (lines.value?.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
   },
   template: `
-    <CardPage v-if="page" v-model:view="view" v-bind="page" :lines="lines" :inbox="inbox" :todo-count="todoCount" :chapter-detail="detail" :people="people || null" :perform="perform" :closable="closable"
+    <CardPage v-if="page" v-model:view="view" v-bind="page" :lines="lines" :inbox="inbox" :todo-count="todoCount" :chapter-detail="detail" :people="people || null" :reviews="reviews" :perform="perform" :closable="closable"
               @go="goTo" @act="onAct" @close="closePage" />
     <CardPage v-else :error="error" loading :perform="perform" @retry="source.load" />`,
 };

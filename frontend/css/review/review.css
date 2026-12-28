@@ -1,0 +1,94 @@
+/* 审核：故事卡页的审核页签（左边一列阶段、右边一次一组），和它与聊天栏共用的一条意见（OpinionBody）、聊天里的结果卡。
+   照定稿画布 StoryFull 第 15～20 个演示。类名都带 rv- 前缀；页签里的按钮、标签用 css/cardpage/page.css 的 cp-。 */
+
+.rv { flex: 1; min-height: 0; display: flex; }
+
+/* ---- 左边：阶段。底色和路线图上那一段对得上 ---- */
+.rv-side { flex: none; width: 214px; box-sizing: border-box; display: flex; flex-direction: column; border-right: 1px solid var(--ui-map-rule); }
+.rv-side__list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 8px 8px 10px; }
+.rv-side__foot { flex: none; padding: 6px 8px 10px; }
+.rv-side__foot .cp-sb { width: 100%; }
+.rv-side__foot p { margin: 4px 2px 0; line-height: 18px; overflow-wrap: anywhere; }
+.cp .rv-stage { flex: none; display: flex; align-items: center; gap: 8px; min-height: 46px; box-sizing: border-box; padding: 5px 9px 5px 8px; border: 0; border-left: 4px solid #C5D9CA; border-radius: 12px; background: transparent; color: var(--ui-ink); cursor: pointer; }
+.cp .rv-stage--even { border-left-color: #DDD0B4; }
+.cp .rv-stage--all { border-left-color: transparent; }
+.cp .rv-stage:hover { background: #F6F9F3; }
+.cp .rv-stage[aria-current="true"] { background: var(--ui-soft); box-shadow: inset 0 0 0 1px var(--ui-ring); }
+.cp .rv-stage--even[aria-current="true"] { background: var(--ui-map-chip); box-shadow: inset 0 0 0 1px #DACFB6; }
+.rv-stage__no { flex: none; box-sizing: border-box; min-width: 19px; height: 19px; border: 1.5px solid var(--ui-ink); border-radius: 10px; font-family: var(--ui-font); font-size: var(--ui-fs-11); font-weight: 700; line-height: 16px; text-align: center; }
+.rv-stage__text { flex: 1; min-width: 0; }
+.rv-stage__text b { display: block; font-size: 14.5px; font-weight: 600; line-height: 20px; }
+.rv-stage--all .rv-stage__text b { font-size: var(--ui-fs-13); }
+.rv-stage__text small { display: block; color: var(--ui-ink-2); font-size: var(--ui-fs-12); line-height: 16px; }
+.rv-ok { flex: none; color: var(--ui-deep); font-weight: 700; }
+.rv-live { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--ui-honey); animation: ui-blink 1.6s infinite; }
+
+/* ---- 右边 ---- */
+.rv > .cp-inbox { min-width: 0; }
+.rv-name { flex: 0 1 auto; min-width: 0; max-width: 40%; display: inline-flex; align-items: center; gap: 7px; margin-right: 6px; font-size: var(--ui-fs-15); }
+.cp .rv-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin: 0; padding: 10px 18px 6px; border-top: 1px solid var(--ui-hover-card); font-size: var(--ui-fs-15); font-weight: 700; }
+.rv-group .cp-sub { font-weight: 400; white-space: normal; }
+.rv-batch__head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 18px 6px; border-top: 1px solid var(--ui-hover-card); }
+.rv-batch__head--live { background: var(--ui-ai-leaf); }
+.cp .rv-batch__open { flex: 0 1 auto; min-width: 0; min-height: 30px; display: inline-flex; align-items: center; gap: 10px; padding: 0; border: 0; background: transparent; color: var(--ui-ink); cursor: pointer; }
+.rv-batch__open b { flex: none; font-size: var(--ui-fs-15); }
+.cp .rv-batch__open:hover b { color: var(--ui-deep); }
+.rv-turn { flex: none; color: var(--ui-ink-2); transition: transform var(--ui-t-turn); }
+.rv-turn--shut { transform: rotate(-90deg); }
+.rv-tag--todo { background: var(--ui-soft); color: var(--ui-deep); }
+.rv-batch__line { margin: 0; padding: 0 18px 8px 40px; color: var(--ui-ink-2); line-height: 20px; overflow-wrap: anywhere; }
+.rv-batch__head--live + .rv-batch__line { background: var(--ui-ai-leaf); }
+.cp .rv-fold { display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; min-height: 36px; padding: 6px 18px; border: 0; border-top: 1px solid var(--ui-hover-card); background: transparent; color: var(--ui-ink-2); cursor: pointer; }
+.cp .rv-fold:hover { background: var(--ui-tray-2); }
+.rv-fold b { flex: none; }
+.rv-fold .cp-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cp .rv-fold--fix { color: var(--ui-ai-ink); }
+.cp .rv-fold--fix:hover { background: var(--ui-ai-wash); }
+.rv-fix { padding: 6px 18px 10px 30px; border-top: 1px dashed #EDE4B8; background: var(--ui-ai-leaf); }
+.rv-fix--back { background: var(--ui-tray-2); }
+.rv-fix__head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.rv-ba { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 2px 8px; margin: 3px 0 0; line-height: 21px; }
+.rv-ba dt { color: var(--ui-muted); font-size: var(--ui-fs-12); }
+.rv-ba dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.rv-fix--back .rv-ba { opacity: 0.8; }
+.rv-diff { margin-top: 6px; padding: 7px 11px; border-radius: var(--ui-r-12); background: var(--ui-tray); }
+.rv-diff > b { font-weight: 600; }
+.rv-old { display: flex; align-items: flex-start; gap: 12px; padding: 6px 18px 6px 40px; color: var(--ui-ink-2); line-height: 20px; }
+.rv-old > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rv-old small { display: block; color: var(--ui-muted); font-size: var(--ui-fs-12); white-space: pre-line; }
+.rv-old em { flex: none; color: var(--ui-muted); font-size: var(--ui-fs-12); font-style: normal; }
+.cp .cp-sb--go { color: var(--ui-deep); font-weight: 700; }
+
+/* ---- 一条意见的几样，两边共用 ---- */
+.rv-body { display: flex; flex-direction: column; gap: 4px; }
+.rv-body:not(:empty) { margin-top: 4px; }
+.ui-root .rv-body p { margin: 0; font-size: var(--ui-fs-13); line-height: 20px; overflow-wrap: anywhere; }
+.rv-kinds { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ui-root .rv-line { color: var(--ui-ink-2); }
+.rv-line b { margin-right: 8px; color: var(--ui-muted); font-weight: 400; }
+.ui-root .rv-chapter { margin-right: 8px; padding: 0; border: 0; border-bottom: 1px solid rgba(74, 82, 76, 0.35); background: transparent; color: var(--ui-ink-2); font-size: var(--ui-fs-13); line-height: 18px; white-space: nowrap; cursor: pointer; }
+.ui-root .rv-chapter:hover { border-bottom-color: var(--ui-deep); color: var(--ui-deep); }
+.ui-root .rv-body .rv-warn { max-width: 620px; box-sizing: border-box; padding: 7px 11px; border-radius: var(--ui-r-12); background: var(--ui-err-bg); color: var(--ui-err-ink); white-space: pre-line; }
+.rv-warn b { margin-right: 8px; }
+.rv-tag { display: inline-block; padding: 0 8px; border-radius: var(--ui-r-pill); background: var(--ui-ai-bg); color: var(--ui-ai-ink); font-size: var(--ui-fs-11-5); font-weight: 700; line-height: 18px; }
+.ui-root .rv-fail { color: var(--ui-err-text); }
+.rv-doing { color: var(--ui-ai-ink); }
+.rv-doing i { display: inline-block; width: 4px; height: 4px; margin-left: 4px; border-radius: 50%; background: currentColor; vertical-align: middle; animation: ui-blink 1.2s infinite; }
+.rv-doing i:nth-of-type(2) { animation-delay: 0.2s; }
+.rv-doing i:nth-of-type(3) { animation-delay: 0.4s; }
+.rv-body .ui-say { max-width: 620px; margin-top: 2px; }
+.rv-merged { max-width: 720px; border: 1px solid var(--ui-ai-line); border-radius: var(--ui-r-12); background: var(--ui-ai-leaf); overflow: hidden; }
+.ui-root .rv-merged__head { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 34px; padding: 0 12px; border: 0; background: transparent; color: var(--ui-ai-ink); font-size: var(--ui-fs-13); font-weight: 700; cursor: pointer; }
+.rv-merged__head small { font-size: var(--ui-fs-12); font-weight: 400; }
+.rv-merged__text { max-height: 260px; overflow-y: auto; padding: 0 12px 12px; font-size: var(--ui-fs-15); line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rv-merged__text h4 { margin: 0 0 6px; font-size: var(--ui-fs-15); }
+
+/* ---- 聊天栏：正在审的一行小字，审完的结果卡 ---- */
+.rv-now { flex: none; display: flex; align-items: center; min-height: 36px; padding: 0 14px 0 18px; border-top: 1px solid var(--ui-line-soft); color: var(--ui-ink-2); font-size: var(--ui-fs-13); line-height: 18px; }
+.rv-now > span { flex: 1; min-width: 0; }
+.rv-now .rv-live { flex: none; margin-right: 8px; }
+.ui-root .rv-done__title { padding-top: 6px; font-size: var(--ui-fs-15); }
+.rv-done__body { white-space: pre-line; }
+.rv-done__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 4px; }
+.rv-done__note { color: var(--ui-muted); font-size: var(--ui-fs-12); }
+.ch-leaf .rv-body { margin-top: 0; }

@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { castOf, changedParagraphs, chapterGroups, countWords, inboxRows, marksOf, paragraphs, pointsOf, revisionsOn, seedsOf } from "../../frontend/js/cardpage/model.js";
+import { ALL, firstStage, placeItems, settledOf, stageRows, viewOf } from "../../frontend/js/cardpage/reviewModel.js";
+import { doingOf, failureOf, roundOf, titleOf } from "../../frontend/js/review/model.js";
 import { circled, jobText } from "../../frontend/js/labels/base.js";
 
 const chapter = (no, stageId, more = {}) => ({ id: "c" + no, no, stageId, state: "done", title: "章" + no, rise: false, turning: false, kinds: [], bare: false, asides: [], people: [], ...more });
@@ -94,4 +96,51 @@ test("伏笔：只列这张卡的章里埋下的；收没收看收在哪一章�
 test("正在干的活：每一种都有话说，不认识的种类也不出错", () => {
   assert.equal(jobText({ kind: "outline", act: "chapter" }), "正在想这一章写什么");
   assert.equal(jobText({ kind: "以后新加的", phase: "writing" }), "AI 正在处理 · 正在写正文");
+});
+
+// ---- 审核页签 ----
+
+const STAGES = [{ id: "a", no: 1, name: "甲" }, { id: "b", no: 2, name: "乙" }];
+const ROUTE = { chapters: [{ id: "c1", stage_id: "a" }, { id: "c2", stage_id: "b" }], steps: [{ id: "s2", stage_id: "b" }], stages: STAGES };
+const review = (id, stage, more = {}) => ({ id, stage_id: stage, state: "done", opinions: [], ideas: [], chapters: [], ...more });
+const issue = (id, more = {}) => ({ id, kind: "issue", ...more });
+
+test("审核：审出来的跟着那一次走，别的看说的是哪一章、哪件事；说不上的只在「全部阶段」", () => {
+  const items = [issue("issue:1", { review: "r1", link: "chapter:c2" }), issue("issue:2", { link: "chapter:c2" }), issue("ask:3", { link: "step:s2" }), { id: "pending:4", kind: "new", link: "card:k" }, { id: "job:j", kind: "error" }];
+  const slot = { id: "j", state: "failed", error: "断了", detail: { item: "issue:1" } };
+  const placed = placeItems(items, { reviews: [review("r1", "a")], route: ROUTE, slot });
+  assert.deepEqual(placed.map((x) => [x.review, x.stageId]), [["r1", "a"], ["", "b"], ["", "b"], ["", ""], ["r1", "a"]]);
+  assert.deepEqual(stageRows(STAGES, placed, [review("r1", "a", { state: "running" })]).map((s) => [s.todo, s.times, s.running]), [[2, 1, true], [2, 0, false]]);
+  assert.equal(viewOf(ALL, placed, [review("r1", "a")]).items.length, 5);
+  const book = { ...items[3], id: "pending:5", whole: true }; // 整本书的：只在「全部阶段」里另成一组，不混进这张卡的
+  const all = viewOf(ALL, placeItems([...items, book], { reviews: [review("r1", "a")], route: ROUTE, slot }), [review("r1", "a")]);
+  assert.deepEqual([all.items.length, all.loose.length, all.homeless.map((x) => x.id), all.whole.map((x) => x.id)], [5, 2, ["pending:4"], ["pending:5"]]);
+  assert.deepEqual(viewOf("a", placed, [review("r1", "a"), review("r2", "a")]).batches.map((b) => [b.review.id, b.items.length]), [["r2", 0], ["r1", 2]]);
+  assert.equal(failureOf("issue:1", slot), "没做成：断了");
+  assert.equal(failureOf("issue:2", slot), "");
+});
+
+test("审核：没点过时先看哪一段", () => {
+  const first = (items, reviews, wanted) => firstStage(STAGES, placeItems(items, { reviews, route: ROUTE, slot: null }), reviews, wanted);
+  assert.equal(first([], []), "b"); // 什么都没有：眼下这一段
+  assert.equal(first([issue("1", { link: "chapter:c1" })], []), "a");
+  assert.equal(first([{ id: "p", kind: "new" }], [review("r", "b")]), ALL); // 说不上归哪段的，得看得到
+  assert.equal(first([issue("1", { link: "chapter:c1" })], [review("r", "b", { state: "running" })]), "b");
+  assert.equal(first([], [review("r1", "a"), review("r2", "b")], "r1"), "a");
+  assert.equal(first([], [review("r", null)]), ALL); // 没画图的卡
+});
+
+test("审核：处理过的留着翻；点了解决、还没看过改前改后的不算完", () => {
+  const one = review("r", "a", { opinions: ["open", "open", "open", "line"].map((state, i) => ({ id: String(i), text: "", how: "", state })), ideas: [{ id: "x", state: "gone" }, { id: "y", state: "open" }] });
+  assert.deepEqual(settledOf(one, new Set(["issue:0"]), [{ issue_id: "1" }]).map((x) => [x.id, x.state]), [["1", "fixing"], ["2", "fixed"], ["3", "line"], ["x", "gone"]]);
+});
+
+test("审核：第几轮只往前走；通读写整段，改字写哪一章，不写查到第几章", () => {
+  const chapters = [{ id: "c1", no: 10 }, { id: "c2", no: 26 }];
+  const steps = [["checking", 0], ["revising", 0], ["revising", 1], ["checking", 1], ["revising", 1], ["revising", 2], ["checking", 3]];
+  assert.deepEqual(steps.map(([step, round]) => roundOf("一次", { step, round })), [1, 1, 1, 2, 2, 2, 3]);
+  assert.equal(doingOf({ step: "checking", chapters }), "正在通读第 10～26 章");
+  assert.equal(doingOf({ step: "revising", at: "c2", chapters }), "正在改第 26 章");
+  assert.equal(doingOf({ step: "revising", at: "删了的", chapters }), "正在改字");
+  assert.equal(titleOf({ chapters: [] }), "审过的几章已经删了");
 });

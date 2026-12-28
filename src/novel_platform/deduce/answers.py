@@ -98,7 +98,7 @@ def ask_issue(desk: Desk) -> Ask:
     n = desk.route.step(issue.step_id)["n"]
     options = (
         Option(*how_to_fix(f"第 {n} 步", issue.suggestion), FIX),
-        Option("留作悬念", "有意留着的谜才选它：放进线库，以后再揭开", LINE),
+        Option("留作故事线", "有意留着的谜才选它：放进线库，以后再揭开", LINE),
         Option("忽略", "我觉得说得通，以后不再提", IGNORE),
     )
     shown = {"body": issue.text, "quote": issue.quote, "suggestion": issue.suggestion, "link": f"step:{issue.step_id}"}

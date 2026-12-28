@@ -51,7 +51,7 @@ export const detailOf = (id, kind) => ({
 }[kind]);
 
 const point = (label, text, tone) => ({ label, text, ...(tone && { tone }) });
-const SETTLE = [{ key: "fix", text: "解决", effect: "只改这一段，改好先给你看" }, { key: "line", text: "留作悬念", effect: "有意留着的谜才选它：放进线库，以后再揭开" }, { key: "ignore", text: "忽略", effect: "以后不再提" }];
+const SETTLE = [{ key: "fix", text: "解决", effect: "只改这一段，改好先给你看" }, { key: "line", text: "留作故事线", effect: "有意留着的谜才选它：放进线库，以后再揭开" }, { key: "ignore", text: "忽略", effect: "以后不再提" }];
 export const INBOX = [
   { id: "issue:1", kind: "issue", type: "question", title: "第 15 章欠薇薇安一份人情，此后未再提及", points: [point("", "读者可能认为此事被遗忘。"), point("改法", "第 26 章补一句她来信催还", "changes")], link: "chapter:c15", options: SETTLE },
   { id: "ask:2", kind: "decision", type: "question", title: "四位神仅在第 22 章出现过，要不要当成一条故事线？", body: "当成故事线以后，定章时会提示引用。", link: "chapter:c22", options: [{ key: "a", text: "列为故事线", effect: "线库中新增「四位神」" }, { key: "b", text: "保留为伏笔", effect: "仅记录在「人物与伏笔」中" }] },
@@ -70,3 +70,26 @@ export const mainCard = (more = {}) => ({
   scenes: [{ text: "全村一起吃一顿长桌饭", used: true }, { text: "他蹲着看别人打架", used: true }, { text: "藏着的本事当众露出来", used: false }],
   ...more,
 });
+
+// ---- 审核：审过两次，第二次五类都有；形状照 GET /cards/{卡}/reviews 和 /inbox ----
+
+const place = (...nos) => nos.map((no) => ({ chapter_id: "c" + no, no, title: "" }));
+const IGNORE = { key: "ignore", text: "忽略", effect: "以后不再提" };
+const mapItem = (id, title, idea, more) => ({ id: "map:" + id, kind: "tip", type: "question", title, points: [point("", "两章都在拉矿。"), point("改法", "并在一起写。", "changes")], link: "chapter:c16", review: "v2", can_revise: true, idea: { what: "", kinds: [], choice: "", effect: "", merged: null, ...idea }, options: [{ key: "yes", text: idea.merged ? "换成这一章" : "采纳", effect: "图上改，正文不动" }, IGNORE], ...more });
+export const REVIEW_ITEMS = [
+  { id: "job:9", kind: "error", type: "error", title: "审核第 10～26 章", body: "模型额度用完。", yes: "从中断处继续", more: [{ key: "no", text: "不用了" }], review: "v2" },
+  { ...reworkOf(1, "林烬蹲在祭坛的台阶上啃饼。"), review: "v2" },
+  { ...INBOX[2], id: "pending:5" },
+  { ...INBOX[0], id: "issue:9", review: "v2", can_revise: true, affects: place(19, 20) },
+  mapItem("drop", "删掉第 17 章「拉矿」", { op: "drop", chapters: place(17) }, { affects: place(18, 19), warn: "删除后无法恢复\n会影响第 18、19 章" }),
+  mapItem("merge", "第 16、17 章合成一章", { op: "merge", chapters: place(16, 17), merged: { title: "两窝怪", body: Array(12).fill("两窝怪一天清完，他拖着矿车回村。").join("\n\n") } }, { warn: "换上以后，原来的 2 章就没了，删除后无法恢复", revised: true }),
+];
+const fixOf = (no, state, more = {}) => ({ chapter_id: "c" + no, no, round: 3, index: 0, before: "那位女领主站在门口。", after: "苏清月站在门口。", why: "前面已经写过名字。", state, ...more });
+export function reviewsOf(route, state = "done") {
+  const listed = (stage) => route.chapters.filter((c) => c.stage_id === stage.id).map((c) => ({ id: c.id, no: c.no, title: c.title }));
+  const made = (id, stage, more) => ({ id, why: "stage", reason: "写完一个阶段", created: "", stage_id: stage.id, chapters: listed(stage), state: "done", job_id: null, step: "", round: 0, at: null, dropped: 0, error: "", fixes: [], opinions: [], ideas: [], ...more });
+  const [first, second] = route.stages;
+  const old = made("v1", first, { opinions: [{ id: "o1", text: "一处前后对不上", how: "照第 3 章的说法改", state: "solved" }], ideas: [{ id: "o2", text: "这一段太赶", how: "松一口气", state: "ignored" }] });
+  const now = made("v2", second, { state, job_id: "j2", round: state === "running" ? 0 : 3, step: "checking", fixes: state === "running" ? [] : [fixOf(14, "now"), fixOf(21, "changed", { after: "" })], opinions: [{ id: "9", text: "", how: "", state: "open" }] });
+  return [old, now];
+}

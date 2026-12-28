@@ -46,6 +46,11 @@ export function cardActions(book, cardId, now) {
     "resume-chapter": write("continue"),
     "rewrite-chapter": rewrite,
     stop: () => post(`/jobs/${now().job.id}/stop`),
+    // 审核。where 是哪一处，照抄那一次的 fixes 里的
+    "review-now": () => post(`${url}/reviews`),
+    "review-go-on": ({ id }) => post(`/reviews/${id}/go-on`),
+    "review-stop": ({ jobId }) => post(`/jobs/${jobId}/stop`),
+    "review-back": ({ id, where }) => post(`/reviews/${id}/back`, where),
     // 人物的档位，和世界观页是同一个
     "set-tier": ({ personId, tier }) => put(`/world/people/${personId}`, { tier }),
   };

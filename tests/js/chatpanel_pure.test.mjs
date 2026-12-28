@@ -13,6 +13,8 @@ test("出错最前，然后问题、确认、建议；同一档按来的先后�
   const cards = [card("b", "batch"), card("p", "proposal"), card("c", "confirm"), card("q1", "question"), card("e", "error"), card("q2", "question"), card("u", "stage_card")];
   assert.deepEqual(ids(queueCards(cards)), ["e", "q1", "q2", "c", "u", "b", "p"]);
   assert.deepEqual(ids(queueCards(cards, "p"))[0], "p");
+  const late = { id: "late", type: "error", aside: true };
+  assert.equal(ids(queueCards([late, ...cards])).at(-1), "late"); // 审核断了：不能把他正填着的卡顶下去
   assert.equal(cards[0].id, "b"); // 不动传进来的
 });
 

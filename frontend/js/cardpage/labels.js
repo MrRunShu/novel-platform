@@ -76,8 +76,7 @@ export const INBOX = {
   take: (yes, n) => `${yes} ${n} 样`,
   dropAll: "全部忽略",
   tipsNote: "建议不计入待办",
-  about: "等你定的事都在这里：要你选的、查出的问题、等点头的新设定、报错。",
-  done: "没有等你定的事",
+  unnamed: "没起名的阶段",
   filterLabel: "只看哪一类",
 };
 

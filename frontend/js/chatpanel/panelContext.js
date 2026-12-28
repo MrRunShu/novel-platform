@@ -9,6 +9,7 @@ import { useTask } from "../ui/useTask.js";
 //   shelf             模板库（选世界模板的卡用）
 //   next              后端说的下一步（computed），没读出来是 null
 //   refGroups         书里能引用的东西（computed，见 ui/RefPicker.js），没读出来是 null；needRefs() 说现在要用了
+//   review            审核的结果卡要的（computed），见 app/ChatSide.js 的 review
 const KEY = Symbol("chatpanel");
 
 export const providePanel = (context) => provide(KEY, context);

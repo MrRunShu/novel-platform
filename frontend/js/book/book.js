@@ -10,9 +10,9 @@ const CALM = 200; // 毫秒：事件一个接一个来时，最多隔这么久�
  * 打开着的一本书：读到的各样东西、正在干的活、怎么改它。换一本书就 close() 掉、另开一个，
  * 晚到的回复只会写进原来那一个里。
  *   meta tree world overview toc lines inbox sessions   各是一个 resource（见 resource.js）；页面 use() 了的，书一变就重读
- *   card(id) chapter(id) volume(id) next(卡 id，可空)      也是 resource
+ *   card(id) chapter(id) volume(id) next(卡 id，可空) reviews(卡 id，审过的每一次)      也是 resource
  *   story                                   侧栏那棵树，带着谁在跑、几件待处理
- *   jobOf(拥有者 id)                        占着它的、或它最近一次的活；拥有者是故事卡，或书自己（开书、融合）
+ *   jobOf(拥有者 id)                        占着它的、或它最近一次的活；拥有者是故事卡、一张卡的审核（review/model.js 的 reviewOwner），或书自己（开书、融合）
  *   live                                    写章逐字出来的 { 活的 id: { chapter_id, title, text } }
  *   link.lost                               和后台断开了
  *   rev                                     书变过几次，自己取正文的页面照着它重取
@@ -173,6 +173,7 @@ export function openBook(id, { changed, moved, said = () => {} }) {
       const [card, route] = await Promise.all([url, `${url}/route`].map(get));
       return { card, route };
     }),
+    reviews: keyed((cardId) => get(`/cards/${cardId}/reviews`)),
     chapter: keyed(async (chapterId) => {
       const url = `/chapters/${chapterId}`;
       const [chapter, material] = await Promise.all([url, `${url}/material`].map(get));

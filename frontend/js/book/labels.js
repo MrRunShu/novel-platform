@@ -20,6 +20,8 @@ export const IDEAS = {
 
 export const KEEP_TEXT = "保留原文"; // 照意见改好的几段，不要改后的
 
+export const CLASH_NAME = "会对不上"; // 照他的话改过的意见：这样改，别处哪里对不上
+
 export const SAID = {
   changed: "已改动",
   undone: "已撤销",

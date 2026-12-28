@@ -144,6 +144,7 @@ frontend/
     app/            外壳：路由、侧栏和确认框、右边的聊天栏（desk.js 管摆在作者面前的是哪几件、下一步怎么走）、每页一个 *View（把取数层接到页面上）
     book/           取数层：打开着的一本书、事件流、对话（chat.js）、待处理（inbox.js）、后端叫法换成页面叫法、页面动作对应哪个接口
     shell/ ui/ route/ settings/ labels/   侧栏、公用小件、剧情路线图、设置窗口、界面文字
+    review/         审核：故事卡页和聊天栏共用的一条意见、聊天里的结果卡，和「第几轮、正在干什么」的说法
     *page/ chatpanel/ worldtemplates/     各页的组件：只管长相和交互，不发请求
 tests/              pytest，全部用假模型
 ```

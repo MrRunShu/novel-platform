@@ -142,13 +142,19 @@ export default {
       requestAnimationFrame(() => landHere(document.querySelector(".ui-two__main"), refType(ref)));
     }
     const cardIds = () => nodes.value.find((n) => n.id === nowId.value)?.children.map((n) => n.id) || [];
+    function leaveChapters(cardId, gone) {
+      if (!gone.length) return;
+      const view = cardView(cardId);
+      if (gone.includes(view.value.chapterId)) view.value = { ...view.value, chapterId: "" };
+      for (const id of gone) dropDrafts(`chapter:${id}`);
+    }
     const wake = () => pane.value === "main" && (pane.value = "both");
-    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes: usePref(`notes:${id}`, []), wake, say: (e) => say(reasonOf(e)) });
+    const { cardView, lineView, wish, seek } = ways;
+    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes: usePref(`notes:${id}`, []), wake, leave: leaveChapters, say: (e) => say(reasonOf(e)) });
     use(() => (route.meta.chat === "world" || inbox.value.data?.some((x) => x.type === "template") ? templates : null));
     const shelf = useShelf(() => templates.data || { groups: [], templates: [] });
     shelf.open();
 
-    const { cardView, lineView, wish, seek } = ways;
     // 正在新建的故事卡，打到一半的梗概
     const typing = computed(() => desk.typing.value || (form.value && draft.value ? { volumeId: form.value.volumeId, text: draft.value.now.premise } : null));
     provideBook({

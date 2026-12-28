@@ -1,5 +1,6 @@
 import { computed, nextTick, ref } from "vue";
 import { COMMON } from "../labels/base.js";
+import OpinionCard from "../review/OpinionCard.js";
 import BlendCard from "./BlendCard.js";
 import { batchItems } from "./cardQueue.js";
 import { CARD } from "./labels.js";
@@ -196,3 +197,5 @@ export const CARDS = {
   question: QuestionCard, confirm: ConfirmCard, proposal: ProposalCard, batch: BatchCard, template: TemplateCard, blend: BlendCard, error: ErrorCard,
   story: StoryCard, stage_card: StageCard, chapter_ideas: IdeasCard, turning_point: TurnCard,
 };
+// 审出来的意见（能写一句让 AI 改的）在后端也是 question，要给他看的多几样
+export const viewFor = (card) => (card.can_revise ? OpinionCard : CARDS[card.type]);

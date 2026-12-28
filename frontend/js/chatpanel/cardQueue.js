@@ -3,9 +3,11 @@ import { newEdits } from "./ideaEdits.js";
 
 const ORDER = { error: 0, question: 1, template: 1, confirm: 2, story: 2, blend: 2, stage_card: 2, chapter_ideas: 2, turning_point: 2, proposal: 3, batch: 3 };
 
+const LAST = 9; // 旁边那件活（审核）断了：不能把他正填着的卡顶下去
+
 // 出错 → 等着才能往下走的问题 → 确认 → 建议；同一档按来的先后。first：作者在别处点名要处理的那张，排最前
 export function queueCards(cards, first = "") {
-  const rank = (c) => (c.id === first ? -1 : ORDER[c.type]);
+  const rank = (c) => (c.id === first ? -1 : c.aside ? LAST : ORDER[c.type]);
   return cards.map((card, i) => ({ card, i })).sort((a, b) => rank(a.card) - rank(b.card) || a.i - b.i).map((x) => x.card);
 }
 
