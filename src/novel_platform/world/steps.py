@@ -6,7 +6,7 @@ BASE（定底子）自成一样：可能问一次、两次，中间要认他说�
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -14,10 +14,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.asking import Option, Slot
+from novel_platform.llm.context import joined
 from novel_platform.llm.models import Task
 from novel_platform.storage import author_notes, book_style, kinds, novels, opening_steps, setting_edit
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.models import FormSlot
+from novel_platform.userskills.offer import Offer
+from novel_platform.userskills.store import Shelf
 from novel_platform.world import build, check, hero, library, sheet, twist
 from novel_platform.world.sheet import Sheet
 
@@ -43,6 +46,13 @@ HERO_BEFORE = "hero_before"  # 要重写的主角，上一次写成什么样
 WISHES = "wishes"  # 他写在「想要」里的，哪几条已经改进世界了
 EARLY_MIX = "early_mix"  # 选了模板、还没铺进书时他先挑好的 {main 那时选的模板, parts {种类 id 或 POWERS: 模板 id}}
 OLD_TWIST = "old_twist"  # 他换掉的那个特化加过哪几条
+SKILLS = "skills"  # 一步的结果里另记的一格：做这一步用了哪几个 Skill
+# 问这几件时，摆着的东西是哪几步做出来的
+_MADE_BY = {
+    "twist": ("ideas",),
+    "world_ok": ("build", "ideas", "rewrite"),
+    **dict.fromkeys(("last_resort", "hero_ok"), ("hero",)),
+}
 
 
 def redo_after_base(done: dict[str, dict]) -> set[str]:
@@ -90,7 +100,19 @@ class Book:
     novel_id: str
     model_for: Callable[[Task], BaseChatModel]
     done: dict[str, dict]
+    skills: Shelf
     mode: str = "ask"  # 见 asking：ask / key / auto
+    _offer: Offer | None = field(default=None, init=False)
+
+    def offer(self) -> Offer:
+        """这一步动笔时带上的 Skill。"""
+        self._offer = self._offer or Offer(self.skills)
+        return self._offer
+
+    @property
+    def used(self) -> list[str]:
+        """这一步用上了哪几个；没动笔的，作者指定了也不算。"""
+        return self._offer.used if self._offer else []
 
     def session(self):
         return novels.session(self.root, self.novel_id)
@@ -146,6 +168,20 @@ class Work:
     label: str  # 正在做什么，给作者看
     summary: str  # 做完以后改动列表里那一行
     run: Callable[[Book], Save]
+    noted_in: str = ""  # 用了的 Skill 记在哪一步上：改完再问一遍的，自己不算走过，记在它改的那一步。不给就是自己
+
+
+def note_skills(s: Session, key: str, names: list[str]) -> None:
+    """key 这一步又用了这几个，以前记下的留着。那一步重走时跟着结果一起清掉。"""
+    if names:
+        row = opening_steps.read(s).get(key, {})
+        opening_steps.put(s, key, {**row, SKILLS: list(dict.fromkeys([*row.get(SKILLS, []), *names]))})
+
+
+def skills_used(done: dict[str, dict], asked: str = "") -> list[str]:
+    """问 asked 这一件时摆着的东西用了哪几个 Skill；不给就是整个开书用了的。"""
+    keys = _MADE_BY.get(asked, ()) if asked else STEPS
+    return list(dict.fromkeys(name for key in keys for name in done.get(key, {}).get(SKILLS, [])))
 
 
 def _nothing(s: Session) -> dict:
@@ -259,10 +295,11 @@ def _build(book: Book) -> Save:
         told += "".join(f"\n- {x['title']}{x['value']}" for x in book.done["five"].values())
         template = build.write(
             book.model_for(Task.WORLD),
-            book.background(),
+            joined(book.background(), book.sheet().about_hero()),
             told,
             kind_list,
             with_style=book.done[BASE]["choice"] == SCRATCH,
+            offer=book.offer(),
         )
     tags = {key: base.get(key, "") for key in ("genre", "power", "tone")}
     picks = {part: library.get(book.root, i) for part, i in early_mix(book.done).items()}
@@ -304,7 +341,8 @@ def _ideas(book: Book) -> Save:
 def _think(book: Book, **how) -> tuple[list[Option], str, Style | None]:
     """how 见 twist.think。选项的 id 是「大小:名字」，改设定时靠它知道要不要逐条过一遍。"""
     writer, reviewer = book.model_for(Task.WORLD), book.model_for(Task.REVIEW)
-    ideas, why, style = twist.think(writer, reviewer, book.background(), book.sheet().text(), **how)
+    now = book.sheet().text()
+    ideas, why, style = twist.think(writer, reviewer, book.background(), now, offer=book.offer(), **how)
     return [Option(x.told(), x.play, f"{x.size}:{x.name}") for x in ideas], why, style
 
 
@@ -335,7 +373,7 @@ def _rewrite(book: Book) -> Save:
     if wishes:
         size = ""
     world = (book.model_for(Task.WORLD), book.background(), book.sheet())
-    got = twist.rewrite(*world, changes, size, wishes, with_style=with_style)
+    got = twist.rewrite(*world, changes, size, wishes, with_style=with_style, offer=book.offer())
 
     def save(s: Session) -> dict:
         if got["style"]:
@@ -469,7 +507,7 @@ def _accept_world(book: Book) -> Save:
     if not wish and not wishes:
         return _accept(slot, sheet.WORLD)
     world = (book.model_for(Task.WORLD), book.background(), book.sheet())
-    got = twist.rewrite(*world, [wish] if wish else [], "", wishes)
+    got = twist.rewrite(*world, [wish] if wish else [], "", wishes, offer=book.offer())
 
     def change(s: Session) -> dict:
         if wish:
@@ -532,6 +570,7 @@ def _hero(book: Book) -> Save:
         said=book.said(),
         asked=_said_of_hero(book),
         usual=_usual_hero(book),
+        offer=book.offer(),
     )
     resorts = [twist.with_cost(x.does, x.cost) for x in cast.last_resorts]
     return lambda s: {**hero.save(s, cast, before=before), "last_resorts": resorts}
@@ -563,6 +602,7 @@ def _accept_hero(book: Book) -> Save:
             asked=_said_of_hero(book),
             usual=_usual_hero(book),
             wish=wish,
+            offer=book.offer(),
         )
 
         def rewrite(s: Session) -> dict:
@@ -667,9 +707,9 @@ WORKS = {
     "fix": Work("改有冲突的设定", "按选定的办法改了冲突的设定", _fix),
     "recheck": Work("再检查一遍", "改了互相冲突的设定", _recheck),
     "drop_leftover": Work("处理旧特化加的设定", "拿掉了旧特化加的设定", _drop_leftover),
-    "accept_world": Work("处理世界观的确认", "确认了整套世界观", _accept_world),
+    "accept_world": Work("处理世界观的确认", "确认了整套世界观", _accept_world, noted_in="rewrite"),
     "hero": Work("写主角", "写了主角和点名的人物", _hero),
-    "accept_hero": Work("处理主角的确认", "确认了主角", _accept_hero),
+    "accept_hero": Work("处理主角的确认", "确认了主角", _accept_hero, noted_in="hero"),
     "titles": Work("想书名", "", _titles),
     "name_book": Work("定书名", "定了书名", _name_book),
 }
@@ -703,7 +743,7 @@ def report(done: dict[str, dict]) -> dict:
     """到现在定了什么、为什么、改了哪几处，给确认卡和最后的交代用。
     decided [{title, value, by, why}]，by 同 asking；changed [{ref, name, note, mine}]，mine 是动了作者自己写的；
     clashes [{what, did}]；lines 存下的故事线候选；people 写了哪些人；
-    hero_kept 为真是世界改过，但主角他亲手动过，所以没有重写，要跟他说一声。"""
+    hero_kept 为真是世界改过，但主角他亲手动过，所以没有重写，要跟他说一声；skills 是用了哪几个 Skill。"""
     base, why = done.get(BASE), {"twist": done.get("ideas", {}).get("why", "")}
     asked = [{"title": _BASE_TITLE, "key": BASE, "value": base["value"], "by": base["by"]}] if base else []
     why[BASE] = base.get("why", "") if base else ""
@@ -728,4 +768,5 @@ def report(done: dict[str, dict]) -> dict:
         "lines": [x for w in works for x in w.get("lines", [])],
         "people": done.get("hero", {}).get("people", []),
         "hero_kept": done.get("hero", {}).get("kept", False),
+        "skills": skills_used(done),
     }

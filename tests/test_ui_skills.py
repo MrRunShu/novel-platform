@@ -1,6 +1,7 @@
 """写作 Skill 的页面：设置里装、写、改、删，聊天里打「/」指定，用完写一行小字。真服务加无头浏览器，模型是假的，不联网取 Skill。"""
 
 import json
+import threading
 import time
 
 import builders
@@ -9,8 +10,9 @@ import pytest
 import test_ui_app
 import ui_kit
 from skill_kit import install, main, pack
+from test_ui_first_time import settle_until
 
-from novel_platform.storage import chapterstore
+from novel_platform.storage import chapterstore, entries, kinds, novels
 
 start, teller = test_ui_app.start, test_ui_app.teller  # 两个夹具
 
@@ -79,7 +81,7 @@ def test_from_nothing_to_writing_changing_and_removing_one(app):
     dialog.get_by_role("heading", name="打的时候").wait_for()
     app.shot("Skill_看全文")
     pick = dialog.locator(".sk-pick__btn")
-    assert pick.inner_text() == "未分类"
+    page.wait_for_function("document.querySelector('.sk-pick__btn').innerText === '未分类'")  # AI 没归出来
     pick.click()
     app.shot("Skill_换分类")
     assert app.scan() == []
@@ -648,3 +650,228 @@ def test_making_a_category_that_is_there_already_just_closes_the_menu(app):
     page.keyboard.press("Enter")
     dialog.locator(".sk-err").get_by_text("不能当分类的名字").wait_for()
     app.problems.clear()
+
+
+# ---- 清单上直接改分类、AI 归类、每一列对齐 ----
+
+LEFTS = """(selector) => [...new Set([...document.querySelectorAll(selector)].map((e) => {
+  const range = document.createRange();
+  range.selectNodeContents(e);
+  return Math.round(range.getBoundingClientRect().left);
+}))]"""
+
+
+def chip(dialog, name: str):
+    return dialog.locator(".sk-row", has_text=name).locator(".sk-pick__btn")
+
+
+SHOWS = """([name, category]) => [...document.querySelectorAll(".sk-row")]
+  .some((r) => r.innerText.includes(name) && r.querySelector(".sk-pick__btn")?.innerText === category)"""
+
+
+def shows(page, name: str, category: str) -> None:
+    page.wait_for_function(SHOWS, arg=[name, category])
+
+
+def test_what_was_added_without_a_category_is_sorted_and_the_page_follows(app):
+    dialog = open_skills(app)
+    write(app, dialog, "御剑", "写仙侠里的打斗", "一剑一句")
+    app.button("保存", dialog).click()
+    shows(app.page, "御剑", "仙侠")
+    app.shot("Skill_AI归好类")
+    # 一包好几个的：装过的那一行也写着归到了哪，能改
+    app.button("添加", dialog).click()
+    data = pack({"a/SKILL.md": main("听雪", "写诗词的时候"), "b/SKILL.md": main("观火")})
+    choose(app, dialog, ("一包.zip", data))
+    app.button("添加听雪", dialog).click()
+    shows(app.page, "听雪", "诗词")
+    app.shot("Skill_好几个_装了一个")
+    assert app.scan() == []
+    chip(dialog, "听雪").click()
+    dialog.get_by_role("option", name="玄幻").click()
+    shows(app.page, "听雪", "玄幻")
+    assert {x["name"]: x["category"] for x in app.svc.skills.listing()} == {"御剑": "仙侠", "听雪": "玄幻"}
+
+
+def test_while_it_is_being_sorted_he_can_pick_himself(app, monkeypatch):
+    gate = threading.Event()
+    real = fake_app.reply_for
+    monkeypatch.setattr(
+        fake_app, "reply_for", lambda role, user: (role != "skill_category" or gate.wait(20)) and real(role, user)
+    )
+    dialog = open_skills(app)
+    write(app, dialog, "御剑", "写仙侠里的打斗", "一剑一句")
+    app.button("保存", dialog).click()
+    shows(app.page, "御剑", "归类中…")
+    app.shot("Skill_归类中")
+    chip(dialog, "御剑").click()
+    dialog.get_by_role("option", name="玄幻").click()
+    shows(app.page, "御剑", "玄幻")
+    gate.set()
+    app.page.wait_for_timeout(1500)
+    assert app.svc.skills.listing()[0]["category"] == "玄幻" and chip(dialog, "御剑").inner_text() == "玄幻"
+
+
+def in_window(page) -> bool:
+    """菜单整个露在窗口里，最上面那层就是它。"""
+    return page.evaluate("""() => {
+      const menu = document.querySelector(".sk-menu--pick");
+      const r = menu.getBoundingClientRect();
+      const corners = [[r.left + 6, r.top + 20], [r.right - 6, r.top + 20], [r.left + 6, r.bottom - 20], [r.right - 6, r.bottom - 20]];
+      return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth && r.height > 150
+        && corners.every(([x, y]) => menu.contains(document.elementFromPoint(x, y)));
+    }""")
+
+
+def test_the_category_is_changed_right_on_the_row(app):
+    for n in range(12):
+        made = install(app.svc, f"写法{n}")
+        app.svc.skills.edit(made["id"], category="玄幻" if n == 3 else "给第二本书准备的" if n == 4 else "")
+    page, dialog = app.page, open_skills(app)
+    shows(page, "写法0", "未分类")
+    app.shot("Skill_清单_行上改分类")
+    assert app.scan() == []
+    last = chip(dialog, "写法11")
+    last.hover()
+    assert "点击更换分类" in last.get_attribute("title")
+    for size in ({"width": 1600, "height": 1000}, {"width": 820, "height": 520}):
+        page.set_viewport_size(size)
+        for name in ("写法0", "写法5", "写法11"):
+            chip(dialog, name).scroll_into_view_if_needed()
+            chip(dialog, name).click()
+            assert in_window(page), (size, name)
+            app.shot(f"Skill_行上的菜单_{size['width']}_{name}")
+            page.keyboard.press("Escape")
+            assert not dialog.locator(".sk-menu").count()
+    page.set_viewport_size({"width": 1600, "height": 1000})
+    assert dialog.locator(".sk-title").count() == 0  # 没有连带点开那一行
+
+    # 键盘：回车打开、上下挑、回车定，焦点还在这一行上
+    last.focus()
+    page.keyboard.press("Enter")
+    page.keyboard.press("ArrowUp")
+    page.keyboard.press("Enter")
+    page.wait_for_function("document.activeElement.classList.contains('sk-pick__btn')")
+    assert app.svc.skills.listing()[11]["category"] == "给第二本书准备的"
+
+    # 正看着这一类：换走一个说一声去了哪；空了就回到全部
+    app.button("玄幻", dialog).click()
+    assert names(dialog) == ["写法3"]
+    shows(page, "写法3", "玄幻")
+    chip(dialog, "写法3").click()
+    dialog.get_by_label("新建分类").fill("我的文风")
+    page.keyboard.press("Enter")
+    said(dialog, "「写法3」已移到「我的文风」")
+    app.shot("Skill_换走以后")
+    assert len(names(dialog)) == 12
+    shows(page, "写法3", "我的文风")
+
+    # 没存成：说清原因，还是原来那一类
+    chip(dialog, "写法5").click()
+    dialog.get_by_label("新建分类").fill("全部")
+    page.keyboard.press("Enter")
+    dialog.locator(".sk-err").get_by_text("不能当分类的名字").wait_for()
+    shows(page, "写法5", "未分类")
+    app.problems.clear()
+
+
+@pytest.mark.parametrize("width", sorted(ui_kit.SIZES))
+def test_every_column_lines_up(start, width):
+    app = start(width)
+    app.go("/")
+    page, dialog = app.page, open_skills(app)
+    app.button("添加对白", dialog).click()
+    said(dialog, "已添加「对白」")
+    dialog.locator(".sk-row__done").wait_for()
+    app.shot("Skill_推荐_对齐")
+    assert len(page.evaluate(LEFTS, ".sk-row small")) == 1
+    assert len(page.evaluate(LEFTS, ".sk-row__act > *")) == 1
+    assert not dialog.locator(".sk-row .sk-pick__btn").count()  # 推荐的只是字，不能点
+    long = "(e, i) => i % 3 || (e.textContent = '一个特别特别长的分类名字')"
+    page.evaluate(f"document.querySelectorAll('.sk-row small').forEach({long})")
+    assert len(page.evaluate(LEFTS, ".sk-row small")) == 1
+    assert page.evaluate("[...document.querySelectorAll('.sk-row small')].every((e) => e.offsetWidth <= 110)")
+    data = pack({"a/SKILL.md": main("听雪"), "b/SKILL.md": main("观火"), "c/SKILL.md": main("没写", when="")})
+    choose(app, dialog, ("一包.zip", data))
+    app.button("添加听雪", dialog).click()
+    dialog.locator(".sk-row__done").wait_for()
+    app.shot("Skill_好几个_对齐")
+    assert len(page.evaluate(LEFTS, ".sk-row__act > *")) == 1
+    app.button("‹ 全部 Skill", dialog).click()
+    shows(page, "听雪", "未分类")
+    chips = dialog.locator(".sk-row .sk-pick__btn")
+    assert len({round(x.bounding_box()["x"]) for x in chips.all()}) == 1
+
+
+# ---- 开书 ----
+
+
+def test_the_cards_of_a_new_book_say_which_were_used(start):
+    app = start(1600)
+    install(app.svc, "打斗节奏", "写打斗的时候")
+    app.new_book("捡破烂的")
+    app.page.get_by_text("使用", exact=True).first.click()
+    settle_until(app, "想在哪一处和别人不一样")
+    assert not app.leaf.locator(".ui-skills").count()
+    app.say("/打斗节奏 主角专捡别人不要的")
+    settle_until(app, "整套世界观这样定")
+    used = app.leaf.locator(".ui-skills")
+    assert used.inner_text() == "用了 Skill：打斗节奏"
+    app.shot("开书_世界_用了")
+    assert app.scan() == []
+    app.page.reload()
+    used.wait_for()
+    assert used.inner_text() == "用了 Skill：打斗节奏"
+    settle_until(app, "主角这样写")
+    assert not app.leaf.locator(".ui-skills").count()  # 写主角时没用
+    done = app.report("世界观和主角都定好了")
+    app.settle(done)
+    assert done.locator(".ui-skills").inner_text() == "用了 Skill：打斗节奏"
+    app.shot("开书_交代_用了")
+
+
+# ---- 历史按时间排 ----
+
+
+def test_history_goes_by_time_and_he_can_move_one(start):
+    app = start(1600)
+    nid = builders.book(app.svc.root, "送货")
+    with novels.session(app.svc.root, nid) as s:
+        for name, when in (
+            ("井枯了", "十年前"),
+            ("王死了", "三年前的冬天"),
+            ("开国", "天元元年"),
+            ("众神", "很久以前"),
+        ):
+            entries.create(s, kinds.HISTORY, name, intro=f"{name}的那一回", happened=when, rules=["一条规则"])
+    app.go(f"/n/{nid}/world")
+    page = app.page
+    app.button("历史", exact=False).first.click()
+    cards = page.locator(".wp-era .wp-cname")
+    page.locator(".wp-moves").first.wait_for()
+    assert cards.all_inner_texts() == ["众神", "井枯了", "王死了", "开国"]
+    assert not app.button("按时间排好").count()
+    app.shot("历史_顺的")
+    assert app.scan() == []
+
+    def order(*wanted):
+        page.wait_for_function(
+            "(w) => [...document.querySelectorAll('.wp-era .wp-cname')].map((e) => e.innerText).join() === w",
+            arg=",".join(wanted),
+        )
+
+    assert app.button("把「众神」往前挪").is_disabled() and app.button("把「开国」往后挪").is_disabled()
+    app.button("把「王死了」往前挪").focus()
+    page.keyboard.press("Enter")
+    order("众神", "王死了", "井枯了", "开国")
+    page.wait_for_function("document.activeElement.getAttribute('aria-label') === '把「王死了」往前挪'")
+    page.keyboard.press("Enter")
+    order("王死了", "众神", "井枯了", "开国")
+    app.button("按时间排好").click()
+    order("众神", "井枯了", "王死了", "开国")
+    app.button("按时间排好").wait_for(state="detached")
+    app.button("把「王死了」往前挪").click()
+    order("众神", "王死了", "井枯了", "开国")
+    app.button("按时间排好").wait_for()
+    app.shot("历史_挪过")
+    assert app.scan() == []

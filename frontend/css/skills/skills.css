@@ -43,11 +43,14 @@
 .sk-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sk-row__text b { font-size: var(--ui-fs-14); }
 .sk-row__text span, .sk-row small { font-size: var(--ui-fs-12-5); color: var(--ui-muted); }
-.sk-row small { flex: none; max-width: 110px; }
+/* 分类、右边那一格都定宽：每一行的字长短不一，也上下对齐 */
+.sk-row small { flex: none; width: 110px; }
+.sk-row__cat { flex: none; width: 118px; }
+.sk-row__act { flex: none; display: flex; align-items: center; width: 64px; margin: 0 8px 0 4px; }
 .sk-row--off b { color: var(--ui-muted); font-weight: 400; }
-.sk-row > .sk-switch { margin-right: 8px; }
-.sk-row > .ui-lk, .sk-row__done { margin-right: 10px; }
-.sk-row__done { flex: none; padding: 0 12px; font-size: var(--ui-fs-13); font-style: normal; color: var(--ui-muted); }
+.sk-row__act .sk-switch { margin-left: auto; }
+.sk-row__act .ui-lk, .sk-row__done { padding: 0 8px; }
+.sk-row__done { flex: none; white-space: nowrap; font-size: var(--ui-fs-13); font-style: normal; color: var(--ui-muted); }
 .sk-none { padding: 18px; font-size: var(--ui-fs-13); color: var(--ui-muted); }
 .sk-found { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
 .sk-found > * { flex: none; }
@@ -72,7 +75,7 @@
 .ui-root .sk-cat--on, .ui-root .sk-cat--on:hover { background: #E3EDE6; color: var(--ui-deep-ink); font-weight: 700; }
 .sk-cat--more { display: inline-flex; align-items: center; gap: 5px; }
 .sk-menu { position: absolute; z-index: var(--ui-z-sticky); top: calc(100% + 2px); right: 3px; width: 220px; max-height: 392px; box-sizing: border-box; display: flex; flex-direction: column; padding: 6px; border: 1px solid var(--ui-line); border-radius: var(--ui-r-16); background: var(--ui-surface); box-shadow: 0 16px 40px rgba(31, 42, 36, 0.18); animation: sk-in 0.16s ease-out; }
-.sk-menu--pick { top: calc(100% + 6px); right: 0; }
+.sk-menu--pick { position: fixed; }
 @keyframes sk-in { from { opacity: 0; transform: translateY(-4px); } }
 .sk-menu__list { min-height: 0; overflow-y: auto; }
 .sk-menu__opt { width: 100%; min-height: 35px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 0; border-radius: var(--ui-r-10); background: transparent; text-align: left; cursor: pointer; }
@@ -87,6 +90,11 @@
 .sk-pick__btn { width: 100%; min-height: 42px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px; border: 1px solid var(--ui-dashed); border-radius: var(--ui-r-12); background: var(--ui-surface); text-align: left; cursor: pointer; }
 .sk-pick__btn:hover, .sk-pick__btn--open { border-color: var(--ui-mid-green); }
 .sk-pick__btn--none span { color: var(--ui-muted); }
+.sk-pick--chip { display: flex; }
+.sk-pick--chip .sk-pick__btn { width: auto; max-width: 100%; min-height: 32px; gap: 5px; padding: 0 9px 0 11px; border-color: var(--ui-line); border-radius: var(--ui-r-pill); }
+.ui-root .sk-pick--chip .sk-pick__btn { font-size: var(--ui-fs-12-5); color: var(--ui-ink-2); }
+.sk-pick--chip .sk-pick__btn svg { flex: none; }
+.ui-root .sk-pick--chip .sk-pick__btn:hover:not(:disabled), .ui-root .sk-pick--chip .sk-pick__btn--open { border-color: var(--ui-mid-green); background: var(--ui-soft); color: var(--ui-deep); }
 
 /* 添加的三格 */
 .sk-ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }

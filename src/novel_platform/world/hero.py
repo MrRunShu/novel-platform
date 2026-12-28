@@ -13,10 +13,11 @@ from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import characters, ids, kinds, setting_changes, setting_edit, setting_fields, setting_text
 from novel_platform.storage.models import Character, PersonItem
 from novel_platform.storage.setting_fields import Name
-from novel_platform.world.build import BLOCK
+from novel_platform.userskills.offer import Offer
+from novel_platform.world.build import BLOCK, create
 from novel_platform.world.sheet import Sheet
 
-_LEAD = "主角"
+_LEAD = setting_fields.TIERS[-1]
 _NAMED = "次要人物"  # 作者开书时点了名的别的人
 _BY_HAND = (
     "name",
@@ -51,6 +52,11 @@ class _Edge(Reply):
     entry: str = ""
 
 
+class _Thing(Reply):
+    name: Name
+    note: str = ""
+
+
 class _Hero(_Person):
     tags: list[Name] = Field([])
     manner: str = ""
@@ -58,6 +64,7 @@ class _Hero(_Person):
     stance: str = ""
     abilities: list[_Ability] = Field([])
     edges: list[_Edge] = Field([])
+    things: list[_Thing] = Field([])
     secret: str = ""
     told: list[str] = Field([])
 
@@ -82,6 +89,7 @@ def write(
     asked: str = "",
     usual: str = "",
     wish: str = "",
+    offer: Offer | None = None,
 ) -> Cast:
     """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。said 是作者说过的话，
     别的人要在里面找得到原话才算他提过，找不到的不收；asked 是问他想要什么样的主角时他答的；usual 是这类书的主角通常是谁；
@@ -129,7 +137,7 @@ def write(
         text += f"\n\n## 这类书的主角通常是谁\n{usual}"
     if wish:
         text += f"\n\n## 作者看过主角，说要改\n{wish}\n照他说的改，没说到的保持原样。"
-    cast = ask(model, "hero", text, parse, format_retries=1, block=BLOCK)
+    cast = create(model, "hero", text, parse, offer)
     cast.others = [p for p in cast.others if original(p.words, f"{said}\n{asked}\n{wish}")]
     return cast
 
@@ -142,7 +150,7 @@ def save(s: Session, cast: Cast, *, before: dict | None = None, wish: str = "") 
     here = {p.name: p for p in s.scalars(select(Character).where(Character.state != setting_fields.REJECTED))}
     lead = find(s, before) or next((p for p in here.values() if p.tier == _LEAD), None) or here.get(cast.hero.name)
     wrote = before["wrote"] if before and find(s, before) else {}
-    cells = cast.hero.model_dump(exclude={"abilities", "edges", "faction", "told"}) | {
+    cells = cast.hero.model_dump(exclude={"abilities", "edges", "things", "faction", "told"}) | {
         "main": cast.hero.faction or None,
         "tier": _LEAD,
     }
@@ -169,7 +177,7 @@ def save(s: Session, cast: Cast, *, before: dict | None = None, wish: str = "") 
 
 
 def _write_items(s: Session, person_id: str, hero: _Hero) -> None:
-    """能力和金手指。上一次 AI 写的换掉，作者加的、改过的留着。"""
+    """能力、金手指和随身的东西。上一次 AI 写的换掉，作者加的、改过的留着。"""
     for item in s.scalars(select(PersonItem).where(PersonItem.person_id == person_id, PersonItem.mine == "")).all():
         if item.column in (setting_fields.ABILITY, setting_fields.RESOURCE):
             s.delete(item)
@@ -186,6 +194,10 @@ def _write_items(s: Session, person_id: str, hero: _Hero) -> None:
             characters.add_item(
                 s, person_id, setting_fields.RESOURCE, x.name, note=x.limit, link=x.entry or None, **first
             )
+            has.add(x.name)
+    for x in hero.things:
+        if x.name not in has:
+            characters.add_item(s, person_id, setting_fields.RESOURCE, x.name, note=x.note, **first)
             has.add(x.name)
 
 

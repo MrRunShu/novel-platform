@@ -32,6 +32,7 @@ from novel_platform.storage import (
     state,
 )
 from novel_platform.userskills import chosen
+from novel_platform.userskills.sorting import Sorter
 from novel_platform.userskills.store import FOLDER, Shelf
 from novel_platform.world import blend, opening
 from novel_platform.writing import reviewing, rework, write_chapter
@@ -44,9 +45,12 @@ class Service:
         """skills 是作者装的 Skill，全软件一份，运行时一定给；测试不给，就放在这批书旁边，碰不到用户的那一份。"""
         self.root = Path(root)
         self.skills = skills or Shelf(self.root / FOLDER)
+        self.sorter = Sorter(self.skills, lambda: self.models.get(Task.CHAT))
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
-        self.opening = opening.Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
+        self.opening = opening.Opening(
+            self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"), self.skills
+        )
         self.blending = blend.Blending(
             self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
         )

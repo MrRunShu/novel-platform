@@ -51,7 +51,9 @@ def test_an_empty_card_is_pushed_to_its_ending(tale, mode):
     assert t.route.affected() == {}
     assert t.look["aims"]["recap"] == "岑野是个摆渡的\n\n他过了江。"
     assert t.account["steps"] == list(range(1, 13))
-    assert t.teller.count("deduce_think", "deduce_result", "review_step") == 25  # 每步想和写两次，只有说到了的那一步再单独看一次
+    assert (
+        t.teller.count("deduce_think", "deduce_result", "review_step") == 25
+    )  # 每步想和写两次，只有说到了的那一步再单独看一次
 
 
 def test_pushing_needs_an_opening_an_ending_and_a_pace(tale):
@@ -300,10 +302,7 @@ def test_never_asking_takes_everything_in_and_accounts_for_it(tale):
     assert t.settings() == {"岑野": False, "老葛": False, "路引": False}
     assert t.account["kept"] == ["老葛", "路引", "爹的下落"]
     assert [(x["n"], x["choice"]) for x in t.account["picked"]] == [(3, "绕路")]
-    assert (
-        t.account["text"]
-        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落。"
-    )
+    assert t.account["text"] == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落。"
 
 
 @pytest.mark.parametrize("n", [1, 2])
@@ -393,7 +392,13 @@ def test_a_foreseeable_event_is_rethought_once_or_only_marked(tale):
 
 def test_a_result_that_does_not_follow_is_rewritten_once(tale):
     wrong = {"问题": [fault("第1步的结果", "和选择没关系", 哪一问="结果")]}
-    t = tale({("review_step", 1): [wrong], ("deduce_result", 1): [outcome("第1步的结果", 到了=True), outcome("船家点头", 到了=True)]}, ends_at=1)
+    t = tale(
+        {
+            ("review_step", 1): [wrong],
+            ("deduce_result", 1): [outcome("第1步的结果", 到了=True), outcome("船家点头", 到了=True)],
+        },
+        ends_at=1,
+    )
     t.push(steps=1)
     assert t.steps[0]["result"] == "船家点头"
     assert "和选择没关系" in t.teller.heard("deduce_result", 1)

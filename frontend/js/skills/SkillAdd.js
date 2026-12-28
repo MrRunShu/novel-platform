@@ -1,8 +1,9 @@
-import { nextTick, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { COMMON } from "../labels/base.js";
 import { SKILLS } from "../labels/skills.js";
 import { useTask } from "../ui/index.js";
-import { named } from "./model.js";
+import CategoryPick from "./CategoryPick.js";
+import { choices, named } from "./model.js";
 import Recommended from "./Recommended.js";
 import SkillRow from "./SkillRow.js";
 
@@ -18,16 +19,17 @@ const Icon = {
 };
 
 // 添加：选文件、贴链接、自己写。读出来只有一个就直接看它的全文，好几个就列在下面；读不了的写清原因。没在看读出来的那几个时，下面是推荐。
-// state 是 { linking 正在贴链接, url, looked 读出来的那一份, done 其中装过的第几个, category 推荐正看着哪一类 }，去看了全文再回来还在。
+// state 是 { linking 正在贴链接, url, looked 读出来的那一份, done 其中装过的 { 第几个: 装好以后的 id }, category 推荐正看着哪一类 }，去看了全文再回来还在。
 export default {
-  components: { Icon, Recommended, SkillRow },
+  components: { CategoryPick, Icon, Recommended, SkillRow },
   props: {
     state: { type: Object, required: true },
     shelf: { type: Object, required: true }, // 见 app/skills.js 的 skills.data
     look: { type: Function, required: true }, // 见 app/skills.js
     install: { type: Function, required: true }, // (读出来的那一份, 其中的这一个) => Promise
+    saving: { type: Set, required: true }, // 见 SkillList.js
   },
-  emits: ["open", "write"],
+  emits: ["open", "write", "sort"],
   setup(props, { emit }) {
     const { busy, error, run, clear } = useTask();
     const url = ref(null);
@@ -44,7 +46,7 @@ export default {
         }
       }, "read");
       if (!seen || mine !== turn) return;
-      Object.assign(props.state, { looked: seen, done: [] });
+      Object.assign(props.state, { looked: seen, done: {} });
       if (seen.found.length === 1 && !seen.bad.length) emit("open", seen, seen.found[0]);
     }
     function onFiles(e) {
@@ -67,13 +69,15 @@ export default {
     }
     const readLink = () => props.state.url.trim() && busy.value !== "read" && read({ url: props.state.url.trim() });
     const onEnter = (e) => !e.isComposing && e.keyCode !== 229 && readLink();
+    const options = computed(() => choices(props.shelf));
+    const added = (found) => props.shelf.skills.find((x) => x.id === props.state.done[found.n]); // 装好以后的样子
     // 要他看着改、会换掉原来的，都先去看全文，不在这里一下装上
     const ready = (found) => found.when && !found.notes.length && !named(props.shelf.skills, found.name);
     const put = (found) => run(() => props.install(props.state.looked, found), "add");
     // 推荐的也先读一遍，和选文件是同一条路
     const openPack = ({ id }) => run(async () => props.look({ recommended: id }).then((seen) => emit("open", seen, seen.found[0])), "open");
     const addPack = ({ id }) => run(async () => props.look({ recommended: id }).then((seen) => props.install(seen, seen.found[0])), "add");
-    return { busy, error, url, linkButton, onFiles, openLink, closeLink, readLink, onEnter, ready, put, openPack, addPack, COMMON, SKILLS };
+    return { busy, error, url, linkButton, onFiles, openLink, closeLink, readLink, onEnter, ready, options, added, put, openPack, addPack, COMMON, SKILLS };
   },
   template: `
     <div class="sk-body">
@@ -96,7 +100,8 @@ export default {
         <div class="sk-f"><span class="sk-f__label">{{ SKILLS.found(state.looked.found.length) }}</span>
           <div class="sk-list">
             <SkillRow v-for="f in state.looked.found" :key="f.n" :skill="f" @open="$emit('open', state.looked, f)">
-              <em v-if="state.done.includes(f.n)" class="sk-row__done">{{ SKILLS.added }}</em>
+              <template v-if="added(f)" #category><CategoryPick chip :name="added(f).name" :options="options" :model-value="added(f).category" :sorting="shelf.sorting.includes(added(f).id)" :busy="saving.has(added(f).id)" @update:model-value="$emit('sort', added(f), $event)" /></template>
+              <em v-if="f.n in state.done" class="sk-row__done">{{ SKILLS.added }}</em>
               <button v-else-if="ready(f)" type="button" class="ui-lk ui-lk--s" :disabled="!!busy" :aria-label="SKILLS.add + f.name" @click="put(f)">{{ SKILLS.add }}</button>
               <button v-else type="button" class="ui-lk ui-lk--s" :aria-label="SKILLS.open + f.name" @click="$emit('open', state.looked, f)">{{ SKILLS.open }}</button></SkillRow></div></div>
         <div v-if="state.looked.bad.length" class="sk-f"><span class="sk-f__label">{{ SKILLS.bad(state.looked.bad.length) }}</span>

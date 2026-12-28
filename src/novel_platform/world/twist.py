@@ -10,13 +10,14 @@ from pydantic import Field
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask, load_prompt
-from novel_platform.llm.context import bulleted
+from novel_platform.llm.context import bulleted, joined
 from novel_platform.llm.parsing import Reply, read_reply, validate
 from novel_platform.skills import library as skill_library
 from novel_platform.skills import retrieve
 from novel_platform.storage.book_style import Style
+from novel_platform.userskills.offer import Offer
 from novel_platform.world import sheet
-from novel_platform.world.build import BLOCK, need_style
+from novel_platform.world.build import BLOCK, create, need_style
 from novel_platform.world.sheet import Op, PowerSystem, Sheet
 
 _log = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ def think(
     *,
     refused: list[str] = (),
     with_style: bool = False,
+    offer: Offer | None = None,
 ) -> tuple[list[Idea], str, Style | None]:
     """想几个点子，返回 (筛过的，最推荐的排第一；为什么推荐它；写法)。with_style：顺带猜这本书的写法，不要就是 None。refused 是作者不要的。怎么想都筛不过时是空的。"""
     query = retrieve.make_query("给网络小说想一个新鲜的点子", fields=[("这本书", background)])
@@ -85,7 +87,7 @@ def think(
     bad, good, why, style = [f"{x}（作者不要）" for x in refused], [], "", None
     for _ in range(2):
         text = material + (f"\n\n## 不行的\n{bulleted(bad)}" if bad else "")
-        found = ask(writer, "twist_ideas", text, parse, format_retries=1, block=BLOCK)
+        found = create(writer, "twist_ideas", text, parse, offer)
         style = style or found.style
         numbered = {f"i{n}": idea for n, idea in enumerate(found.ideas, 1)}
         review = _review(reviewer, background, numbered)
@@ -151,6 +153,7 @@ def rewrite(
     wishes: list[str] = (),
     *,
     with_style: bool = False,
+    offer: Offer | None = None,
 ) -> dict:
     """把 changes（作者定下的几处改动）落到设定里，返回 {ops, systems, style}，ops 交给 sheet.apply。
     wishes 是他写在「想要」里的：设定里已经有的、和世界无关的不用动，所以只有它们时可以一处都不改。
@@ -175,17 +178,16 @@ def rewrite(
             style = None
         return {"ops": ops, "systems": stored, "style": style}
 
-    text = "\n\n".join(
-        (
-            background,
-            f"## 现在的设定\n{now.text()}",
-            f"## 类别\n{'、'.join(now.kinds)}",
-            f"## 作者定了要改的\n{bulleted(changes, '没有')}",
-            f"## 作者还想要的\n{bulleted(wishes, '没有')}",
-            f"## 改多大\n{size or '由你判断'}",
-        )
+    text = joined(
+        background,
+        now.about_hero(),
+        f"## 现在的设定\n{now.text()}",
+        f"## 类别\n{'、'.join(now.kinds)}",
+        f"## 作者定了要改的\n{bulleted(changes, '没有')}",
+        f"## 作者还想要的\n{bulleted(wishes, '没有')}",
+        f"## 改多大\n{size or '由你判断'}",
     )
     if with_style:
         text += "\n\n" + load_prompt("book_style")
     first, last = partial(parse, lenient=False), partial(parse, lenient=True)
-    return ask(model, "world_rewrite", text, first, format_retries=1, lenient=last, block=BLOCK)
+    return create(model, "world_rewrite", text, first, offer, lenient=last)

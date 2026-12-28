@@ -433,7 +433,9 @@ def test_writing_can_be_left_found_again_and_stopped_half_way(start, monkeypatch
     app.shot("重写_先问")
     app.button("取消", asked).click()
     asked.wait_for(state="detached")
-    assert page.locator("textarea.cp-brief__text").input_value() == "他把箱子扔进河里。" and page.evaluate(read) == before
+    assert (
+        page.locator("textarea.cp-brief__text").input_value() == "他把箱子扔进河里。" and page.evaluate(read) == before
+    )
     assert page.locator(".cp-brief [role=alert]").count() == 0
     app.button("按此重写正文").click()
     app.button("重写", asked).click()

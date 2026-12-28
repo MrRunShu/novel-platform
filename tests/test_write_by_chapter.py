@@ -1,6 +1,5 @@
 """一章一章写的写章这一半：章纲开写时才照章上的点写，写完记下插曲、伏笔、谁想要什么，阶段写没写完看作者定的。模型一律是假的。"""
 
-
 import builders
 import pytest
 from conftest import REVIEWED, UPDATE, FakeChat, outline_reply, reviewed, slip, update_reply

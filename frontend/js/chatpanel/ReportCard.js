@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
-import { Glyph } from "../ui/index.js";
+import { Glyph, SkillsUsed } from "../ui/index.js";
 import { REPORT, ROW } from "./labels.js";
 import { useRowAction, usePanel } from "./panelContext.js";
 
@@ -41,7 +41,7 @@ const Section = {
 // latest：是不是最近的一份；working：有活在跑，或者断在半路。最近的一份摊开，开始新活就自动收成一行，以后不再自己弹开。
 // 「下一步」只有最近的一份、闲着的时候才给；按钮还要和现在的下一步是同一件：写着「定第 4 章」，点了就得是定第 4 章
 export default {
-  components: { Glyph, Section },
+  components: { Glyph, Section, SkillsUsed },
   props: { row: { type: Object, required: true }, latest: Boolean, working: Boolean },
   setup(props) {
     const current = computed(() => props.latest && !props.working);
@@ -68,6 +68,7 @@ export default {
       <button type="button" class="ch-rp__head" aria-expanded="true" @click="open = false"><span>{{ row.title }}</span><Glyph name="down" class="ch-cv ch-cv--up" /></button>
       <div v-if="row.body || row.link" class="ch-rp__body">{{ row.body }}<button v-if="row.link" type="button" class="ch-x ch-x--go" @click="go(row.link)">{{ COMMON.see }}</button></div>
       <Section v-for="s in row.sections" :key="s.kind" :section="s" />
+      <SkillsUsed :names="row.skills" />
       <div v-if="current && row.next && (doable || !row.next.action)" class="ch-sec ch-sec--next">
         <span class="ch-sec__label">{{ COMMON.nextStep }}</span>
         <div v-if="row.next.text" class="ch-sec__row"><span class="ch-sec__text">{{ row.next.text }}</span>

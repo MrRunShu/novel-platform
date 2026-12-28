@@ -12,6 +12,7 @@ export default {
   props: {
     skill: { type: Object, required: true }, // 清单里的一项
     categories: { type: Array, required: true }, // 能选的分类
+    sorting: Boolean, // AI 正在给它归类
     actions: { type: Object, required: true }, // 见 app/skills.js
     remove: { type: Function, required: true }, // () => Promise
   },
@@ -23,7 +24,7 @@ export default {
     watch(() => props.skill.id, read, { immediate: true });
 
     const task = useTask(); // 换分类、开关、删，一次一件
-    const setCategory = (category) => task.run(() => props.actions.edit(props.skill.id, { category: category === SKILLS.noCategory ? "" : category }));
+    const setCategory = (category) => task.run(() => props.actions.sort(props.skill.id, category));
     const turn = (on) => task.run(() => props.actions.turn(props.skill.id, on));
     const line = ref(null);
     const asking = ref(false);
@@ -43,6 +44,6 @@ export default {
         <template v-else><button type="button" class="ui-lk ui-lk--s" :disabled="!ready" @click="$emit('edit', whole)">{{ COMMON.edit }}</button><button type="button" class="ui-lk ui-lk--s ui-lk--gray" @click="ask(true)">{{ COMMON.remove }}</button><SkillSwitch :skill="skill" :busy="!!busy" @turn="turn" /></template></div>
       <div v-if="error" class="sk-err" role="alert">{{ error }}</div>
       <StateBlock v-if="!ready" :kind="wrong ? 'error' : 'loading'" :text="wrong" @retry="read" />
-      <SkillText v-else :skill="whole" :read-file="readFile"><template #category><div class="sk-f"><span class="sk-f__label">{{ SKILLS.category }}</span><CategoryPick :options="categories" :model-value="skill.category" :busy="!!busy" @update:model-value="setCategory" /></div></template></SkillText>
+      <SkillText v-else :skill="whole" :read-file="readFile"><template #category><div class="sk-f"><span class="sk-f__label">{{ SKILLS.category }}</span><CategoryPick :options="categories" :model-value="skill.category" :sorting="sorting" :busy="!!busy" @update:model-value="setCategory" /></div></template></SkillText>
     </div>`,
 };

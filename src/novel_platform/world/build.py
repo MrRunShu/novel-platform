@@ -1,6 +1,8 @@
 """世界的底子：从模板铺，或者照作者的话现写；从别的模板换几类；替作者想那几件没想好的事。"""
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import Field
@@ -10,17 +12,51 @@ from sqlalchemy.orm import Session
 from novel_platform.asking import Option
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.client import ask, load_prompt
+from novel_platform.llm.context import joined
 from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import abilities, entries, ids, kinds, novels, setting_edit, setting_fields
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.models import Character, Entry
 from novel_platform.storage.setting_fields import PENDING, REJECTED
+from novel_platform.userskills.offer import Offer
 from novel_platform.world import library, sheet
 from novel_platform.world.library import Template, TemplateEntry
+from novel_platform.world.plain import english_in
 from novel_platform.world.sheet import PowerItem, PowerSystem
 
 BLOCK = "开书"  # 用量统计里算在这一块
 POWERS = "力量体系"  # 和九类并排的那一行叫什么
+
+
+def create(
+    model: BaseChatModel,
+    role: str,
+    text: str,
+    parse: Callable[[str], Any],
+    offer: Offer | None = None,
+    lenient: Callable[[str], Any] | None = None,
+) -> Any:
+    """开书里往书里写东西的那几次提问：带上作者装的 Skill（不给 offer 就不带），不合格的重问一次，lenient 同 ask。
+    中文里夹了英文单词的也请它改一次；没改好、改坏了，都用合格的那一份，不为这个卡住。"""
+    asked_again, usable = False, []
+
+    def read(reply: str) -> Any:
+        nonlocal asked_again
+        last, asked_again = asked_again, True
+        try:
+            made = (lenient or parse)(reply) if last else parse(reply)
+        except AgentOutputError:
+            if usable:
+                return usable[0]
+            raise
+        if not last and (odd := english_in(reply, text)):
+            usable.append(made)
+            raise AgentOutputError(f"中文里夹了英文单词：{'、'.join(odd)}。都换成中文")
+        return made
+
+    skills = {"tools": offer.tools(), "looked": offer.again} if offer else {}
+    sent = joined(offer.section(), text) if offer else text
+    return ask(model, role, sent, read, format_retries=1, block=BLOCK, **skills)
 
 
 class _Match(Reply):
@@ -252,6 +288,7 @@ def write(
     with_style: bool = False,
     agreed: dict[str, list[str]] | None = None,
     ladder: list[str] = (),
+    offer: Offer | None = None,
 ) -> Template:
     """照 wanted（要写成什么样）写出这几类，和模板同一种形状，交给 lay 铺。
     known 是书里会有的别的条目，新写的可以连到它们。powers：力量体系要写、不写，None 是由模型看着办。
@@ -291,7 +328,7 @@ def write(
     text = f"{background}\n\n## 要写成的样子\n{wanted}\n\n## 类别\n{listed}\n\n## 力量体系\n{power}"
     if with_style:
         text += "\n\n" + load_prompt("book_style")
-    return ask(model, "world_base", text, parse, format_retries=1, block=BLOCK)
+    return create(model, "world_base", text, parse, offer)
 
 
 def _climbs(ladder: list[str], items: list[PowerItem]) -> bool:
