@@ -13,23 +13,25 @@ export default {
   setup(props) {
     const { review } = usePanel();
     const { busy, error, run } = useTask();
-    const { id, waiting, tips } = props.row.review;
+    const { id, fixed, waiting = 0, tips = 0 } = props.row.review; // 一章都没看成的没有这三样数
     const left = computed(() => review.value.left(id) || { todo: waiting, tips });
     const none = computed(() => !left.value.todo && !left.value.tips);
     const settled = computed(() => none.value && waiting + tips > 0); // 原来有，在别处都定完了
     const about = computed(() => review.value.about(props.row)); // 别的卡的：写上是哪张
     const title = computed(() => about.value + props.row.title);
+    const line = computed(() => [title.value, rest.value].filter(Boolean).join(" · "));
     const skipped = skippedIn(props.row.review);
     const open = computed(() => !about.value && review.value.latest === id && !review.value.chosen(id) && !review.value.crowded && !settled.value);
     const rest = computed(() => {
       const { todo, tips: some } = left.value;
       if (todo) return review.value.chosen(id) === "later" ? REVIEW.putOff(todo) : REVIEW.waiting(todo);
-      return some ? REVIEW.tipsLeft(some) : REVIEW.allDone;
+      if (some) return REVIEW.tipsLeft(some);
+      return fixed === undefined ? "" : REVIEW.allDone;
     });
     const look = () => run(() => review.value.look(props.row));
     const see = () => run(() => review.value.see(props.row));
     const later = () => review.value.later(id);
-    return { title, skipped, busy, error, left, none, open, rest, look, see, later, COMMON, REVIEW };
+    return { line, skipped, busy, error, left, none, open, look, see, later, COMMON, REVIEW };
   },
   template: `
     <div v-if="open" class="ch-rp rv-done">
@@ -42,7 +44,7 @@ export default {
         <template v-else><button type="button" class="ui-b2" :disabled="busy" @click="later">{{ REVIEW.later }}</button><button type="button" class="ui-b1" :disabled="busy" @click="look">{{ REVIEW.lookNow }}</button></template></div>
     </div>
     <div v-else class="ch-n"><i class="ch-mk ch-mk--ai" aria-hidden="true"></i>
-      <span class="ch-n__text ui-one" :title="title + ' · ' + rest">{{ title }} · {{ rest }}</span><span class="ui-sp"></span>
+      <span class="ch-n__text ui-one" :title="line">{{ line }}</span><span class="ui-sp"></span>
       <button type="button" class="ch-x ch-x--go" :disabled="busy" @click="see">{{ COMMON.see }}</button></div>
     <div v-if="error" class="ch-fail" role="alert">{{ error }}</div>`,
 };

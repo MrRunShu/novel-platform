@@ -37,7 +37,7 @@ export default {
     const broke = computed(() => isUnfinished(props.review) && !stopped.value);
     const nothing = computed(() => !["fixes", "opinions", "ideas"].some((key) => props.review[key].length));
     const skipped = computed(() => skippedIn(props.review));
-    const canGoOn = computed(() => stopped.value && props.review.chapters.length > 0);
+    const canGoOn = computed(() => stopped.value && !!props.review.job_id && props.review.chapters.length > 0); // 没有活的是他说过不要了
     // 停要等正在想的那一句回来才算完：这之前一直写着「正在停」
     const stopping = ref("");
     async function stop() {
