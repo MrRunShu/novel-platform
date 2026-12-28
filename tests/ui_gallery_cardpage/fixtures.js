@@ -79,17 +79,19 @@ const mapItem = (id, title, idea, more) => ({ id: "map:" + id, kind: "tip", type
 export const REVIEW_ITEMS = [
   { id: "job:9", kind: "error", type: "error", title: "审核第 10～26 章", body: "模型额度用完。", yes: "从中断处继续", more: [{ key: "no", text: "不用了" }], review: "v2" },
   { ...reworkOf(1, "林烬蹲在祭坛的台阶上啃饼。"), review: "v2" },
-  { ...INBOX[2], id: "pending:5" },
+  { ...INBOX[2], id: "pending:5", talk: true },
   { ...INBOX[0], id: "issue:9", review: "v2", can_revise: true, affects: place(19, 20) },
   mapItem("drop", "删掉第 17 章「拉矿」", { op: "drop", chapters: place(17) }, { affects: place(18, 19), warn: "删除后无法恢复\n会影响第 18、19 章" }),
   mapItem("merge", "第 16、17 章合成一章", { op: "merge", chapters: place(16, 17), merged: { title: "两窝怪", body: Array(12).fill("两窝怪一天清完，他拖着矿车回村。").join("\n\n") } }, { warn: "换上以后，原来的 2 章就没了，删除后无法恢复", revised: true }),
 ];
 const fixOf = (no, state, more = {}) => ({ chapter_id: "c" + no, no, round: 3, index: 0, before: "那位女领主站在门口。", after: "苏清月站在门口。", why: "前面已经写过名字。", state, ...more });
+// 旧书：第一段是升级以前写的
+export const oldReviewsOf = (route) => [{ id: "v0", why: "old", stage_id: null, chapters: route.chapters.filter((c) => c.stage_id === route.stages[0].id).map((c) => ({ id: c.id, no: c.no, title: c.title })) }];
 export function reviewsOf(route, state = "done") {
   const listed = (stage) => route.chapters.filter((c) => c.stage_id === stage.id).map((c) => ({ id: c.id, no: c.no, title: c.title }));
   const made = (id, stage, more) => ({ id, why: "stage", reason: "写完一个阶段", created: "", stage_id: stage.id, chapters: listed(stage), state: "done", job_id: null, step: "", round: 0, at: null, dropped: 0, error: "", fixes: [], opinions: [], ideas: [], ...more });
   const [first, second] = route.stages;
-  const old = made("v1", first, { opinions: [{ id: "o1", text: "一处前后对不上", how: "照第 3 章的说法改", state: "solved" }], ideas: [{ id: "o2", text: "这一段太赶", how: "松一口气", state: "ignored" }] });
+  const old = made("v1", first, { opinions: [{ id: "o1", text: "一处前后对不上", how: "照第 3 章的说法改", state: "solved" }], ideas: [{ id: "o2", text: "这一段太赶", how: "松一口气", state: "ignored" }], skipped: [{ chapter_id: "c4", no: 4, title: "" }], skills: ["收尾检查"] });
   const now = made("v2", second, { state, job_id: "j2", round: state === "running" ? 0 : 3, step: "checking", fixes: state === "running" ? [] : [fixOf(14, "now"), fixOf(21, "changed", { after: "" })], opinions: [{ id: "9", text: "", how: "", state: "open" }] });
   return [old, now];
 }

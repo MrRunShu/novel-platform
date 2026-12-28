@@ -1,5 +1,6 @@
 // 审核页签用的纯函数：每一件归到左边哪个阶段，右边怎么按次摆。不碰页面，node 里能直接测。
 import { isTip } from "../book/inbox.js";
+import { isUnfinished } from "../review/model.js";
 import { refId, refType } from "../ui/refs.js";
 
 export const ALL = "*"; // 「全部阶段」
@@ -22,12 +23,31 @@ export function placeItems(items, { reviews, route, slot }) {
 
 const todo = (placed) => placed.filter((x) => !isTip(x.item)).length;
 
-// 左边一列：每个阶段几件等他定、审过几次、是不是正在审
+// 审完了几次：停下的、断掉的不算
+export const passed = (reviews) => reviews.filter((r) => r.state === "done").length;
+
+/**
+ * 升级以前写的那几章，后端当成审过，另给一条 why 是 old 的：它不是一次审核，不摆出来。
+ * → { reviews 真审过的, old 升级以前写的章 id, fresh 还没审过的写完的章 id（后来又审到了才算；重写过、这一次跳过的不算）}
+ */
+export function sortReviews(all, route) {
+  const reviews = all.filter((r) => r.why !== "old");
+  const old = new Set(all.filter((r) => r.why === "old").flatMap((r) => r.chapters.map((c) => c.id)));
+  const seen = new Set(old);
+  for (const r of reviews) {
+    r.chapters.forEach((c) => seen.add(c.id));
+    (r.skipped || []).forEach((c) => seen.delete(c.chapter_id));
+  }
+  return { reviews, old, fresh: route.chapters.filter((c) => c.status === "done" && !seen.has(c.id)).map((c) => c.id) };
+}
+
+// 左边一列：每个阶段几件等他定、审过几次、是不是正在审、最近一次有没有审完
 export function stageRows(stages, placed, reviews) {
   return stages.map(({ id, no, name }) => {
     const own = placed.filter((x) => x.stageId === id);
     const mine = reviews.filter((r) => r.stage_id === id);
-    return { id, no, name, todo: todo(own), tips: own.length - todo(own), times: mine.length, running: mine.some((r) => r.state === "running") };
+    const last = mine.at(-1);
+    return { id, no, name, todo: todo(own), tips: own.length - todo(own), times: passed(mine), running: mine.some((r) => r.state === "running"), unfinished: !!last && isUnfinished(last) };
   });
 }
 
@@ -54,7 +74,7 @@ export function viewOf(stageId, placed, reviews) {
 }
 
 /**
- * 这一次审出来、已经不在等他定的那几条：翻旧账用。→ [{ id, text, how, state }]
+ * 这一次审出来、已经不在等他定的那几条：翻旧账用。→ [{ id, text, how, state, canRestore 忽略过的建议能摆回来 }]
  * 点过「解决」的要等他看过改前改后才算完：还没完的 state 是 fixing（AI 正在改）或 fixed（改好了，等他看）。
  * waiting 是现在待处理里的编号，revising 是 AI 正照着改的几条 [{ issue_id }]。
  */
@@ -62,7 +82,7 @@ export function settledOf({ opinions, ideas }, waiting, revising) {
   const inHand = (x) => (revising.some((n) => n.issue_id === x.id) ? "fixing" : "fixed");
   const rows = [
     ...opinions.filter((x) => !waiting.has(`issue:${x.id}`)).map((x) => ({ ...x, state: x.state === "open" ? inHand(x) : x.state })),
-    ...ideas.filter((x) => !waiting.has(`map:${x.id}`) && x.state !== "open"),
+    ...ideas.filter((x) => !waiting.has(`map:${x.id}`) && x.state !== "open").map((x) => ({ ...x, canRestore: x.state === "ignored" })),
   ];
-  return rows.map(({ id, text, how, state }) => ({ id, text, how, state }));
+  return rows.map(({ id, text, how, state, canRestore = false }) => ({ id, text, how, state, canRestore }));
 }

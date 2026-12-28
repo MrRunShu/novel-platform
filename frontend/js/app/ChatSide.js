@@ -26,7 +26,7 @@ export default {
   props: { closable: Boolean },
   emits: ["close"],
   setup() {
-    const { book, chat, desk, place, ready, goTo, show, wish, shelf } = useBook();
+    const { book, chat, desk, place, ready, goTo, show, wish, shelf, nameOf } = useBook();
     const openSettings = inject("openSettings");
     use(() => skills);
     const next = use(() => (ready.value ? book.next(place.value.kind === "card" ? place.value.id : "") : null));
@@ -55,6 +55,7 @@ export default {
     // chosen 是他对哪一次说过现在看、先放着，记在浏览器里；left 还等他定几件，待处理没读出来是 null；crowded 是下面有别的卡等着他
     const chosen = usePref(`reviews:${book.id}`, {});
     const choose = (id, how) => (chosen.value = Object.fromEntries([...Object.entries(chosen.value).filter(([key]) => key !== id), [id, how]].slice(-KEPT)));
+    const isHere = (row) => place.value.kind === "card" && refId(row.link) === place.value.id;
     const see = (row) => goTo(row.link, { review: row.review.id });
     const auditing = computed(() => {
       const now = place.value.kind === "card" && book.jobOf(reviewOwner(place.value.id));
@@ -63,7 +64,8 @@ export default {
     const review = computed(() => ({
       line: auditing.value && REVIEW.nowIn(DESK.nowDoing(auditing.value.label), roundOf(auditing.value.detail.review_id, { step: auditing.value.step, round: auditing.value.detail.round })),
       toRunning: () => soft(goTo(`inbox:${place.value.id}`, { review: auditing.value.detail.review_id })),
-      latest: chat.rows.findLast((r) => r.kind === "review")?.review.id,
+      latest: chat.rows.findLast((r) => r.kind === "review" && isHere(r))?.review.id,
+      about: (row) => (isHere(row) ? "" : DESK.otherCard(nameOf(refId(row.link)))),
       crowded: desk.cards.value.some((c) => !c.canWait),
       chosen: (id) => chosen.value[id] || "",
       left(id) {

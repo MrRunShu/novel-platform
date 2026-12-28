@@ -39,6 +39,7 @@ export default {
     draft: { type: Object, default: null }, // 右边正摆着的草稿 { kind, name }，见 StageRoute
     writing: { type: String, default: "" }, // 正在写哪一章（章 id）
     busy: Boolean, // AI 正在这张卡上干活（写章、起草、改正文……）
+    doing: { type: String, default: "" }, // 干的是什么（写第 16 章），没有是空的
     revising: { type: Array, default: () => [] }, // AI 正在照意见改哪几段，见 ChapterPane
     broken: { type: String, default: "" }, // 上一章是怎么断的
     inbox: { type: Array, default: () => [] }, // 待处理，见 InboxPanel
@@ -129,7 +130,7 @@ export default {
             <div class="cp-tabs" role="tablist" :aria-label="LOWER.label">
               <button v-for="t in tabs" :key="t.key" type="button" role="tab" class="cp-tab" :aria-selected="view.tab === t.key" @click="toTab(t.key)">{{ LOWER.tabs[t.key] }}<span v-if="t.n" :class="t.badge ? 'cp-badge' : 'cp-tab__n'">{{ t.n }}</span></button>
               <span class="ui-sp"></span><span v-if="view.tab === 'chapters' && story.chapters.length" class="cp-sub">{{ LOWER.hint }}</span></div>
-            <InboxPanel v-if="view.tab === 'inbox'" :key="'inbox' + card.id" :items="inbox" :count="todoCount" :reviews="reviews" :route="route" :stages="story.stages" :revising="revising" :view="view" :perform="perform"
+            <InboxPanel v-if="view.tab === 'inbox'" :key="'inbox' + card.id" :items="inbox" :count="todoCount" :reviews="reviews" :route="route" :stages="story.stages" :revising="revising" :doing="doing" :view="view" :perform="perform"
                         @update:view="go" @go="$emit('go', $event)" @discuss="act('discuss-item', { id: $event })" @retry="act('reload-reviews')" />
             <PeoplePanel v-else-if="view.tab === 'people'" :chapters="story.chapters" :world="people?.world" :seeds="people?.seeds" :error="people?.error" :perform="perform"
                          @person="showPerson" @chapter="map.locate($event)" @retry="act('reload-people')" />

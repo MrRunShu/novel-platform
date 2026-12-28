@@ -91,6 +91,7 @@ export function inboxRows(items) {
       ways: item.type === "question" && !["issue", "tip"].includes(item.kind) ? item.options || [] : [],
       groups: item.type === "batch" ? item.groups : null,
       yes: item.yes,
+      talk: !!item.talk, // 聊天里那张卡能逐项写意见
       diff: item.diff || [],
       opinion: item.can_revise ? item : null,
       waiting: !!item.can_revise && !!item.busy,

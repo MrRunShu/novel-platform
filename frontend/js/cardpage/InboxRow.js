@@ -1,6 +1,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
 import { REVIEW } from "../review/labels.js";
+import { needsCard } from "../review/model.js";
 import OpinionBody from "../review/OpinionBody.js";
 import { useDraft, useTask } from "../ui/index.js";
 import { INBOX } from "./labels.js";
@@ -9,10 +10,14 @@ import { INBOX } from "./labels.js";
 // 点了按钮立刻变灰，不能点第二次；失败把原因写在这一条下面。审出来的意见多一个「修改」：写一句，AI 改这一条，改完还是这一条。
 export default {
   components: { OpinionBody },
-  props: { row: { type: Object, required: true }, perform: { type: Function, required: true }, failure: { type: String, default: "" } },
+  props: { row: { type: Object, required: true }, perform: { type: Function, required: true }, failure: { type: String, default: "" }, doing: { type: String, default: "" } }, // doing 这张卡上正在干什么：要动这张卡的按钮等它做完
   emits: ["go", "discuss"],
   setup(props, { emit }) {
-    const { busy, error, run } = useTask();
+    const { busy, error, run, clear } = useTask();
+    // 等的那件事做完了、这一条变了：上一回没做成的红字不留着
+    watch(() => [props.doing, props.row.opinion?.busy, props.row.points?.map((p) => p.text).join()].join("|"), clear);
+    const waits = (key) => !!props.doing && needsCard({ id: props.row.id, idea: props.row.opinion?.idea }, key);
+    const tipOf = (b) => (waits(b.key) ? REVIEW.hold(props.doing) : b.tip || null);
     const off = reactive(new Set()); // 去掉勾的
     const things = computed(() => (props.row.groups || []).flatMap((g) => g.items.map((x) => ({ ...x, kind: INBOX.group[g.kind] || "", of: g.of }))));
     const picks = computed(() => things.value.filter((x) => !off.has(x.id)).map((x) => x.id));
@@ -37,7 +42,7 @@ export default {
       if (b.primary) return props.row.kind === "tip" ? "cp-sb cp-sb--go" : "cp-pb";
       return i === 1 && props.row.buttons.length > 2 ? "cp-sb" : "cp-tb";
     };
-    return { busy, error, off, things, picks, toggle, answer, press, words, saying, toggleSay, revise, styleOf, COMMON, INBOX, REVIEW };
+    return { waits, tipOf, busy, error, off, things, picks, toggle, answer, press, words, saying, toggleSay, revise, styleOf, COMMON, INBOX, REVIEW };
   },
   template: `
     <article class="cp-it" :data-todo="row.id" :data-kind="row.kind">
@@ -55,12 +60,13 @@ export default {
           <div v-for="x in things" :key="x.id" class="cp-lib" :class="{ 'cp-lib--off': off.has(x.id) }">
             <button type="button" class="cp-ck" role="checkbox" :aria-checked="!off.has(x.id)" :aria-label="x.name" :disabled="busy" @click="toggle(x.id)"><i aria-hidden="true">✓</i></button>
             <span class="cp-lib__text"><small>{{ [x.kind, x.of].filter(Boolean).join(' · ') }}</small><b class="ui-serif">{{ x.name }}</b><span class="ui-serif">{{ x.text }}</span></span></div>
-          <div class="cp-it__take"><button type="button" class="cp-pb" :disabled="busy || !picks.length" @click="answer('yes', { picks })">{{ INBOX.take(row.yes || COMMON.adopt, picks.length) }}</button><button type="button" class="cp-sb" :disabled="busy" @click="answer('no')">{{ INBOX.dropAll }}</button></div>
+          <div class="cp-it__take"><button type="button" class="cp-pb" :disabled="busy || !picks.length || waits('yes')" :title="tipOf({ key: 'yes' })" @click="answer('yes', { picks })">{{ INBOX.take(row.yes || COMMON.adopt, picks.length) }}</button><button type="button" class="cp-sb" :disabled="busy" @click="answer('no')">{{ INBOX.dropAll }}</button><button v-if="row.talk" type="button" class="cp-tb" :disabled="busy" @click="$emit('discuss', row.id)">{{ INBOX.oneByOne }}</button></div>
         </template>
-        <p v-if="error || words?.error" class="cp-it__error" role="alert">{{ error || words.error }}</p>
+        <p v-if="words?.error || (error && !row.buttons.length)" class="cp-it__error" role="alert">{{ words?.error || error }}</p>
       </div>
       <div v-if="!row.waiting && (busy || row.buttons.length)" class="cp-it__acts"><span v-if="busy" class="cp-sub">{{ COMMON.busy }}</span>
-        <template v-else><button v-for="(b, i) in row.buttons" :key="b.key" type="button" :class="styleOf(b, i)" :title="b.tip || null" @click="press(b)">{{ b.text || INBOX.fill }}</button>
-          <button v-if="row.opinion" type="button" class="cp-tb" :aria-expanded="saying" :disabled="!!words?.busy" @click="toggleSay">{{ saying ? COMMON.cancel : COMMON.edit }}</button></template></div>
+        <template v-else><button v-for="(b, i) in row.buttons" :key="b.key" type="button" :class="styleOf(b, i)" :disabled="waits(b.key)" :title="tipOf(b)" @click="press(b)">{{ b.text || INBOX.fill }}</button>
+          <button v-if="row.opinion" type="button" class="cp-tb" :aria-expanded="saying" :disabled="!!words?.busy" @click="toggleSay">{{ saying ? COMMON.cancel : COMMON.edit }}</button>
+          <p v-if="error" class="cp-it__error" role="alert">{{ error }}</p></template></div>
     </article>`,
 };

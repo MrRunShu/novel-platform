@@ -48,7 +48,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
 
   const stepNo = (cardId) => (stepId) => book.card(cardId).data?.route.steps.find((s) => s.id === stepId)?.n || 0;
   const lastStage = (cardId) => book.card(cardId).data?.route.stages.at(-1) || null;
-  const inbox = computed(() => (book.inbox.data || []).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id), lastStage: lastStage(x.card_id), sideJob: book.jobOf(reviewOwner(x.card_id)) })));
+  const inbox = computed(() => (book.inbox.data || []).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id), lastStage: lastStage(x.card_id), sideJob: book.jobOf(reviewOwner(x.card_id)), cardJob: book.jobOf(x.card_id) })));
   const all = computed(() => inbox.value.filter((x) => !aside.has(x.id) && !beingRevised(x))); // 聊天栏里摆的；页面上列全部，件数才和侧栏对得上
   // 定下了、丢掉了、别处答过了的：他在上面打到一半的字不要了。只是换到别的页看不见，字还留着
   watch(() => book.inbox.data?.map(slotOf), (now, before) => {
@@ -84,12 +84,19 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     walk.start(reviewId);
   }
 
-  // 采纳「删一章」和作者自己删章是同一回事：删了就没了，先问
+  // 删一章、换成合好的一章，原来的就没了，先问
+  function questionOf({ idea, warn }, { key }) {
+    if (key !== "yes" || !idea) return null;
+    const nos = idea.chapters.map((c) => c.no);
+    const note = `${warn.split("\n").join("。")}。`;
+    if (idea.op === "drop") return { title: REMOVING.chapterTitle(nos[0]), gone: REMOVING.chapter(true), note, action: REMOVE.action.chapter };
+    return idea.merged ? { title: DESK.mergeTitle, gone: DESK.mergeGone(nos.join("、")), note, action: DESK.merge } : null;
+  }
   async function act(card, reply) {
     if (reply.key === SKIP) return walk.step();
-    if (card.idea?.op !== "drop" || reply.key !== "yes") return send(card, reply);
-    const [{ no }] = card.idea.chapters;
-    const sure = await ask({ title: REMOVING.chapterTitle(no), gone: REMOVING.chapter(true), note: card.warn.split("\n").join("。") + "。", action: REMOVE.action.chapter, work: () => send(card, reply) });
+    const question = questionOf(card, reply);
+    if (!question) return send(card, reply);
+    const sure = await ask({ ...question, work: () => send(card, reply) });
     if (!sure) throw Object.assign(new Error("取消"), { quiet: true });
   }
   // 删一章、换成合好的一章：那几章马上就没了

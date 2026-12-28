@@ -38,7 +38,7 @@ export default {
       </div>
       <p v-if="item.revised && !item.busy" class="rv-line"><span class="rv-tag">{{ REVIEW.revised }}</span></p>
       <p v-if="item.busy" class="rv-doing" role="status">{{ REVIEW.busy(item.busy) }}<i></i><i></i><i></i></p>
-      <p v-else-if="failure" class="rv-fail" role="alert">{{ failure }}</p>
+      <p v-else-if="failure || item.failed" class="rv-fail" role="alert">{{ failure || item.failed }}</p>
       <SayBar v-if="open && item.can_revise && !item.busy" :model-value="modelValue" :hint="REVIEW.sayHint" :label="REVIEW.sayLabel" :submit="REVIEW.saySubmit" :busy="sending" :autofocus="autofocus"
               @update:model-value="$emit('update:modelValue', $event)" @submit="$emit('submit')" />
     </div>`,

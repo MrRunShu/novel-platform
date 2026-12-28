@@ -3,7 +3,7 @@
 import { createApp, reactive, ref } from "vue";
 import CardPage, { emptyView } from "../../frontend/js/cardpage/CardPage.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
-import { BRIEF, BROKEN_JOB, INBOX, LINES, LONG, MANY_LINES, SHORT_PREMISE, REVIEW_ITEMS, TEXT, WORLD, detailOf, mainCard, reviewsOf, reworkOf, routeOf, seedsUpTo } from "./fixtures.js";
+import { BRIEF, BROKEN_JOB, INBOX, LINES, LONG, MANY_LINES, SHORT_PREMISE, REVIEW_ITEMS, TEXT, WORLD, detailOf, mainCard, oldReviewsOf, reviewsOf, reworkOf, routeOf, seedsUpTo } from "./fixtures.js";
 
 const query = new URLSearchParams(location.search);
 const WIDE = Number(query.get("width")) || 1076; // 1600 宽窗口里、侧栏收起时中间内容区的宽
@@ -23,7 +23,7 @@ const written = (done, stages, more = {}) => {
 function demo(name, title, data, view = {}, more = {}) {
   const s = reactive({
     name, title, width: WIDE, loading: false, error: "", card: mainCard(), cards: [{ id: "k1", name: "没有领地的英雄" }, { id: "k2", name: "故事二" }, { id: "k3", name: "蓝星的集市" }],
-    lines: LINES.map((l) => ({ ...l, seeds: [] })), draft: null, writing: "", busy: false, revising: [], broken: "", inbox: [], chapterDetail: null, reviews: { data: [], error: "", slot: null }, ...data, view: { ...emptyView(), ...view }, ...more,
+    lines: LINES.map((l) => ({ ...l, seeds: [] })), draft: null, writing: "", busy: false, doing: "", revising: [], broken: "", inbox: [], chapterDetail: null, reviews: { data: [], error: "", slot: null }, ...data, view: { ...emptyView(), ...view }, ...more,
   });
   const chapter = (id) => s.route.chapters.find((c) => c.id === id);
   const doing = {
@@ -44,6 +44,7 @@ function demo(name, title, data, view = {}, more = {}) {
     inbox: (a) => (s.inbox = a.answer.key === "revise" ? s.inbox.map((x) => (x.id === a.id ? { ...x, busy: "照你的话改这条意见" } : x)) : s.inbox.filter((x) => x.id !== a.id)),
     "set-tier": (a) => (s.people.world.people.find((p) => p.id === a.personId).tier = a.tier),
     "review-now": () => s.reviews.data.push({ ...s.reviews.data.at(-1), id: "v9", why: "asked", reason: "你说要审", state: "running", job_id: "j9", step: "checking", round: 0, fixes: [], opinions: [], ideas: [] }),
+    "review-restore": (a) => (s.reviews.data.find((r) => r.id === a.id).ideas.find((x) => x.id === a.ideaId).state = "open"),
     "review-go-on": (a) => Object.assign(s.reviews.data.find((r) => r.id === a.id), { state: "running", job_id: "j8", step: "checking" }),
     "review-back": (a) => (s.reviews.data.find((r) => r.id === a.id).fixes.find((f) => f.chapter_id === a.where.chapter_id && f.index === a.where.index).state = "back"),
     stop: () => Object.assign(s, { writing: "", busy: false }),
@@ -103,6 +104,8 @@ const App = {
       demo("review", "审核页签：审过几次，五类都有", reviewed(), { tab: "inbox" }),
       demo("review-running", "审核页签：正在审", reviewed("running"), { tab: "inbox" }),
       demo("review-stopped", "审核页签：停下了（860 宽）", reviewed("stopped"), { tab: "inbox" }, { width: NARROW }),
+      demo("review-old", "审核页签：旧书，第一段是升级以前写的", { ...written(26, 3), reviews: { data: oldReviewsOf(written(26, 3).route), error: "", slot: null } }, { tab: "inbox" }),
+      demo("review-held", "审核页签：正写着下一章（740 宽）", { ...reviewed(), doing: "写第 27 章", busy: true, inbox: REVIEW_ITEMS.map((x) => (x.id === "issue:9" ? { ...x, failed: "AI 试了两次没改出来，可以写一句想怎么改" } : x)) }, { tab: "inbox" }, { width: 740 }),
       demo("review-error", "审核页签：没读出来", { ...written(26, 3), reviews: { data: null, error: "读取失败：连不上本机服务。", slot: null } }, { tab: "inbox" }),
       demo("people", "人物与伏笔", { ...written(26, 3), inbox: INBOX }, { tab: "people" }),
       demo("people-narrow", "人物与伏笔（860 宽）", { ...written(26, 3), inbox: INBOX }, { tab: "people" }, { width: NARROW }),
@@ -133,7 +136,7 @@ const App = {
     <h1>故事卡页演示页</h1>
     <div v-for="s in scenes" :key="s.name" class="g-case" :data-case="s.name"><h3>{{ s.title }}（{{ s.name }}）</h3>
       <div class="g-frame" :class="{ 'g-frame--short': s.short }" :style="{ width: s.width + 'px' }">
-        <CardPage v-model:view="s.view" :card="s.card" :cards="s.cards" :route="s.route" :lines="s.lines" :draft="s.draft" :writing="s.writing" :reviews="s.reviews" :busy="s.busy" :revising="s.revising" :broken="s.broken" :inbox="s.inbox" :todo-count="s.todo()"
+        <CardPage v-model:view="s.view" :card="s.card" :cards="s.cards" :route="s.route" :lines="s.lines" :draft="s.draft" :writing="s.writing" :reviews="s.reviews" :busy="s.busy" :doing="s.doing" :revising="s.revising" :broken="s.broken" :inbox="s.inbox" :todo-count="s.todo()"
                   :chapter-detail="s.chapterDetail" :people="s.people" :loading="s.loading" :error="s.error" closable :perform="s.perform"
                   @act="s.act" @go="note(s.name, 'go', $event)" @close="note(s.name, 'close')" @retry="note(s.name, 'retry')" />
       </div>

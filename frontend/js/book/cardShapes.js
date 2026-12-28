@@ -72,6 +72,7 @@ export function toCardPage({ card, route }, { job, nodes, bookName, inbox = [] }
   return {
     route,
     busy,
+    doing: busy ? job.label || "" : "",
     writing: (running && job.kind === "write" && job.detail.chapter_id) || "",
     revising: running && job.kind === "rework" ? job.detail.notes : [],
     broken: job?.state === "failed" ? job.error : inbox.find((x) => x.id.startsWith("job:"))?.body || "",

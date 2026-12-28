@@ -1,6 +1,6 @@
 // 审核的界面文字：审核页签和聊天栏共用。用词照《界面用词表_第7轮》。
 
-const span = (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}～${to} 章`);
+const chapters = (told) => `第 ${told} 章`; // told 是「17、19～21」
 
 export const REVIEW = {
   // 左边一列
@@ -13,26 +13,37 @@ export const REVIEW = {
   running: "正在审",
   passed: (n, tips) => `审过 ${n} 次${tips ? ` · 建议 ${tips}` : ""}`,
   notYet: "还没审",
+  unfinished: "没审完",
+  old: "升级以前写的，没审",
   settled: "没有等你定的",
-  now: "现在审一次",
-  nowTip: "还没审过的章都审一遍；都审过了，就再审最后写的那个阶段",
+  nowNew: "审还没审过的",
+  nowNewTip: "把还没审过的章都审一遍",
+  nowAllDone: "没有还没审过的章。想再审一次，先在上面选中一段",
+  nowStage: "审这一段",
+  nowStageTip: "把选中的这一段从头审一遍，审过的也再审",
+  nowStageNone: "这一段还没有写完的章",
   noChapters: "还没有写完的章可以审",
   isRunning: "AI 正在审，或正在改一条意见、合成一章，做完才能再审",
   // 右边是空的
   never: "还没有审过",
   neverText: "写完转折点、写完一个阶段，AI 会回头审一次，意见按阶段放在这里。",
+  stageOld: "这一段是升级以前写的，没审过",
+  stageOldText: "想让 AI 看一遍，点左边的「审这一段」。",
   stageNever: "这一段还没审过",
   stageNeverText: "写完转折点、写完这个阶段，会审一次。",
   clear: "没有等你定的事",
   stageClear: "这一段没有等你定的事",
   clearText: "审过的记录在下面，点开能翻。",
   // 一次审核
-  title: (from, to) => `${span(from, to)}的审核`,
+  notDone: "这一次没审完",
+  notDoneText: "还没看完，不能算没有问题。在下面接着审。",
+  title: (told) => `${chapters(told)}的审核`,
+  skipped: (told) => `${chapters(told)}重写过，这次没看`,
   gone: "审过的几章已经删了",
   waiting: (n) => `${n} 件等你定`,
   allDone: "都处理完了",
   round: (n, most) => `正在审 · 第 ${n} 轮，最多 ${most} 轮`,
-  checking: (from, to) => `正在通读${span(from, to)}`,
+  checking: (told) => `正在通读${chapters(told)}`,
   revising: (no) => (no ? `正在改第 ${no} 章` : "正在改字"),
   updating: (no) => (no ? `正在重新记第 ${no} 章的变化` : "正在重新记变化"),
   soon: "改好的、要你定的，会出现在这里。",
@@ -40,6 +51,7 @@ export const REVIEW = {
   stopping: "正在停…",
   stopTip: "停下，已经改好的、审出来的都留着",
   stopped: "停下了，改好的、审出来的都留着",
+  stoppedEmpty: "停下了，还没审出东西",
   broken: "没审完",
   goOn: "接着审完",
   result: (rounds, fixed) => [rounds && `改了 ${rounds} 轮`, fixed && `AI 改好 ${fixed} 处`].filter(Boolean).join(" · "),
@@ -54,11 +66,15 @@ export const REVIEW = {
   isBack: "已换回原来的",
   changed: "后来又改过，换不回来了",
   // 处理过的意见
-  old: (n) => `处理过的 ${n} 件`,
+  settledCount: (n) => `处理过的 ${n} 件`,
+  restore: "恢复",
+  tips: (n) => `建议 ${n} 条，不计入待办`,
   state: { solved: "解决了", line: "留作故事线", ignored: "忽略了", taken: "采纳了", gone: "那一章没了" },
   fixing: "正在改，改好先给你看",
   fixed: "改好了，等你看改前改后",
   // 一条意见
+  hold: (doing) => `正在${doing}，做完才能点`,
+  holdAll: (doing) => `正在${doing}。灰着的按钮，做完就能点`,
   affects: "会影响",
   chapter: (no) => `第 ${no} 章`,
   onYes: "采纳后",
