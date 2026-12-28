@@ -352,6 +352,8 @@ def test_an_author_writes_a_chapter_without_leaving_the_chat(tmp_path):
     a.say("定下一章")
     [ideas] = [x for x in a.inbox() if x["id"].startswith("idea:")]
     a.answer(ideas, "yes", body={"picked": [{"n": 1}]})
+    [brief] = [x for x in a.inbox() if x["id"].startswith("idea:")]
+    a.answer(brief, "yes")
     written = a.reports()[-1]
     assert written["title"].startswith("写好了第 1 章") and written["next"]["label"] == "定第 2 章"
     for item in [x for x in a.inbox() if x["type"] == "batch"]:

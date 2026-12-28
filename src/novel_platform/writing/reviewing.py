@@ -27,7 +27,7 @@ from novel_platform.storage import changes, chapterstore, ids, issues, novels, r
 from novel_platform.storage import jobs as store
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
-from novel_platform.writing import polish, route_ideas
+from novel_platform.writing import polish, route_ideas, unrecorded
 from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
 from novel_platform.writing.check import BLOCK
 from novel_platform.writing.desk import Desk
@@ -206,7 +206,8 @@ def _record_again(desk: Desk, span: polish.Span, chapter_id: str) -> list[str]:
     except NovelPlatformError:
         _log.warning("审核以后重新记变化失败", exc_info=True)
         _mark(desk, [chapter_id], _FAILED)
-    return [f"{'、'.join(dropped)}没记上，AI 说的和正文对不上"] if dropped else []
+    with novels.session(desk.root, desk.novel_id) as s:
+        return unrecorded.told(dropped, Timeline(s).number(chapter_id))
 
 
 def _leave_marks(desk: Desk, span: polish.Span) -> None:

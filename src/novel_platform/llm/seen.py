@@ -16,12 +16,12 @@ from novel_platform.storage.files import stamp
 
 # 照着书里的内容想、写、审的几种调用（提示词名）。起名、听懂一句话、整理这类小调用不在内：它们看到了，写书的那几个不一定看到
 _READERS = {
-    "world_base", "world_check", "world_rewrite", "hero", "blend_plan", "blend_items", "slot_options",
+    "world_base", "world_check", "world_rewrite", "hero", "blend_plan", "blend_items", "slot_options", "growth_ask",
     "card_ideas", "volume_fill", "volume_options", "volume_step", "idea_review",
-    "stage_card", "stage_turn", "stage_expand", "chapter_ideas", "turning_point", "twist_ideas", "turning_write",
+    "stage_card", "stage_turn", "stage_expand", "chapter_ideas", "chapter_brief", "newcomers", "turning_point", "twist_ideas", "turning_write",
     "deduce_think", "deduce_result", "deduce_twist",
     "chapter_split", "chapter_outline", "chapter_think", "chapter_write", "chapter_revise", "chapter_merge",
-    "opinion_revise", "stage_review", "chapter_check", "card_check",
+    "opinion_revise", "opinion_places", "stage_review", "chapter_check", "card_check",
 }  # fmt: skip
 _log = logging.getLogger(__name__)
 

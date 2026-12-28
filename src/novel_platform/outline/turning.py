@@ -2,23 +2,22 @@
 
 草稿的 body：{what 出了什么事, options: [{text 怎么选, effect 会怎样}], names: [{name, what}] 头一次出现的名字,
              turn 阶段卡上写的那一句, points: [一起写在这一章的几条，形状见 next_chapter 的 Idea],
-             ends_stage 写完这一章阶段就完了, pick 他选的第几种（没选是 null）, own 他自己写的一种}。后两格只有撤销了「定下」、摆回来时才有字
-另有一格 BACK 只给 go_back 用，不摆出去：前面那份建议 {body, said}。
+             ends_stage 写完这一章阶段就完了, goal 改过还没存的阶段目标，没改是空串, pick 他选的第几种（没选是 null）, own 他自己写的一种}。后两格只有从后一步退回来、撤销以后才有字
+选好以后还不写：补成一段给他看（brief）。
 """
 
 from typing import TYPE_CHECKING
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import Field, StrictBool, StrictInt
-from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.context import joined, section
 from novel_platform.llm.loose import Many, tell
 from novel_platform.llm.parsing import NonEmptyStr, Reply, read_loose
-from novel_platform.outline import drafting, make, material
+from novel_platform.outline import brief, drafting, material
 from novel_platform.outline.drafting import Answer, opinions, read_answer
-from novel_platform.storage import drafts, novels, route
+from novel_platform.storage import drafts, novels
 from novel_platform.storage import setting_fields as fields
 from novel_platform.userskills.offer import Offer
 
@@ -26,7 +25,6 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 
-BACK = "back"
 _LEAST, _MOST = 2, 3  # 给几种选法
 
 
@@ -69,6 +67,7 @@ def draft(
     points: list[dict] | None = None,
     turn: str = "",
     ends_stage: bool | None = None,
+    goal: str = "",
     picked: dict | None = None,
     edits: dict | None = None,
 ) -> dict:
@@ -89,7 +88,7 @@ def draft(
     else:
         drafting.turn_of(stage, turn)
     if old:
-        ends_stage = old["body"]["ends_stage"]
+        ends_stage, goal = old["body"]["ends_stage"], old["body"].get("goal", "")
     elif ends_stage is None:
         ends_stage = any(x["ends_stage"] for x in points)
     his = _shown(read_answer(_Choice, edits or {}))
@@ -109,20 +108,25 @@ def draft(
         text = joined(
             m.text,
             section("这次写到的转折点", turn),
+            section("阶段目标，作者刚改成", goal),
             section("同一章里还要写的", "\n".join(f"- {x['text']}" for x in together)),
             section("你上次写的，作者想重来", told(old["body"]) if old else ""),
             section("作者在卡上改的，看得出他想要什么样的", his),
             section("作者的意见", "\n".join(f"- {x}" for x in said)),
         )
         found = drafting.question(model, "turning_point", m, text, parse, dropped, offer)
+        with novels.session(service.root, novel_id) as s:
+            back = drafting.back_of(s, card_id, picked)
         return {
             **found,
             "turn": turn,
             "points": together,
             "ends_stage": ends_stage,
+            "goal": goal,
             "pick": None,
             "own": "",
-            BACK: _back(service, novel_id, card_id, picked),
+            drafting.BACK: back,
+            material.MADE_FROM: m.marks,
         }
 
     again = {
@@ -132,6 +136,7 @@ def draft(
             "points": points,
             "turn": turn if points is not None else "",
             "ends_stage": ends_stage,
+            "goal": goal,
             "picked": picked,
             "edits": edits,
         },
@@ -153,25 +158,6 @@ def _shown(his: "_Choice") -> str:
     return "\n".join(f"- {x}" for x in rows if x)
 
 
-def _back(service: "Service", novel_id: str, card_id: str, picked: dict | None) -> dict | None:
-    """这一份存下以前，卡上摆着的还是他挑过的那几条建议；重来的，是原来记着的那一份。"""
-    with novels.session(service.root, novel_id) as s:
-        now = drafts.of_card(s, card_id)
-    if now and now["kind"] == drafts.CHAPTER:
-        return {"body": now["body"] | (picked or {}), "said": now["said"]}
-    return now["body"].get(BACK) if now else None
-
-
-def go_back(s: Session, found: dict) -> None:
-    """转折点先不定：把前面那几条建议摆回来，挑过的、改过的字都在。found 是刚丢掉的那一份。"""
-    if not (back := found["body"].get(BACK)):
-        return
-    stage = next(x for x in route.look(s, found["card_id"]).stages if x["id"] == found["stage_id"])
-    turn = drafting.next_turn(stage)
-    body = back["body"] | {"turn": turn["text"] if turn else ""}
-    drafts.put(s, found["card_id"], drafts.CHAPTER, body, said=back["said"], stage_id=stage["id"])
-
-
 def told(body: dict, names: dict[str, str] | None = None) -> str:
     """这份草稿写给模型看。"""
     return "\n".join([body["what"], *(f"{n}. {x['text']}：{x['effect']}" for n, x in enumerate(body["options"], 1))])
@@ -179,8 +165,10 @@ def told(body: dict, names: dict[str, str] | None = None) -> str:
 
 def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict:
     """作者选好了：answer 是 {what 改过才给, pick: {n, text、effect 改过才给}, own 自己写的一种，写了就用它，
-    ends_stage 写完这一章阶段就完了，勾过、去掉过才给}。建好这一章、马上写。"""
+    ends_stage 写完这一章阶段就完了，勾过、去掉过才给}。还不写：和一起写的几条补成一段给他看，返回 {job, said}。"""
     x, body = read_answer(_Choice, answer), found["body"]
+    with novels.session(service.root, novel_id) as s:
+        drafting.turn_of(drafting.open_stage(s, found["card_id"]), body["turn"])
     options = [dict(o) for o in body["options"]]
     if x.pick and x.pick.n > len(options):
         raise InvalidInput("没有这一种选法")
@@ -193,6 +181,8 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
     names = "；".join(f"{n['name']}：{n['what']}" for n in body["names"])
     point = {
         "text": (x.what or body["what"]) + (f"（{names}）" if names else ""),
+        "what": x.what or body["what"],
+        "names": body["names"],
         "turning": True,
         "turn": body["turn"],
         "choice": chosen["text"],
@@ -209,8 +199,9 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         body["ends_stage"] if x.ends_stage is None else x.ends_stage
     )  # 说的是整章，一起写的几条上原来勾的不再算
     points = [{**p, "ends_stage": ends_stage} for p in points]
-    his = {**body, "what": x.what or body["what"], "ends_stage": ends_stage, "own": x.own, "pick": x.pick and x.pick.n}
+    his = {"what": x.what or body["what"], "ends_stage": ends_stage, "own": x.own, "pick": x.pick and x.pick.n}
     if x.pick:  # 改过的字也在
         changed = x.pick.model_dump(include={"text", "effect"}, exclude_none=True)
         his["options"] = [o | changed if n == x.pick.n else o for n, o in enumerate(body["options"], 1)]
-    return make.make_chapter(service, novel_id, found, points, his=his) | {"said": chosen["text"]}
+    given = {"points": points, "goal": body.get("goal", ""), "ends_stage": ends_stage, "picked": his}
+    return {"job": brief.draft(service, novel_id, found["card_id"], **given), "said": chosen["text"]}

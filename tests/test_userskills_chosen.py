@@ -201,6 +201,8 @@ def test_settling_out_loud_writes_the_chapter_with_it(b):
     b.draft("chapter")
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     b.say("就第一条", settle, skills=[b.skill["id"]])
+    assert WHOLE in b.model.sent("chapter_brief")[0] and b.model.sent("chapter_write") == []
+    b.act(b.idea(), "yes")  # 挑的时候指定的，写正文照样用
     for role in ("chapter_think", "chapter_write"):
         assert WHOLE in b.model.sent(role)[0]
     assert b.work()["skills"] == ["听雪"]
@@ -229,6 +231,7 @@ def test_reading_it_all_over_afterwards_does_not_use_it(b):
     b.draft("chapter")
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     b.say("就第一条", settle, skills=[b.skill["id"]])
+    b.act(b.idea(), "yes")
     [revised] = b.model.sent("chapter_revise")
     assert WHOLE not in revised and "- 听雪：" in revised  # AI 还是能自己挑
     works = [chapterstore.read_work(b.root, b.nid, b.card, x["id"]) for x in b.route()["chapters"]]
@@ -254,6 +257,8 @@ def test_what_broke_goes_on_with_it(b, kind):
         role, call = "chapter_write", ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
         good, b.model.sides[role] = b.model.sides[role], ""
     b.say("就第一条", call, skills=[b.skill["id"]])
+    if kind == "write":
+        b.act(b.idea(), "yes")
     assert b.last_job()["state"] == "failed"
     b.model.sides[role] = good
     b.model.seen.clear()
@@ -337,7 +342,7 @@ def test_making_the_same_card_over_again_still_uses_it(b, role):
     off = [x["data"] for x in chat_history(b.svc, b.nid, b.page)["messages"] if x.get("event") == "skill_off"]
     assert off == [{"names": ["听雪"], "why": "停用了"}]
     b.svc.skills.turn(b.skill["id"], True)
-    b.act(b.idea(), "yes", body={"picked": [{"n": 1}]})
+    b.go(b.idea(), {"picked": [{"n": 1}]})
     assert WHOLE not in b.model.sent("chapter_write")[-1]  # 写章不带
 
 
@@ -352,7 +357,7 @@ def test_buttons_on_the_card_never_use_it(b):
     assert "要有船" in sent and WHOLE not in sent
     b.act(b.idea(), "redo", text="换一批")
     assert WHOLE not in b.model.sent("chapter_ideas")[-1]
-    b.act(b.idea(), "yes", body={"picked": [{"n": 1}]})
+    b.go(b.idea(), {"picked": [{"n": 1}]})
     assert WHOLE not in b.model.sent("chapter_write")[-1] and b.work()["skills"] == []
 
 
@@ -513,7 +518,8 @@ def test_removing_it_does_not_hold_up_what_no_longer_needs_it(b):
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     quick, b.model = b.model, StageBroke(responses=[], sides=b.model.sides)
     b.say("就第一条", settle, skills=[b.skill["id"]])
-    assert (b.last_job()["state"], b.last_job()["kind"]) == ("failed", "review")
+    b.act(b.idea(), "yes")
+    assert "failed" in [x["state"] for x in b.svc.jobs.snapshot(b.nid)["jobs"] if x["kind"] == "review"]
     b.model = quick
     b.svc.skills.remove(b.skill["id"])
     [broken] = b.items("job:")

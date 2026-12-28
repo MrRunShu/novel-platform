@@ -172,7 +172,7 @@ def test_an_empty_planned_chapter_is_the_one_that_gets_decided(loop):
     assert (b.next()["kind"], b.next()["label"]) == ("chapter", "定第 1 章")
     item = b.draft("chapter")
     assert item["draft"]["no"] == 1
-    done = b.act(item, "yes", body={"picked": [{"n": 1, "ends_stage": True}]})
+    done = b.go(item, {"picked": [{"n": 1, "ends_stage": True}]})
     [chapter] = b.route()["chapters"]
     assert done["chapter_id"] == chapter["id"] == empty
     assert (chapter["status"], chapter["ends_stage"]) == ("done", True)
@@ -222,7 +222,7 @@ def test_he_says_whether_the_stage_ends_with_this_chapter(d, answer, ends):
     d.begin()
     d.model.sides["chapter_ideas"] = ideas_reply(idea("甲", 阶段完了=True), "乙", "丙")
     d.ask("chapter")
-    d.settle(**answer)
+    d.settle_all(**answer)
     assert d.read().chapters[0]["ends_stage"] is ends
 
 
@@ -232,7 +232,7 @@ def test_he_says_it_on_the_turning_point_too(d, said, ends):
     d.model.sides["chapter_ideas"] = ideas_reply(idea("甲", 阶段完了=True), "乙", "丙")
     d.ask("chapter")
     d.finish(d.settle(turn=True, picked=[{"n": 1}])["job"])
-    d.settle(pick={"n": 1}, **said)
+    d.settle_all(pick={"n": 1}, **said)
     assert d.read().chapters[0]["ends_stage"] is ends
 
 
@@ -244,7 +244,7 @@ def test_the_turning_point_settled_is_the_one_on_the_draft(d):
     d.ask("chapter")
     d.finish(d.settle(turn=True)["job"])
     d.do(route.edit_stage, stage, {"turns": [{"text": "新的转折"}, {"text": "货是假的"}]}, route.USER)
-    made = d.settle(pick={"n": 1})
+    made = d.settle_all(pick={"n": 1})
     written = [(x["text"], x["chapter_id"]) for x in d.read().stages[0]["turns"]]
     assert written == [("新的转折", None), ("货是假的", made["chapter_id"])]
 
@@ -258,7 +258,7 @@ def test_a_turning_point_that_is_gone_is_said_out_loud_and_can_be_asked_again(d)
         d.settle(pick={"n": 1})
     assert (d.read().chapters, d.draft()["kind"]) == ([], "turn")
     assert d.ask("turn")["turn"] == "船家是他爹"
-    d.settle(pick={"n": 1})
+    d.settle_all(pick={"n": 1})
     assert d.read().stages[0]["turns"][0]["chapter_id"]
 
 
@@ -384,7 +384,7 @@ def test_what_he_asks_of_this_card_is_kept_followed_and_let_go(loop):
     assert b.call("GET", f"/cards/{b.card}")["wishes"] == ["少写打斗", "多让他俩斗嘴"]
     assert b.call("GET", f"/cards/{other}")["wishes"] == []
     b.write_next()
-    for sent in (b.model.asked("chapter_ideas")[-1], b.model.asked("chapter_write")[-1]):
+    for sent in (b.model.asked("chapter_brief")[-1], b.model.asked("chapter_write")[-1]):
         assert "- 少写打斗\n- 多让他俩斗嘴" in sent
     assert note(kind="不算了", words="少写打斗。")[0].startswith("去掉了")
     assert b.do(deduction.wishes, b.card) == ["多让他俩斗嘴"]
@@ -429,6 +429,10 @@ def test_what_he_picks_out_loud_is_settled_for_him(loop):
     facing = outline.told(b.idea()["draft"])
     assert "1. 照送" in facing and "2. 掉头" in facing
     text, _ = _settle(b, "按第二种写，写完这段就完了", words="按第二种写", picked=[2], ends_stage=True)
+    assert "补这一章写什么" in text
+    b.wait()
+    assert b.route()["chapters"] == [] and "1. 天刚亮" in outline.told(b.idea()["draft"])
+    text, _ = _settle(b, "就这样写", words="就这样写")
     assert "写第 1 章" in text
     b.wait()
     point, aside = b.route()["steps"]
@@ -473,17 +477,20 @@ def test_settling_in_a_real_turn_leaves_one_line_and_can_be_taken_back(loop):
     b.begin()
     b.draft("chapter")
     pick = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
-    chat = FakeToolChat(script=[ai_message("", pick), ai_message("好，开写了。")])
+    go = ("settle_draft", {"words": "就这样写", "changed": "没有"})
+    script = [ai_message("", pick), ai_message("好，补好给你看。"), ai_message("", go), ai_message("好，开写了。")]
+    chat = FakeToolChat(script=script)
 
     class Both(FakeChat):
         def bind_tools(self, tools, **kwargs):
             return chat if len(tools) > 1 else self
 
     b.model = Both(responses=[], sides=b.model.sides)
-    list(chat_send(b.svc, b.nid, f"card:{b.card}", "就第一条"))
-    b.wait()
+    for said in ("就第一条", "就这样写"):
+        list(chat_send(b.svc, b.nid, f"card:{b.card}", said))
+        b.wait()
     assert [(x["event"], x["chapter_ids"] != []) for x in b.route()["steps"]] == [("去找船", True)]
-    assert [x["answer"] for x in b.said_in_chat("done")] == ["去找船"]
+    assert [x["answer"] for x in b.said_in_chat("done")] == ["去找船", "天刚亮，他出了门。去找船。"]
     rows = chat_history(b.svc, b.nid, f"card:{b.card}")["messages"]
     assert next(x for x in rows if x.get("event") == "report")["data"]["title"].startswith("写好了第 1 章")
 

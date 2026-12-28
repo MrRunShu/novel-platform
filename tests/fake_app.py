@@ -29,6 +29,7 @@ from conftest import (
     split_reply,
     write_skill,
 )
+from fake_brief import brief_reply
 from fake_embedder import FakeEmbedder
 from fake_keys import MemoryKeys
 from fake_models import FakeModels
@@ -72,12 +73,13 @@ ROLES += (
     "chapter_merge",
     "card_check",
     "rework_check",
+    "opinion_places",
     "chapter_split",
     "chapter_outline",
     "outline_sync",
 )
 ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
-ROLES += ("stage_card", "stage_turn", "chapter_ideas", "turning_point")
+ROLES += ("stage_card", "stage_turn", "chapter_ideas", "turning_point", "chapter_brief", "newcomers")
 ROLES += ("chat_title", "chat_system", "skill_category")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
@@ -278,6 +280,20 @@ TURNING = {
 }
 
 
+def _newcomers(user: str) -> str:
+    """梗概里「」括起来的都是新名字，头一个当人物，第二个当势力，别的当地点；写到「老板」的，是一个没有名字的人。"""
+    listed, text = user.split("## 要认的这一段\n")
+    names = [x for x in dict.fromkeys(re.findall(r"「([^」]+)」", text)) if x not in listed]
+    kinds_of = ("人物", "势力")
+    rows = [
+        {"是什么": kinds_of[n] if n < 2 else "地点", "名字": x, "有名字": True, "一句话": f"梗概里写到的{x}"}
+        for n, x in enumerate(names)
+    ]
+    if "老板" in text and "老板" not in listed:
+        rows.append({"是什么": "人物", "名字": "老板", "有名字": False, "一句话": "管着这一片的人", "主要归属": "商会"})
+    return _json({"新的": rows})
+
+
 _teller = fake_story.Teller()
 
 
@@ -302,6 +318,10 @@ def reply_for(role: str, user: str) -> str:
         return _ideas(user, n)
     if role == "turning_point":
         return _json(TURNING)
+    if role == "newcomers":
+        return _newcomers(user)
+    if role == "chapter_brief":
+        return brief_reply(user)
     if role == "chapter_split":
         return _split(user)
     if role == "chapter_outline":
@@ -334,6 +354,9 @@ def reply_for(role: str, user: str) -> str:
         return _first_problem(user, "可以更好", "最要紧的一下写得太快")
     if role == "rework_check":
         return _first_problem(user, "对不上", "那一段改了，这里还照原来的说", "\n\n## 要改的几段")
+    if role == "opinion_places":  # 挑头两段能动的
+        free = re.findall(r"^［(\d+)］(?!（不能动）)", user, re.MULTILINE)[:2]
+        return _json({"要改": [{"第几段": int(n), "改什么": "照意见改这一段"} for n in free]})
     if role == "chapter_title":
         return "短章"
     if role == "skill_category":
@@ -364,6 +387,8 @@ def _asked_for(said: str, messages: list) -> tuple | None:
         return "create_card", {"text": f"# {name}\n\n## 核心\n{name}"}
     if "定阶段卡" in said:
         return "plan_stage", {}
+    if said.startswith("下一章写"):
+        return "plan_chapter", {"own": said.removeprefix("下一章写")}
     if "定下一章" in said:
         return "plan_chapter", {}
     if said.startswith("换一份"):

@@ -351,6 +351,11 @@ class Desk(Book):
         found = self.do(drafts.of_card, card or self.card)
         return outline.settle(self.svc, self.nid, found["id"], answer)
 
+    def settle_all(self, card: str | None = None, **answer) -> dict:
+        """定好，补成的那一段原样点「开始写」。"""
+        self.finish(self.settle(card, **answer)["job"])
+        return self.settle(card)
+
     def begin(self, card: str | None = None, **cells) -> str:
         """已经定下的一个阶段。"""
         given = {"name": "过江", "goal": "把货送到对岸", "pace": "紧凑", **cells}
@@ -383,6 +388,7 @@ def test_a_stage_card_is_drafted_changed_by_the_author_and_settled(d):
     d.model.sides["stage_card"] = stage_reply(引用=["F1", "Z1"], 结尾="货到了", 上一阶段写完时="不该有")
     body = d.ask("stage")
     seed = builders.all_seeds(d.root, d.nid)[0]["id"]
+    assert body.pop("made_from") and body.pop("fresh") == []
     assert body == {
         "name": "过江",
         "situation": "桥断了",
@@ -503,7 +509,7 @@ def test_the_picked_idea_becomes_a_chapter_on_the_route_and_is_written(d):
     stage = d.begin()
     body = d.ask("chapter")
     assert [x["text"] for x in body["ideas"]] == ["去找船", "和船家喝酒", "被人盯上"]
-    made = d.settle(picked=[{"n": 2}, {"n": 1, "text": "去偷船"}], own="顺手救了条狗", goal="先过江再说")
+    made = d.settle_all(picked=[{"n": 2}, {"n": 1, "text": "去偷船"}], own="顺手救了条狗", goal="先过江再说")
     found = d.read()
     [chapter] = found.chapters
     assert d.started == [(d.card, [{"mode": "new", "chapter_id": chapter["id"]}])]
@@ -537,7 +543,7 @@ def test_settling_a_chapter_is_undone_in_one_go(d):
     d.ask("chapter")
     d.settle(turn=True)
     builders.finish_jobs(d.svc, d.nid)
-    made = d.settle(pick={"n": 1})
+    made = d.settle_all(pick={"n": 1})
     assert len(d.read().steps) == 1
     assert d.svc.undo_change(d.nid, made["change_id"]) == CLEAN
     after = d.read()
@@ -551,7 +557,7 @@ def test_what_an_idea_uses_is_registered_on_its_point(d):
     d.begin()
     d.model.sides["chapter_ideas"] = ideas_reply(idea("王婆来认刀", 用上=["R1", "F1"], 阶段完了=True), "乙", "丙")
     assert d.ask("chapter")["ideas"][0]["uses"] == [old, f"seed:{seed}"]
-    made = d.settle(picked=[{"n": 1}])
+    made = d.settle_all(picked=[{"n": 1}])
     [step] = d.read().steps
     assert [x["ref"] for x in step["uses"]] == [old]
     assert (step["recalls"], step["closes"]) == ([{"id": seed, "what": "刀柄上的字"}], [])  # 只是提到，不算打算收
@@ -656,7 +662,7 @@ def test_a_turning_point_is_asked_about_before_there_is_a_chapter(d):
     assert (
         "别那么惨" in d.model.asked("turning_point")[-1] and "1. 照送：保住名声" in d.model.asked("turning_point")[-1]
     )
-    made = d.settle(what="箱子里全是石头", pick={"n": 2, "text": "掉头回去"})
+    made = d.settle_all(what="箱子里全是石头", pick={"n": 2, "text": "掉头回去"})
     found = d.read()
     point, aside = found.steps
     assert (point["event"], point["turning"], point["aside"]) == ("箱子里全是石头（老葛：发货的人）", True, False)
@@ -675,7 +681,7 @@ def test_the_author_can_write_his_own_way_out(d):
     d.begin(turns=[{"text": "货是假的"}])
     d.ask("chapter")
     d.finish(d.settle(turn=True)["job"])
-    d.settle(own="把石头当金子卖")
+    d.settle_all(own="把石头当金子卖")
     [point] = d.read().steps
     assert (point["choice"], point["result"], len(point["options"])) == ("把石头当金子卖", "", 2)
 
@@ -715,7 +721,7 @@ def test_the_card_is_taken_only_while_the_model_thinks(d):
     assert d.finish(outline.resume(d.svc, d.nid, stopped))["state"] == "done"
     d.svc.ensure_card_free(d.nid, d.card)
     again = Service(d.root, FakeModels(lambda: d.model))
-    assert outline.settle(again, d.nid, d.draft()["id"], {"picked": [{"n": 1}]})["chapter_id"]
+    assert outline.settle(again, d.nid, d.draft()["id"], {"picked": [{"n": 1}]})["job"]
 
 
 def test_every_kind_of_drafting_can_be_taken_up_again(d):

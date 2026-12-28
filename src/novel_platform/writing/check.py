@@ -29,7 +29,8 @@ HARD_LIMIT = 3000  # 一章的汉字数硬上限
 _CUT_TO = 2800
 _HAN = re.compile(r"[㐀-䶿一-鿿]")  # CJK 统一表意文字和扩展 A
 # 模型写的类别：写错了的，和写得不够好的
-_WRONG = ("对不上", "没停对", "不像他", "接不上", "缺前提")
+STRANGER = "没交代的人"
+_WRONG = ("对不上", "没停对", "不像他", STRANGER, "接不上", "缺前提")
 _WEAK = ("水", "重复", "出戏", "可以更好")
 CLICHE, TOO_LONG, TOO_EARLY = "套话", "太长", "露面太早"  # 程序数出来的几类
 _HUSHED = "这一句牵涉读者还不该知道的事，别说破：只写看得见的动作和说出口的话，不下结论。"
@@ -42,6 +43,33 @@ _TOLD = 0.5  # 秘密的一小句，说出了一半以上才算说破
 def han_count(text: str) -> int:
     """汉字数：不数标点、数字、字母、空白。"""
     return len(_HAN.findall(text))
+
+
+# 写完一章查过哪几样，给作者看的叫法 -> 类别
+_ASPECTS = (
+    ("前后对不对得上", ("对不上", "接不上", "缺前提", TOO_EARLY)),
+    ("停的地方对不对", ("没停对",)),
+    ("人物说话、做事像不像他自己", ("不像他",)),
+    ("有没有你没见过的要紧人物", (STRANGER,)),
+    ("有没有拖沓、重复的段落", ("水", "重复", "出戏", "可以更好")),
+    ("字数和套话", (TOO_LONG, CLICHE)),
+)
+
+
+def tally(found: list[dict], left: list[dict], *, looked: bool, has_stop: bool) -> list[dict]:
+    """查过的每一样各查出几处、留下几处没改好 [{what, found, left, failed}]。没查成的写明没查成；没说停在哪的，那一样没有查。
+    套话多用了几次不留给作者。"""
+    each = {(x["kind"], bare(x["quote"])) for x in found}
+    return [
+        {
+            "what": what,
+            "found": sum(kind in kinds for kind, _ in each),
+            "left": sum(x["kind"] in kinds and x["kind"] != CLICHE for x in left),
+            "failed": not looked,
+        }
+        for what, kinds in _ASPECTS
+        if has_stop or kinds != ("没停对",)
+    ]
 
 
 # ---- 程序数的 ----

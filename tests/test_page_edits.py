@@ -534,8 +534,10 @@ def test_a_book_of_version_33_is_upgraded_with_everything_in_place(tmp_path):
     talk = desk.svc.chat.history(desk.nid, sid)["messages"]
     db.dispose(tmp_path, desk.nid)
     conn = sqlite3.connect(tmp_path / desk.nid / "book.db")
-    shape = conn.execute("PRAGMA table_info(page_edits)").fetchall()
-    conn.execute("DROP TABLE page_edits")
+    tables = ("page_edits", "newcomers")
+    shape = {x: conn.execute(f"PRAGMA table_info({x})").fetchall() for x in tables}
+    for x in tables:
+        conn.execute(f"DROP TABLE {x}")
     conn.execute("UPDATE schema_info SET version = 33")
     conn.commit()
     conn.close()
@@ -543,8 +545,10 @@ def test_a_book_of_version_33_is_upgraded_with_everything_in_place(tmp_path):
     assert desk.svc.chat.history(desk.nid, sid)["messages"] == talk
     assert (tmp_path / desk.nid / "book.v33.db").is_file()
     conn = sqlite3.connect(tmp_path / desk.nid / "book.db")
-    assert conn.execute("SELECT version FROM schema_info").fetchone() == (34,)
-    assert [x[1:4] + x[5:] for x in conn.execute("PRAGMA table_info(page_edits)")] == [x[1:4] + x[5:] for x in shape]
+    assert conn.execute("SELECT version FROM schema_info").fetchone() == (35,)
+    for x in tables:
+        now = conn.execute(f"PRAGMA table_info({x})").fetchall()
+        assert [y[1:4] + y[5:] for y in now] == [y[1:4] + y[5:] for y in shape[x]]
     conn.close()
     desk.want("主角怕水")
     assert desk.edits()["unread"] == 1

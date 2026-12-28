@@ -97,8 +97,19 @@ class ParagraphsIn(BaseModel):
     edits: list[ParagraphEditIn] = Field(min_length=1, max_length=50)
 
 
-class OpinionIn(ParagraphIn):
-    text: NonBlank = Field(max_length=1000)  # 作者对这一段的意见
+class OpinionIn(BaseModel):
+    """作者对正文的一条意见。index、before 说是哪一段（见 ParagraphIn），都不给是说整章，改哪几段由 AI 挑。"""
+
+    chapter_id: str
+    index: int | None = Field(None, ge=0)
+    before: str = ""
+    text: NonBlank = Field(max_length=1000)
+
+    @model_validator(mode="after")
+    def _says_which(self) -> "OpinionIn":
+        if (self.index is None) != (not self.before.strip()):
+            raise ValueError("说的是哪一段，index 和 before 要一起给")
+        return self
 
 
 class OpinionsIn(BaseModel):
@@ -276,8 +287,8 @@ Writable = [Depends(_structure_writable)]
 
 @router.post(_CARDS + "/{card_id}/rework")
 def rework_paragraphs(novel_id: str, card_id: str, body: OpinionsIn, svc: Svc):
-    """让 AI 照作者的意见改点了名的那几段，马上返回这件活。改完不写进正文：活的 detail.result 里有改前改后和别处对不上的，
-    作者要的用 PUT paragraphs 存；别处要改的勾上，当意见再交一次。"""
+    """让 AI 照作者的意见改，马上返回这件活。活的 detail.places 是要改哪几处、改到哪了；改完不写进正文，
+    在待处理里（rework:…）等他一处处定。"""
     return {"job": rework.start(svc, novel_id, card_id, [x.model_dump() for x in body.notes])}
 
 

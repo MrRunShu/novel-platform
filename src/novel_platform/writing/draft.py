@@ -221,6 +221,7 @@ class _Draft:
             "looked": material.looked,
             **_used(self.offer),
         }
+        work |= chapterstore.kept_work(*desk.at, self._order.chapter_id)
         fields = {"update_error": "", "bundle": material.snapshot(), "work": {**chapterstore.NEW_WORK, **work}}
         if self._order.mode == "rewrite":  # 换成新写的正文了，不再是跟不上剧情的那一份
             fields["out_of_date"] = False

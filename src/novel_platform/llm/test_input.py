@@ -26,6 +26,7 @@ NO_DRY_RUN_ROLES = frozenset(
         "chapter_merge",
         "card_check",
         "rework_check",
+        "opinion_places",
         "chat_title",
         "chapter_split",
         "chapter_outline",

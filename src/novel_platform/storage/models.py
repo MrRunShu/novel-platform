@@ -770,6 +770,19 @@ class ChangeLog(Base):
     new: Mapped[str | None] = mapped_column(Text, default=None)
 
 
+class Newcomers(Base):
+    """一张故事卡里写到、书里还没有的人和东西，等作者定，读写在 storage/newcomers.py。有这一行就是认过了。改动记录不记这张表。"""
+
+    __tablename__ = "newcomers"
+
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"), primary_key=True)
+    items: Mapped[list[dict]] = mapped_column(JSON)
+    parked: Mapped[bool] = mapped_column(Boolean, default=False)  # 他说先放着
+    # 答完接着起草头一张阶段卡时带上的 {wish 他对阶段卡说的, skills 他指定的 Skill}
+    onward: Mapped[dict] = mapped_column(JSON, default=dict)
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
 class PageEdit(Base):
     """作者在页面上直接动手的一次改动，AI 读到了没有。读写都在 page_edits.py。撤销、退回都不碰它（changelog 不记这张表）。"""
 

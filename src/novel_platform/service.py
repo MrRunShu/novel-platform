@@ -15,6 +15,7 @@ from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.seen import ReadHandler
 from novel_platform.llm.usage import UsageHandler
+from novel_platform.outline import newcomers
 from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
     cardstore,
@@ -66,10 +67,20 @@ class Service:
         elif job["kind"] == opening.KIND:  # 开完书接着写第一张故事卡
             following = next_step.look(self, novel_id)
         self.chat.report(novel_id, job, following)
+        if job["kind"] == newcomers.KIND:
+            return newcomers.after(self, novel_id, job)
         if job["kind"] not in reviewing.KINDS:
             return None
         card_id, auto = job["owner_id"].removeprefix(reviewing.owner("")), job["detail"].get("auto", False)
-        return lambda: reviewing.start_due(self, novel_id, card_id, auto=auto)
+
+        def then() -> None:
+            reviewing.start_due(self, novel_id, card_id, auto=auto)
+            if job["kind"] == reviewing.KIND and not auto:  # 完全不问的，冒出来的都直接入库了
+                newcomers.look_at_chapters(
+                    self, novel_id, card_id, job["detail"]["chapter_ids"], job["label"].removeprefix("审核")
+                )
+
+        return then
 
     # ---- 模型 ----
 
@@ -116,7 +127,10 @@ class Service:
     @contextmanager
     def _stopped(self, novel_id: str, owners: list[str], card_ids: list[str]) -> Iterator[None]:
         """在里面删这几张卡（和 owners 说的别的东西）：先停掉它们的活再删，不然活的存盘会把刚删掉的又建出来；删完清掉活的记录。"""
-        owners = [*owners, *(owner for x in card_ids for owner in (x, stages.names_owner(x), reviewing.owner(x)))]
+        owners = [
+            *owners,
+            *(owner for x in card_ids for owner in (x, stages.names_owner(x), reviewing.owner(x), newcomers.owner(x))),
+        ]
         for owner_id in owners:
             self.jobs.stop_and_wait(novel_id, owner_id)
         yield
@@ -168,6 +182,14 @@ class Service:
             return again.get(job["detail"]["doing"], self.blending.look_again)(novel_id)["job"]
         if kind == outline.KIND:
             return outline.resume(self, novel_id, job)
+        if kind == newcomers.KIND:
+            return newcomers.look_at_card(
+                self,
+                novel_id,
+                job["detail"]["card_id"],
+                then=job["detail"].get("then", False),
+                wish=job["detail"].get("wish", ""),
+            )
         if kind == promote.KIND:
             return promote.resume(self, novel_id, owner_id)
         if kind == volume_plan.KIND:
@@ -177,7 +199,7 @@ class Service:
         if kind == stages.DESCRIBE:
             return stages.describe(self, novel_id, owner_id, job["detail"]["change_id"])
         if kind == rework.KIND:
-            return rework.start(self, novel_id, owner_id, job["detail"]["notes"])
+            return rework.start(self, novel_id, owner_id, job["detail"]["notes"], again=job["detail"].get("again", ""))
         if kind in reviewing.KINDS:
             return reviewing.resume(self, novel_id, job)
         return write_chapter.resume_writing(self, novel_id, job["id"])

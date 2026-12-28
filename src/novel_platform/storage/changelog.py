@@ -25,6 +25,7 @@ from novel_platform.storage.models import (
     Draft,
     FileToken,
     Job,
+    Newcomers,
     PageEdit,
     Review,
     SchemaInfo,
@@ -48,6 +49,7 @@ _NOT_RECORDED = {
         SettledDraft,
         Review,
         PageEdit,
+        Newcomers,
     )
 }
 UNDONE = "这次改动已经撤销了，不能再接着改"

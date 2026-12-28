@@ -139,6 +139,7 @@ class Book:
                     "reworks",
                     "drafts",
                     "reviews",
+                    "newcomers",
                 ):  # 后台活干到哪一步、分章的方案、改好等他定的正文、起草好等他定的、审过哪几章不跟着退回
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
@@ -194,8 +195,14 @@ def _split_chapters(b):
 
 def _outline(b):
     cid = b.card()
-    b.reply(_STAGE_CARD)
+    b.reply('{"新的": []}', _STAGE_CARD)
     return f"/cards/{cid}/outline", {"kind": "stage"}
+
+
+def _newcomers(b):
+    cid = b.card()
+    b.reply('{"新的": []}')
+    return f"/cards/{cid}/newcomers", {}
 
 
 _STAGE_CARD = '{"名字": "过江", "处境": "桥断了", "阶段目标": "过江", "节奏": "平稳"}'
@@ -309,6 +316,7 @@ _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
     _CARD + "/outline": (_outline, False),
+    _CARD + "/newcomers": (_newcomers, False),
     _NOVEL + "/stages/{stage_id}/turn": (_another_turn, False),
     _NOVEL + "/stages/{stage_id}/end": (_end_stage, True),
     _CARD + "/chapter-plan": (_split_chapters, True),

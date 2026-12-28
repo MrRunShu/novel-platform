@@ -286,6 +286,17 @@ def set_story(s: Session, chapter_id: str, story: str, end_state: str) -> None:
     set_synced(s, chapter_id, end_state)
 
 
+def agree_story(
+    s: Session, chapter_id: str, story: str, stop: str, *, synced: bool, names: list[dict], left: str
+) -> None:
+    """作者点过头的那段话，一字不动地存下；算他定的，AI 不再另写。synced 为假是他改过那段话，停在哪动笔前重对。names、left 见 NEW_WORK。"""
+    row = s.get_one(Chapter, chapter_id)
+    row.story, row.out_of_date = check_text(story, "章纲", STORY_MAX), False
+    row.end_state, row.story_synced = check_text(stop, "停在哪", TEXT_MAX), synced
+    row.work = {**NEW_WORK, "names": names, "left": left}
+    checks.touch(row, "story")
+
+
 # ---- 程序写的格子 ----
 
 
@@ -328,6 +339,8 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
 
 # 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。
 # skills 是想和写时用上了作者装的哪几个 Skill，skills_taken 是接着写时要的 [{id, name, files}]，见 Offer.taken；check_skills 是检查时用上的 {scope: [名字]}，没用上的 scope 没有这一项。
+# checks 是写完查过哪几样 [{what, found 查出几处, left 留下几处, failed 没查成}]，见 writing/check.py 的 tally。
+# names 是开写前他点过头的新名字 [{name, what}]；left 是那段话装得太满、拆开以后留给后面几章的话。这两格重写也留着，见 kept_work。
 # rounds 每改一轮加一项
 # {scope: chapter 这一章 | stage 审一段 | card 整张卡, review_id 是哪一次审核（查这一章的没有）, thought 怎么想的, skills 用到的技巧名,
 #  user_skills 用上了作者装的哪几个 Skill,
@@ -337,11 +350,15 @@ NEW_WORK = {
     "thought": "",
     "looked": [],
     "checked": False,
+    "checks": [],
     "rounds": [],
     "skills": [],
     "skills_taken": [],
     "check_skills": {},
+    "names": [],
+    "left": "",
 }
+_KEPT = ("names", "left")
 
 
 def read_work(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
@@ -349,6 +366,20 @@ def read_work(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
     with novels.session(root, novel_id) as s:
         cardstore.card_row(s, card_id)
         return {**NEW_WORK, **(chapter_row(s, card_id, chapter_id).work or {})}
+
+
+def kept_work(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
+    """重新写这一章时还算数的几格：定这一章时说好的。"""
+    work = read_work(root, novel_id, card_id, chapter_id)
+    return {k: work[k] for k in _KEPT}
+
+
+def left_over(s: Session, card_id: str) -> str:
+    """最后一章写完了、当时拆开留下的那几份话；没有、后面已经又定了一章是空串。"""
+    rows = list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position)))
+    while rows and rows[-1].status == PLANNED and not rows[-1].story:
+        rows.pop()
+    return (rows[-1].work or {}).get("left", "") if rows and rows[-1].status == DONE else ""
 
 
 def next_to_write(chapters: list[dict]) -> dict | None:

@@ -19,6 +19,7 @@ from novel_platform import asking, deduce, outline
 from novel_platform.deduce import volume_step
 from novel_platform.deduce.answers import how_to_fix
 from novel_platform.errors import Conflict, InvalidInput, NotFound
+from novel_platform.outline import newcomers
 from novel_platform.planning import promote, volume_plan
 from novel_platform.storage import (
     card_names,
@@ -481,18 +482,19 @@ def _tell_outdated(now: _Now, item: dict, reply: Reply) -> dict:
     return {"job": volume_plan.resume(now.service, now.novel_id, _own_id(item))["job"]}
 
 
-# ---- AI 起草、等他定的：阶段卡、这一章写什么、转折点 ----
+# ---- AI 起草、等他定的：阶段卡、这一章写什么、转折点、开写前先给看的那段话 ----
 
 
 _IDEAS = {  # 草稿的种类 -> (画哪种卡, 标签, 点头的按钮)
     drafts.STAGE: ("stage_card", "阶段卡", "就这样定"),
-    drafts.CHAPTER: ("chapter_ideas", "定这一章", "定下，开写"),
-    drafts.TURN: ("turning_point", "转折点", "定下，开写"),
+    drafts.CHAPTER: ("chapter_ideas", "定这一章", "下一步"),
+    drafts.TURN: ("turning_point", "转折点", "下一步"),
+    drafts.BRIEF: ("chapter_brief", "定这一章", "开始写"),
 }
 
 
 def _ideas(now: _Now) -> Iterator[dict]:
-    """draft 是这份草稿的全部，形状见 outline.shown。卡上正干着活时照样摆着，busy 是在干什么：这时答不了，要等它做完或先停掉。"""
+    """draft 是这份草稿的全部，形状见 outline.shown；stale 是写好以后它的材料又改过。卡上正干着活时照样摆着，busy 是在干什么：这时答不了，要等它做完或先停掉。"""
     with now.session() as s:
         found = [(x["card_id"], outline.shown(s, x)) for x in drafts.waiting(s)]
     for card_id, draft in found:
@@ -500,6 +502,8 @@ def _ideas(now: _Now) -> Iterator[dict]:
         held = now.service.jobs.holder(now.novel_id, card_id)
         more = {"card_id": card_id, "link": refs.card_ref(card_id), "draft": draft, "yes": yes, "no": "先不定"}
         more["busy"] = held["label"] if held else ""
+        if what := draft.pop("stale"):
+            more["stale"] = {"what": what, "text": f"{'、'.join(what)}改过了，这一份是照旧的写的"}
         yield _item(f"idea:{draft['id']}", "decision", card_type, label, _idea_title(draft), **more)
 
 
@@ -508,14 +512,16 @@ def _idea_title(draft: dict) -> str:
         return f"第 {draft['no']} 章写什么？"
     if draft["kind"] == drafts.TURN:
         return f"第 {draft['no']} 章写到转折点，怎么选？"
+    if draft["kind"] == drafts.BRIEF:
+        return f"第 {draft['no']} 章这样写，行吗？"
     if draft["stage"]:
         return f"给「{draft['stage']['name'] or '这个阶段'}」加一个转折点"
     return f"第 {draft['no']} 个阶段这样写，行吗？"
 
 
 def _tell_idea(now: _Now, item: dict, reply: Reply) -> dict:
-    """yes 定下（body 是他改过的格子、挑的几条，形状见 outline.settle）；redo 照 text 重来，keep 是留着的几条；redo、turn 的 body 是他改过、还没提交的；
-    turn 只换阶段卡上的转折点；end 是这个阶段到这里结束；no 是丢掉，转折点的退回到前面那几条建议。"""
+    """yes 定下（body 是他改过的格子、挑的几条，形状见 outline.settle）；redo 照 text 重来，keep 是留着的几条；redo、turn 的 body 是他改过、还没提交的，text 空着是照现在的重写；
+    turn 只换阶段卡上的转折点；end 是这个阶段到这里结束；no 是丢掉，退回到上一步。"""
     service, novel_id, card_id, draft = now.service, now.novel_id, item["card_id"], item["draft"]
     service.ensure_card_free(novel_id, card_id)
     if reply.key == "yes":
@@ -533,6 +539,45 @@ def _tell_idea(now: _Now, item: dict, reply: Reply) -> dict:
         raise InvalidInput("这张卡上没有这个选项")
     outline.drop(service, novel_id, draft["id"])
     return {}
+
+
+# ---- 故事里写到、书里还没有的人和东西 ----
+
+
+def _newcomers(now: _Now) -> Iterator[dict]:
+    """things 是等他定的几样，形状见 storage/newcomers；factions 是归属能挑的势力；parked 是他说过先放着的。"""
+    with now.session() as s:
+        found = newcomers.shown(s)
+    for x in found:
+        card_id, things = x["card_id"], x["things"]
+        places = list(dict.fromkeys(y["from"] for y in things))
+        title = f"{places[0] if len(places) == 1 else '故事'}里有 {len(things)} 样书里还没有的"
+        more = {"things": things, "factions": x["factions"], "parked": x["parked"], "yes": "就这样", "no": "先放着"}
+        yield _item(
+            f"new:{card_id}",
+            "decision",
+            "newcomers",
+            "新内容",
+            title,
+            card_id=card_id,
+            link=refs.card_ref(card_id),
+            **more,
+        )
+
+
+def _tell_newcomers(now: _Now, item: dict, reply: Reply) -> dict:
+    """yes 定下（body.things 每样是建、先记名字还是这次不用，没写进来的算不用）；no 先放着。头一张阶段卡接着起草。"""
+    card_id = item["card_id"]
+    if reply.key == "no":
+        return newcomers.put_off(now.service, now.novel_id, card_id)
+    if reply.key != "yes":
+        raise InvalidInput("这张卡上没有这个选项")
+    with now.deciding("建了故事里的新内容") as change:
+        with now.session() as s:
+            made = newcomers.settle(s, card_id, reply.body)
+        change.summary = f"建了{'、'.join(made)}" if made else "故事里的新内容，这次都不用"
+    done = {"change_id": change.id} if made else {}
+    return done | {"said": change.summary} | newcomers.go_on(now.service, now.novel_id, card_id)
 
 
 # ---- 融合方案 ----
@@ -655,7 +700,12 @@ def _revised(now: _Now) -> Iterator[dict]:
         if not (edits := now.revised(found)):
             continue
         diff = [{"name": f"第 {x['no']} 章：{x['why']}", "before": x["before"], "after": x["after"]} for x in edits]
+        numbers = {x["chapter_id"]: x["no"] for x in edits}
         more = {
+            "edits": [{"id": _place_id(x), **x} for x in edits],
+            "stuck": [{**x, "no": numbers.get(x["chapter_id"], 0)} for x in result["stuck"]],
+            "opinions": [{k: x[k] for k in ("chapter_id", "index", "text")} for x in found["notes"]],
+            "busy": _redoing(now, found["id"]),
             "card_id": found["card_id"],
             "link": refs.chapter_ref(result["edits"][0]["chapter_id"]),
             "body": _lines(*(f"有一处没改：{x['why']}" for x in result["stuck"])),
@@ -668,13 +718,30 @@ def _revised(now: _Now) -> Iterator[dict]:
         yield _item(f"rework:{found['id']}", "decision", "proposal", "改正文", f"照意见改好了 {len(diff)} 段", **more)
 
 
+def _place_id(edit: dict) -> str:
+    return f"{edit['chapter_id']}:{edit['index']}"
+
+
+def _redoing(now: _Now, rework_id: str) -> str:
+    """他对这一份又说了一句，正在重新改；没有是空串。"""
+    mine = (x for x in now.jobs if x["kind"] == rework.KIND and x["state"] == job_store.RUNNING)
+    return next((x["label"] for x in mine if x["detail"].get("again") == rework_id), "")
+
+
 def _tell_revised(now: _Now, item: dict, reply: Reply) -> dict:
+    """yes 采用勾上的几处（picks，不给是全部）；redo 照 text 重新改，改好以前这一份还在；no 保留原文。"""
+    _not_busy(item)
+    service, novel_id, rework_id = now.service, now.novel_id, _own_id(item)
+    found = next(x for x in now.reworks if x["id"] == rework_id)
+    if reply.key == "redo":
+        return {"job": rework.redo(service, novel_id, found, reply.text)}
     if reply.key != "yes":
         return _let_go(now, item)
-    service, novel_id, rework_id = now.service, now.novel_id, _own_id(item)
     service.ensure_card_free(novel_id, item["card_id"])
-    found = next(x for x in now.reworks if x["id"] == rework_id)
-    edits = [{**x, "value": x["after"]} for x in found["result"]["edits"]]
+    chosen = [x for x in found["result"]["edits"] if reply.picks is None or _place_id(x) in reply.picks]
+    if not chosen:
+        raise InvalidInput("请勾上要采用的，一处都不要就点「保留原文」")
+    edits = [{**x, "value": x["after"]} for x in chosen]
     changed = {(x["chapter_id"], x["index"]) for x in edits}
     with now.deciding(f"照意见改了正文的 {len(edits)} 段") as change:
         rework.put_paragraphs(service.root, novel_id, item["card_id"], edits)
@@ -958,6 +1025,7 @@ _SOURCES: dict[str, tuple[Callable, Callable]] = {
     "ask": (_asked, _tell_asked),
     "open": (_opening_asks, _tell_opening),
     "volume": (_volume_asks, _tell_volume),
+    "new": (_newcomers, _tell_newcomers),
     "idea": (_ideas, _tell_idea),
     "blend": (_blended, _tell_blend),
     "card": (_cards, _tell_card),

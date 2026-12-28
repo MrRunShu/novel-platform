@@ -40,7 +40,20 @@ def _world(s: Session, _) -> dict:
     names = {k["id"]: [x["name"] for x in view.entries if x["kind_id"] == k["id"] and not x["spare"]] for k in listed}
     groups = [(k["name"], names[k["id"]], "条") for k in listed]
     groups.append(("力量体系", [x["name"] for x in view.systems], "套"))
-    return {"details": [{"label": name, "text": _count(own, unit)} for name, own, unit in groups if own]}
+    details = [{"label": name, "text": _count(own, unit)} for name, own, unit in groups if own]
+    by_ai = _by_ai(s, view)
+    return {"details": details} | ({"by_ai": by_ai} if by_ai else {})
+
+
+def _by_ai(s: Session, view: setting_view.Settings) -> list[dict]:
+    """他跳过了、由 AI 定的几条 [{ref, name, text}]，写现在的样子；后来删掉了的不列。"""
+    now = {x["ref"]: x for x in view.entries}
+    listed = opening_steps.read(s).get("rewrite", {}).get("by_ai", [])
+    return [
+        {"ref": x["ref"], "name": now[x["ref"]]["name"], "text": now[x["ref"]]["intro"]} if x["ref"] else x
+        for x in listed
+        if not x["ref"] or x["ref"] in now
+    ]
 
 
 def _count(names: list[str], unit: str) -> str:

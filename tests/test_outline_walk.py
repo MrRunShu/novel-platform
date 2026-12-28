@@ -63,11 +63,17 @@ def test_undoing_a_settled_chapter_before_a_word_is_written_puts_the_ideas_back(
     item = b.draft("chapter", wish="轻松点")
     picked = [{"n": 2, "text": "和船家打赌", "ends_stage": True}]
     his = {"picked": picked, "own": "顺手救了条狗", "goal": "先过江"}
-    url = f"/inbox/{item['id']}/act"
-    change = _held_while_writing(b, lambda: b.call("POST", url, {"key": "yes", "body": his}))
+    b.act(item, "yes", body=his)
+    url, his_line = f"/inbox/{b.idea()['id']}/act", {"id": "1", "text": "天没亮他就走了。"}
+    given = {"lines": [his_line, *({"id": x["id"]} for x in b.idea()["draft"]["body"]["lines"][1:])]}
+    change = _held_while_writing(b, lambda: b.call("POST", url, {"key": "yes", "body": given}))
     _undo(b, change)
+    back = b.idea()
+    assert back["type"] == "chapter_brief" and back["draft"]["body"]["lines"][0]["text"] == "天没亮他就走了。"
+    b.act(back, "no")
     back = b.idea()["draft"]
-    assert (back["id"], back["said"]) == (item["draft"]["id"], ["轻松点"])
+    assert back["body"]["ideas"] == item["draft"]["body"]["ideas"]
+    assert back["said"] == ["轻松点"]
     assert {k: back["body"][k] for k in his} == his and b.route()["chapters"] == []
     assert b.route()["stages"][0]["goal"] == "把货送到对岸"
 
@@ -75,10 +81,13 @@ def test_undoing_a_settled_chapter_before_a_word_is_written_puts_the_ideas_back(
 def test_the_turning_point_comes_back_with_the_way_he_took(b):
     b.begin(turns=[{"text": "货是假的"}])
     b.act(b.draft("chapter"), "yes", body={"turn": True})
-    url, his = f"/inbox/{b.idea()['id']}/act", {"what": "箱子里是石头", "pick": {"n": 2, "text": "掉头回去"}}
+    his = {"what": "箱子里是石头", "pick": {"n": 2, "text": "掉头回去"}}
     assert (b.idea()["draft"]["body"]["pick"], b.idea()["draft"]["body"]["own"]) == (None, "")
-    change = _held_while_writing(b, lambda: b.call("POST", url, {"key": "yes", "body": his}))
+    b.act(b.idea(), "yes", body=his)
+    url = f"/inbox/{b.idea()['id']}/act"
+    change = _held_while_writing(b, lambda: b.call("POST", url, {"key": "yes"}))
     _undo(b, change)
+    b.act(b.idea(), "no")
     body = b.idea()["draft"]["body"]
     assert (body["what"], body["pick"], body["options"][1]["text"]) == ("箱子里是石头", 2, "掉头回去")
     b.act(b.idea(), "no")
@@ -157,9 +166,10 @@ def test_the_list_says_the_route_and_the_number_in_the_whole_book(b):
 
 def _stop_while_recording(b, **pick) -> None:
     b.begin()
-    item, quick = b.draft("chapter"), b.model
+    b.act(b.draft("chapter"), "yes", body={"picked": [{"n": 1, **pick}]})
+    item, quick = b.idea(), b.model
     b.model = Held(responses=[], sides=quick.sides, role="chapter_update")
-    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes", "body": {"picked": [{"n": 1, **pick}]}})
+    done = b.call("POST", f"/inbox/{item['id']}/act", {"key": "yes"})
     assert b.model.reached.wait(20)
     b.call("POST", f"/jobs/{done['job']['id']}/stop")
     b.model.release.set()
@@ -196,7 +206,7 @@ def test_the_end_of_a_card_is_told_with_what_is_left_open(b):
     chat_history(b.svc, b.nid, f"card:{b.card}")
     b.begin(turns=[{"text": "货是假的"}])
     b.act(b.draft("chapter"), "yes", body={"turn": True})
-    b.act(b.idea(), "yes", body={"pick": {"n": 1}, "ends_stage": True})
+    b.go(b.idea(), {"pick": {"n": 1}, "ends_stage": True})
     first = b.route()["chapters"][0]["id"]
     for n in range(10):
         b.do(seeds.add, f"伏笔{n}", first)

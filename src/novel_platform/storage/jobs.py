@@ -97,9 +97,9 @@ def holder(root: Path, novel_id: str, owner_id: str) -> dict | None:
         return None if row is None else _as_dict(s, row)
 
 
-def broken(s: Session, owner_id: str, kind: str) -> dict | None:
-    """owner_id 上这一种活，最近一件出错、中断了的；没有是 None。"""
-    mine = select(Job).where(Job.owner_id == owner_id, Job.kind == kind, Job.state.in_(BROKE))
+def broken(s: Session, owner_id: str, kind: str, states: tuple[str, ...] = BROKE) -> dict | None:
+    """owner_id 上这一种活，最近一件出错、中断了的（states 能把他自己停掉的也算上）；没有是 None。"""
+    mine = select(Job).where(Job.owner_id == owner_id, Job.kind == kind, Job.state.in_(states))
     row = s.scalar(mine.order_by(Job.created.desc()).limit(1))
     return None if row is None else _as_dict(s, row)
 

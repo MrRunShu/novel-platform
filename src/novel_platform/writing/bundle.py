@@ -38,6 +38,7 @@ _TITLES = {
     "spec": "这次要写",
     "title": "章名",
     "story": "这一章要写的",
+    "names": "这一章头一次出现的名字（作者点过头的，照着叫）",
     "end_state": "停在",
     "turning": "转折点怎么写",
     "thought": "你的打算",
@@ -75,6 +76,8 @@ class Material:
             self._asked = "\n".join(f"- {label}：{x}" for label, x in told)
             self._wishes = "\n".join(f"- {x}" for x in deduction.wishes(s, card_id))
             self._settings = self._read_settings(s)
+        names = chapterstore.read_work(root, novel_id, card_id, chapter_id)["names"]
+        self._names = "\n".join(f"- {x['name']}{x['what'] and '：'}{x['what']}" for x in names)
 
     def _read_settings(self, s: Session) -> setting_view.Settings:
         """这一章开始时、写章看得到的设定。人物的各项只读给全文的那几个人的：全书的变化大半在那里。"""
@@ -129,6 +132,7 @@ class Material:
             "spec": lambda: f"{LENGTH}，最多不超过 {HARD_LIMIT}。",
             "title": lambda: chapter["title"],
             "story": lambda: chapter["story"].strip(),
+            "names": lambda: self._names,
             "end_state": lambda: self.end_state,
             "turning": lambda: load_prompt("turning_write").strip() if self._turning else "",
             "thought": lambda: self.thought,

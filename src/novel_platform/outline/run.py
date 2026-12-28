@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.outline import drafting, next_chapter, stage_card, turning
+from novel_platform.outline import brief, drafting, material, next_chapter, stage_card, turning
 from novel_platform.outline.material import names_of
 from novel_platform.storage import chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
@@ -17,8 +17,14 @@ from novel_platform.userskills import chosen
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
-_NAMES = {drafts.STAGE: "阶段卡", drafts.CHAPTER: "这一章的建议", drafts.TURN: "转折点"}
-_WAYS = {drafts.STAGE: stage_card, drafts.CHAPTER: next_chapter, drafts.TURN: turning}
+_NAMES = {
+    drafts.STAGE: "阶段卡",
+    drafts.CHAPTER: "这一章的建议",
+    drafts.TURN: "转折点",
+    drafts.BRIEF: "这一章写什么那段话",
+}
+_WAYS = {drafts.STAGE: stage_card, drafts.CHAPTER: next_chapter, drafts.TURN: turning, drafts.BRIEF: brief}
+_NOT_SHOWN = {drafting.BACK, drafting.CHOSEN, material.MADE_FROM, stage_card.FRESH}
 
 
 def draft(
@@ -37,7 +43,8 @@ def draft(
         raise InvalidInput("没有这一种建议")
     if keep and kind != drafts.CHAPTER:
         raise InvalidInput("只有这一章的几条建议能留几条、换几条")
-    if (failed := _failed(service, novel_id, card_id)) and failed["detail"]["act"] == kind:
+    failed = _failed(service, novel_id, card_id)
+    if failed and failed["detail"]["act"] == kind and not failed["detail"]["given"].get("points"):
         return resume(service, novel_id, failed, wish, keep, edits)
     more = {"keep": keep} if kind == drafts.CHAPTER else {}
     return _WAYS[kind].draft(service, novel_id, card_id, wish, edits=edits, **more)
@@ -45,7 +52,7 @@ def draft(
 
 @contextmanager
 def same_skills(service: "Service", novel_id: str, draft_id: str) -> Iterator[None]:
-    """在里面重来，照样用作者为这一份指定过的 Skill。后来停用、删掉的不带，在对话里说一声。"""
+    """在里面重来、照它开写，照样用作者为这一份指定过的 Skill，加上他这一回指定的。后来停用、删掉的不带，在对话里说一声。"""
     with novels.session(service.root, novel_id) as s:
         picked, left = drafts.read(s, draft_id)["body"].get(drafting.CHOSEN, []), []
     for x in picked:
@@ -53,7 +60,8 @@ def same_skills(service: "Service", novel_id: str, draft_id: str) -> Iterator[No
             service.chat.tell(novel_id, "skill_off", {"names": [x["name"]], "why": why})
         else:
             left.append(x)
-    with chosen.scope(left):
+    now = chosen.current()
+    with chosen.scope([*now, *(x for x in left if x["id"] not in {y["id"] for y in now})]):
         yield
 
 
@@ -82,12 +90,11 @@ def redo(service: "Service", novel_id: str, card_id: str, wish: str, keep: list[
 
 
 def drop(service: "Service", novel_id: str, draft_id: str) -> None:
-    """他先不定：丢掉这一份。转折点的，退回到前面挑的那几条建议。"""
+    """他先不定：丢掉这一份，退回到上一步，他写的、挑的都在。没有上一步的就只是丢掉。"""
     with novels.session(service.root, novel_id) as s:
         found = drafts.read(s, draft_id)
         drafts.drop(s, draft_id)
-        if found["kind"] == drafts.TURN:
-            turning.go_back(s, found)
+        drafting.go_back(s, found)
 
 
 def settle(service: "Service", novel_id: str, draft_id: str, answer: dict) -> dict:
@@ -96,13 +103,17 @@ def settle(service: "Service", novel_id: str, draft_id: str, answer: dict) -> di
     with novels.session(service.root, novel_id) as s:
         found = drafts.read(s, draft_id)
     service.ensure_card_free(novel_id, found["card_id"])
-    return _WAYS[found["kind"]].settle(service, novel_id, found, answer)
+    if found["kind"] != drafts.BRIEF:
+        return _WAYS[found["kind"]].settle(service, novel_id, found, answer)
+    with same_skills(service, novel_id, draft_id):  # 挑的时候说了用哪个，等的是写正文；中间隔着这一份
+        return brief.settle(service, novel_id, found, answer)
 
 
 _CELLS = {  # 嘴上定的时候能顺口改的格子；last_ 开头的是上一个阶段的
     drafts.STAGE: ("name", "situation", "goal", "pace", "ending", "turn", "last_after", "last_ending", "last_outcome"),
     drafts.CHAPTER: ("goal",),
     drafts.TURN: ("what",),
+    drafts.BRIEF: ("weight", "stop", "goal", "only_first"),
 }
 
 
@@ -113,10 +124,12 @@ def answer(
     cells 是他顺口改的格子（见 _CELLS）。
     说的和摆着的对不上（在阶段卡上挑第几条、转折点挑了两种）报错，让聊天 AI 问清楚，不猜。"""
     kind = given["kind"]
-    if unknown := cells.keys() - {*_CELLS[kind]}:
-        can = "、".join(_CELLS[kind])
+    names = [x["name"] for x in given["body"]["names"]] if kind == drafts.BRIEF else []
+    if unknown := cells.keys() - {*_CELLS[kind], *names}:
+        can = "、".join([*_CELLS[kind], *names])
         raise InvalidInput(f"{_NAMES[kind]}上不能这样改：{'、'.join(sorted(unknown))}；cells 能改的只有 {can}")
-    if (picked or own or turn) if kind == drafts.STAGE else finish:
+    odd = {drafts.STAGE: picked or own or turn, drafts.BRIEF: own or turn or finish}
+    if odd.get(kind, finish):
         raise InvalidInput(f"摆着的是{_NAMES[kind]}，和他说的对不上，先问清楚他要定什么")
     ends = {} if ends_stage is None else {"ends_stage": ends_stage}
     if kind == drafts.STAGE:
@@ -129,6 +142,17 @@ def answer(
         picks = {"picked": [{**x, **ends} for x in picked], "own": own, "turn": turn, **cells}
         picks |= {"own_ends_stage": ends_stage} if own and ends else {}
         return picks | ({"turn_ends_stage": ends_stage} if turn and ends else {})
+    if kind == drafts.BRIEF:
+        lines = [{"id": x["id"]} for x in given["body"]["lines"]]
+        if any("text" not in x or not 1 <= x["n"] <= len(lines) for x in picked):
+            raise InvalidInput("那段话是整段定的，不用挑。他要改哪一句，picked 写第几句和改好以后完整的一句")
+        for x in picked:
+            lines[x["n"] - 1]["text"] = x["text"]
+        renamed = [{"name": x, "to": cells[x]} for x in names if x in cells]
+        cells = {k: v for k, v in cells.items() if k not in names} | (
+            {"only_first": True} if "only_first" in cells else {}
+        )
+        return cells | ends | ({"lines": lines} if picked else {}) | ({"names": renamed} if renamed else {})
     if len(picked) + bool(own) != 1:
         raise InvalidInput("转折点只能选一种，先问清楚是哪一种")
     return {**cells, **ends, **({"own": own} if own else {"pick": picked[0]})}
@@ -156,11 +180,26 @@ def resume(
 # ---- 摆给作者看 ----
 
 
+def box(service: "Service", novel_id: str, card_id: str) -> dict:
+    """定这一章的空框要的 {no, stage, turn, own, goal, write_turn, from}：stage、no 同 shown，turn 是还没写的头一个转折点，
+    后几格是先替他填好的，见 brief.box。现在还不该定这一章，报错说清。不问模型。"""
+    with novels.session(service.root, novel_id) as s:
+        stage, now = drafting.open_stage(s, card_id), route.look(s, card_id)
+        turn = drafting.next_turn(stage)
+        return {
+            "no": Timeline(s).next_no(card_id, chapterstore.blank(now.chapters)),
+            "stage": {k: stage[k] for k in ("id", "n", "name", "goal")},
+            "turn": turn["text"] if turn else "",
+            **brief.box(s, card_id),
+        }
+
+
 def shown(s: Session, found: dict) -> dict:
-    """一份草稿要给作者看的全部，不用再去别处查 {id, kind, body, said, no, stage, can_finish, names}：
+    """一份草稿要给作者看的全部，不用再去别处查 {id, kind, body, said, no, stage, can_finish, names, stale}：
     no 是第几：新的阶段卡是第几个阶段，这一章、转折点是全书第几章；给已定的阶段加转折点的，是那个阶段第几个。
     stage 是正在写的（要加转折点的）那个阶段 {id, n, name, goal}，新的阶段卡是 None；
-    can_finish 是能不能选「结束这张故事卡」；names 是 body 里用到的引用叫什么 {引用: 名字}，不在了的没有。"""
+    can_finish 是能不能选「结束这张故事卡」；names 是 body 里用到的引用叫什么 {引用: 名字}，不在了的没有；
+    stale 是写好以后又改过的叫什么，见 material.outdated。"""
     body, now = found["body"], route.look(s, found["card_id"])
     stages = now.stages
     stage = next((x for x in stages if x["id"] == found["stage_id"]), None)
@@ -168,14 +207,16 @@ def shown(s: Session, found: dict) -> dict:
         no = stage["n"] if stage else len(stages) + 1
     else:
         no = Timeline(s).next_no(found["card_id"], chapterstore.blank(now.chapters))
+    hidden = brief.HIDDEN if found["kind"] == drafts.BRIEF else set()
     used = [*body.get("refs", []), *(ref for x in body.get("ideas", body.get("points", [])) for ref in x["uses"])]
     return {
         **{k: found[k] for k in ("id", "kind", "said")},
-        "body": {k: v for k, v in body.items() if k not in (turning.BACK, drafting.CHOSEN)},
+        "body": {k: v for k, v in body.items() if k not in _NOT_SHOWN | hidden},
         "no": no,
         "stage": stage and {k: stage[k] for k in ("id", "n", "name", "goal")},
         "can_finish": found["kind"] == drafts.STAGE and stage is None and bool(stages),
         "names": names_of(s, used),
+        "stale": material.outdated(s, found),
     }
 
 

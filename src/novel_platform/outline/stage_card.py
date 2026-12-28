@@ -17,9 +17,9 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, Conflict, InvalidInput
 from novel_platform.llm.context import joined, section
-from novel_platform.llm.loose import Codes, Pick, tell
+from novel_platform.llm.loose import Codes, Many, Pick, tell
 from novel_platform.llm.parsing import NonEmptyStr, Reply, read_loose
-from novel_platform.outline import drafting, material
+from novel_platform.outline import drafting, material, spotted
 from novel_platform.outline.drafting import opinions
 from novel_platform.storage import (
     card_names,
@@ -47,7 +47,15 @@ _SEEDS_TOLD = 8  # 写完一张故事卡的交代里，没收的伏笔最多说�
 _LAST = {"last_after": "after", "last_ending": "ending", "last_outcome": "outcome"}  # 草稿里的格 -> 上一张阶段卡上的格
 _TITLES = {k: x.title for k, x in StageCells.model_fields.items()}
 _TITLES |= {"last_after": "上一阶段写完时", "last_ending": "上一阶段的结尾", "last_outcome": "上一阶段的目标"}
-_NOT_CELLS = {"why", "given", drafting.SKILLS, drafting.CHOSEN}  # 草稿里记着、又不是阶段卡上的格子的
+FRESH = "fresh"  # AI 说这张卡里头一次出现的人和东西，定下来才拿去问他，见 newcomers
+_NOT_CELLS = {
+    "why",
+    "given",
+    FRESH,
+    drafting.SKILLS,
+    drafting.CHOSEN,
+    material.MADE_FROM,
+}  # 草稿里记着、又不是阶段卡上的格子的
 _NO_TURN_WHEN_SLOW = "舒缓的阶段不设转折点。要设，先把节奏改成平稳或紧凑"
 
 
@@ -62,6 +70,7 @@ class _Stage(Reply):
     last_after: str = Field("", alias="上一阶段写完时")
     last_ending: fields.Text = Field("", alias="上一阶段的结尾")
     last_outcome: str = Field("", alias="上一阶段的目标")
+    fresh: Many[spotted.Thing] = Field([], alias="新的")
 
 
 class _Turn(Reply):
@@ -77,6 +86,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", edits
         old = old if old and old["kind"] == drafts.STAGE else None
         if old is None or not old["stage_id"]:
             _last_ended(s, card_id)
+        outdated = material.outdated(s, old) if old else []
         his = _his_cells(edits, old["body"]) if _is_new(old) else {}
         now = old["body"] | his if old else {}
         shown = material.stage_text(now, material.names_of(s, now["refs"])) if _is_new(old) else ""
@@ -91,6 +101,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", edits
             m.text,
             section("你上次起草的，作者想重来", shown),
             section("其中作者自己改过的，照他的来，别的配合它", "、".join(_TITLES[x] for x in his)),
+            section("上次写好以后改过的，照现在的写", "、".join(outdated)),
             section("作者的意见", "\n".join(f"- {x}" for x in said)),
         )
 
@@ -103,7 +114,8 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", edits
             cells |= his
             if cells["pace"] == SLOW:
                 cells["turns"] = []
-            return {"before": _before(cells), **cells, "given": given}
+            fresh = [spotted.as_row(y, spotted.STAGE, m.factions) for y in x.fresh]
+            return {"before": _before(cells), **cells, "given": given, material.MADE_FROM: m.marks, FRESH: fresh}
 
         return drafting.question(model, "stage_card", m, text, parse, dropped, offer)
 
@@ -209,7 +221,7 @@ def another_turn(
             raise InvalidInput("没有想出像样的转折点。可以说一句想要什么样的，再提一次")
         turns = _as_turns([found.text])
         if stage_id:
-            return {"turns": turns, "why": found.why, "given": given}
+            return {"turns": turns, "why": found.why, "given": given, material.MADE_FROM: m.marks}
         before = {} if "before" in (edits or {}) else {"before": _before(body)}
         return {**body, **before, "turns": turns + body["turns"][1:], "given": given}
 
@@ -268,6 +280,8 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         his = body | answer
         drafts.remember(s, change.id, found, his | {"turns": _as_turns([x["text"] for x in his["turns"]])})
         route.add_stage(s, card_id, cells, route.USER)
+        text = "".join(str(cells[k]) for k in ("situation", "goal", "ending", "turns"))
+        spotted.from_stage(s, card_id, [x for x in body.get(FRESH, []) if x["name"] in text])
     return {"change_id": change.id, "said": cells["name"]}
 
 
