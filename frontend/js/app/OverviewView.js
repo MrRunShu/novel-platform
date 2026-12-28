@@ -20,7 +20,13 @@ export default {
       await renameBook(book.id, title);
       await Promise.all([now.value.load(), book.meta.load()]);
     };
-    const add = async (draft) => flash((await create(book, draft)).id);
+    async function add(draft) {
+      const { id } = await create(book, draft);
+      flash(id);
+      if (draft.kind !== "card") return;
+      await goTo(`card:${id}`);
+      desk.leadOn(id);
+    }
     // 按钮上写着「定阶段卡」：不光过去，还要真的开始定。和聊天栏的「去做」是同一件事
     let going = false; // 连点两下只算一次
     async function doNext() {

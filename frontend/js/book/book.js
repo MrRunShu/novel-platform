@@ -9,12 +9,13 @@ const CALM = 200; // 毫秒：事件一个接一个来时，最多隔这么久�
 /**
  * 打开着的一本书：读到的各样东西、正在干的活、怎么改它。换一本书就 close() 掉、另开一个，
  * 晚到的回复只会写进原来那一个里。
- *   meta tree world overview toc lines inbox sessions   各是一个 resource（见 resource.js）；页面 use() 了的，书一变就重读
+ *   meta tree world overview toc lines inbox sessions edits   各是一个 resource（见 resource.js）；页面 use() 了的，书一变就重读
  *   card(id) chapter(id) volume(id) next(卡 id，可空) reviews(卡 id，审过的每一次)      也是 resource
  *   story                                   侧栏那棵树，带着谁在跑、几件待处理
  *   jobOf(拥有者 id)                        占着它的、或它最近一次的活；拥有者是故事卡、一张卡的审核（review/model.js 的 reviewOwner），或书自己（开书、融合）
  *   live                                    写章逐字出来的 { 活的 id: { chapter_id, title, text } }
  *   link.lost                               和后台断开了
+ *   working                                 正在跑的几件活；changing 是这个窗口正在存几处改动
  *   rev                                     书变过几次，自己取正文的页面照着它重取
  *   refreshSoon()                           书在后台变了（聊天里 AI 改的），重读一遍；said(对话 id) 是程序往对话里放了一行
  *   moved()                                 放书的文件夹换了，这本书不一定还在
@@ -28,6 +29,7 @@ export function openBook(id, { changed, moved, said = () => {} }) {
   const live = shallowReactive({});
   const link = shallowReactive({ lost: false });
   const rev = shallowRef(0);
+  const changing = shallowRef(0);
   const all = [];
   let closed = false;
   let stopListening = () => {};
@@ -80,7 +82,15 @@ export function openBook(id, { changed, moved, said = () => {} }) {
     busy = false;
   }
 
-  async function change(method, path, body, { quiet = false, done = null } = {}) {
+  async function change(...asked) {
+    changing.value++;
+    try {
+      return await write(...asked);
+    } finally {
+      changing.value--;
+    }
+  }
+  async function write(method, path, body, { quiet = false, done = null } = {}) {
     const made = await api(method, at(path), body);
     if (done) {
       await done();
@@ -137,6 +147,7 @@ export function openBook(id, { changed, moved, said = () => {} }) {
       },
       changed: ({ by }) => isOwnChange(by) || refreshSoon(),
       chat: ({ session_id: session }) => (busy ? heard.add(session) : said(session)),
+      edits: () => edits.load(),
       moved,
       reset: again,
       lost: () => (link.lost = true),
@@ -147,14 +158,18 @@ export function openBook(id, { changed, moved, said = () => {} }) {
     });
   }
 
+  const edits = part(() => get("/edits")); // 左边改过的几处，AI 读了没有，见 edits.js
   const tree = part(() => get("/shelf").then(toTree));
   const inbox = part(() => get("/inbox"));
   return {
     id,
     tree,
     inbox,
+    edits,
     link,
     rev,
+    changing,
+    working: computed(() => Object.values(jobs).filter((job) => job.state === "running")),
     live,
     get,
     change,

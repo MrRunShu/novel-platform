@@ -155,6 +155,17 @@ export const unwritten = () => {
 };
 export const empty = () => ({ world: base({ tags: [], has_written: false, last_chapter: 0, blueprint: { main: null, name: "", one: "", mix: {}, blend: null, clashes: [] }, requirements: { want: [], no: [] }, entries: [], systems: [], people: [] }), changes: [] });
 
+// 每一类 n 条，全在等他确认：AI 写的、AI 改过的轮着来，规矩、关联、角标都塞满。n 定密度（3 不分、8 中、30 小）
+export function waiting(n) {
+  const { world, changes } = normal();
+  const more = (i) => ({ pending: true, revised: i % 2 === 1, relations: ["entry:12", "entry:13", "entry:14", "entry:16", "person:1"], later: "以后再说", changes: 21, when: "大潮以后第三十七年" });
+  const one = (kind, i) => entry(kind, 1000 + n * 100 + KINDS.findIndex((k) => k.builtin === kind) * 50 + i, i % 3 ? `旧水塔${i}` : `名字很长很长的一座旧水塔，长到放不下${i}`, LONG, Array.from({ length: 4 }, (_, k) => `第 ${k + 1} 条：${LONG}`), more(i));
+  world.entries = [...world.entries.filter((e) => e.kind_id === 4), ...KINDS.filter((k) => k.builtin !== "factions").flatMap((k) => Array.from({ length: n }, (_, i) => one(k.builtin, i)))];
+  world.entries.forEach((e, i) => Object.assign(e, { pending: true, revised: i % 2 === 1 }));
+  world.people.forEach((p, i) => Object.assign(p, { pending: true, revised: i % 2 === 1, one: LONG }));
+  return { world, changes };
+}
+
 const LONG = "这一句话写得非常非常长，用来看看卡片里放不下的时候会不会伸到外面去，会不会把旁边的东西挤歪，会不会把按钮顶到看不见的地方，再写长一点，直到它无论如何也放不下为止";
 // 每样都很多、名字和说明都很长
 export function crowded() {

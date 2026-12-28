@@ -1,5 +1,6 @@
 import { computed, createApp, reactive, ref } from "vue";
 import ChatPanel from "../../frontend/js/chatpanel/ChatPanel.js";
+import { toEdits } from "../../frontend/js/book/edits.js";
 import { hasDrafts } from "../../frontend/js/ui/drafts.js";
 import TwoPane from "../../frontend/js/ui/TwoPane.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
@@ -10,6 +11,8 @@ import { fakeWorld } from "./fakeWorld.js";
 import { LIBRARY, manyTemplates, noTemplates, withOwn } from "./templateData.js";
 import { VOLUMES } from "./volumeData.js";
 import * as data from "./worldData.js";
+
+const NO_EDITS = { ...toEdits({ data: { items: [], unread: 0, total: 0 } }), news: [] };
 
 // 一个地址一种样子：?scene=world｜world-empty｜…。事件和请求都记在 .g-log 里，测试照它断言。
 const scene = new URLSearchParams(location.search).get("scene") || "world";
@@ -32,6 +35,9 @@ const WORLD_SCENES = {
   "world-ask-none": { make: data.empty, library: noTemplates, ask: true },
   "world-ask-many": { make: data.empty, library: manyTemplates, ask: true },
   "world-crowded": { make: data.crowded },
+  "world-waiting-3": { make: () => data.waiting(3) },
+  "world-waiting-8": { make: () => data.waiting(8) },
+  "world-waiting-30": { make: () => data.waiting(30) },
   "world-loading": { make: data.normal, loading: true },
   "world-error": { make: data.normal, loading: true, error: "读取失败：连不上本机的服务" },
 };
@@ -67,13 +73,13 @@ const World = {
     const job = computed(() => (blend.value?.state === "running" ? { kind: "blend" } : null));
     const goTo = (target) => (log("goTo", target), page.value.open(target));
     if (ask) events.say = (text) => (log("say", text), (chat.request = { text }));
-    return { state, actions, pane, page, shown, events, loading, error: error || "", shelf, ask, chat, cards, job, chatActions, goTo };
+    return { state, actions, pane, page, shown, events, loading, error: error || "", shelf, ask, chat, cards, job, chatActions, goTo, NO_EDITS };
   },
   template: `
     <TwoPane v-model:open="pane" main-label="世界观"><template #main>
       <WorldPage v-if="shown" ref="page" :world="loading ? null : state.world" :error="error" :chapters="state.chapters" :shelf="shelf" :actions="actions" :closable="pane === 'both'" v-on="events" @close="pane = 'chat'" />
     </template><template #chat>
-      <ChatPanel v-if="ask" :sessions="[]" :conversation="{ id: '', state: 'ready', error: '', rows: [] }" :cards="cards" :job="job" :request="chat.request" :composer="{ place: '世界观 · 蓝本', quotes: [], notes: [], handoff: { hint: '' } }" :shelf="shelf" :actions="chatActions" @go="goTo" @stop-job="actions.stopBlend" />
+      <ChatPanel v-if="ask" :sessions="[]" :conversation="{ id: '', state: 'ready', error: '', rows: [] }" :edits="NO_EDITS" :cards="cards" :job="job" :request="chat.request" :composer="{ place: '世界观 · 蓝本', quotes: [], notes: [], handoff: { hint: '' } }" :shelf="shelf" :actions="chatActions" @go="goTo" @stop-job="actions.stopBlend" />
       <div v-else class="ui-card g-chat"></div></template></TwoPane>`,
 };
 

@@ -164,6 +164,9 @@ def _words(column: str, value) -> str | None:
         return ""
     if column in _POINTS:
         return None
+    if column == "body":  # 卡纲存成一节一节的，节名「核心」作者没见过
+        kept = (x for x in value.split("\n") if x.strip("# \r") != "核心")
+        return "\n".join(x.lstrip("# ") for x in kept).strip()
     if isinstance(value, dict):
         return "、".join(filter(None, map(str, value.values())))
     if isinstance(value, list):

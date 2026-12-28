@@ -104,12 +104,12 @@ def _known(s: Session, chapter_id: str, x: dict) -> bool:
 
 
 def _want(s: Session, chapter_id: str, wants: dict[str, str]) -> list[str]:
-    """一章记一条，返回记了的人。得到了的也记：不然看起来他还想要更早那一章写的。主角不记。"""
+    """一章记一条，返回记了的人。得到了的也记：不然看起来他还想要更早那一章写的。"""
     noted = []
     for ref, text in wants.items():
         person = s.get_one(Character, ids.id_of(ref))
         others = [x for x in person.wants if x["chapter_id"] != chapter_id]
-        if person.tier != fields.TIERS[-1] and (text or others):
+        if text or others:
             person.wants = [*others, {"text": text, "chapter_id": chapter_id}]
             noted.append(ref)
     return noted

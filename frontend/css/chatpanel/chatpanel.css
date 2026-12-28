@@ -100,6 +100,8 @@
 
 /* 纸边上的一行：做过的事、带去处的、收起的交代 */
 .ch-hint { display: flex; align-items: center; gap: 4px; font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-muted); overflow-wrap: anywhere; }
+.ch-notice { position: relative; min-height: 36px; }
+.ch-u-tools--left { align-self: flex-start; margin-left: -8px; }
 .ch-n { position: relative; display: flex; align-items: center; gap: 2px; min-width: 0; min-height: 36px; border-radius: var(--ui-r-8); font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-muted); }
 .ch-row--fresh .ch-n { animation: ch-note 1.6s ease-out; }
 @keyframes ch-note { from { background: var(--ui-soft); } to { background: transparent; } }
@@ -256,11 +258,12 @@ button.ch-it__say:hover:enabled { background: color-mix(in srgb, var(--ui-soft) 
 .ch .ch-it__name { font-family: var(--ui-font-work); font-size: var(--ui-fs-14); }
 .ch-it__cue { flex: none; font-size: var(--ui-fs-12); color: var(--ui-deep); opacity: 0; }
 .ch-it__say:hover .ch-it__cue, .ch-it__say:focus-visible .ch-it__cue { opacity: 1; }
-.ch-it__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-line; font-size: var(--ui-fs-14); line-height: 1.7; color: var(--ui-ink-2); overflow-wrap: anywhere; }
-.ch-it--open .ch-it__text { -webkit-line-clamp: unset; }
+/* 收下之前要看得全：长的也不截，卡自己滚 */
+.ch-it__text { white-space: pre-line; font-size: var(--ui-fs-14); line-height: 1.7; color: var(--ui-ink-2); overflow-wrap: anywhere; }
 .ch-it--off .ch-it__name { font-weight: 400; text-decoration: line-through; }
 .ch-it--off .ch-it__name, .ch-it--off .ch-it__text { color: var(--ui-muted); }
-.ch-it--off .ch-it__text { -webkit-line-clamp: 1; }
+.ch-it--off .ch-it__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+.ch-it--off.ch-it--open .ch-it__text { -webkit-line-clamp: unset; }
 /* 给它写的意见。打字时的样子设计线还要再画，换的话只动这两条 */
 .ch-note { display: block; width: calc(100% - 8px); box-sizing: border-box; margin: 5px 0 2px 8px; padding: 1px 0 1px 10px; border: 0; border-left: 3px solid var(--ui-mid-green); background: transparent; color: var(--ui-deep); font-size: var(--ui-fs-14); line-height: 1.7; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .ch .ch-note__input { display: block; width: calc(100% - 8px); box-sizing: border-box; margin: 4px 0 2px 8px; padding: 4px 0; border: 0; border-bottom: 1.5px solid var(--ui-mid-green); border-radius: 0; background: transparent; color: var(--ui-deep); font-size: var(--ui-fs-14); outline: none; box-shadow: none; }
@@ -282,7 +285,10 @@ button.ch-it__say:hover:enabled { background: color-mix(in srgb, var(--ui-soft) 
 /* 输入框 */
 .ch-in { flex: none; width: 100%; max-width: 760px; margin: 0 auto; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 10px 12px; border-radius: 24px; background: var(--ui-tray); }
 .ch-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.ch-tags:empty { display: none; }
+.ch-tags:not(:has(.ch-tag, .ui-mark)) { display: none; }
+.ch-tags__first { display: contents; }
+/* 有要带去的改动时，所在的页和小标记占一行：名字让着小标记 */
+.ch-tags__first--mark { flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 6px; }
 .ch-tag { min-width: 0; max-width: 100%; box-sizing: border-box; height: 28px; display: inline-flex; align-items: center; padding: 0 10px; border: 0; border-radius: var(--ui-r-pill); background: var(--ui-soft); white-space: nowrap; }
 .ch .ch-tag { font-size: var(--ui-fs-13); color: var(--ui-deep); }
 .ch .ch-tag--quote, .ch .ch-tag--notes { background: var(--ui-line-soft); color: var(--ui-ink-2); }

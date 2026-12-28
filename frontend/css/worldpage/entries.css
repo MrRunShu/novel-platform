@@ -12,13 +12,15 @@
 .wp-pips { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding-right: 1px; }
 .wp-pips i { width: 6px; height: 6px; transform: rotate(45deg); background: currentColor; opacity: 0.22; }
 .wp-pips i.wp-on { opacity: 1; }
-.wp-grid { display: grid; gap: 14px; }
+.wp-grid { --wp-acts-row: 0px; display: grid; gap: 14px; }
+/* 有等他确认的：每一排高出「留下」「删除」那一行，卡里的字还是那么多 */
+.wp-grid:has(.wp-pend) { --wp-acts-row: 30px; }
 .wp-card { position: relative; display: flex; flex-direction: column; min-width: 0; border-radius: 16px; background: var(--ui-surface); box-shadow: inset 0 0 0 1px var(--wp-rim),0 2px 0 var(--wp-edge),0 3px 8px rgba(31,42,36,0.04); transition: transform 0.16s ease-out,box-shadow 0.16s ease-out; }
 .wp-card:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px var(--ui-ring),0 4px 0 var(--wp-edge-2),0 12px 22px rgba(31,42,36,0.10); }
 .wp-card.wp-pend { background: var(--wp-wait); box-shadow: inset 0 0 0 1px var(--ui-ai-line),0 2px 0 var(--wp-wait-edge),0 3px 8px rgba(31,42,36,0.04); }
 .wp-card.wp-out { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ui-dashed); transform: none; }
 .wp-card.wp-out>* { visibility: hidden; }
-.wp-grid.wp-slab { grid-template-columns: 1fr; grid-auto-rows: minmax(150px,212px); }
+.wp-grid.wp-slab { grid-template-columns: 1fr; grid-auto-rows: minmax(150px,calc(212px + var(--wp-acts-row))); }
 .wp-slab .wp-cb { display: grid; grid-template-columns: 64px minmax(0,1.15fr) minmax(0,1fr); grid-template-rows: auto auto 1fr auto; column-gap: 22px; row-gap: 4px; padding: 20px 24px 16px; }
 .wp-slab .wp-ctop { grid-column: 1; grid-row: 1/5; align-items: flex-start; }
 .wp-slab .wp-ord { font-family: var(--ui-font-work); font-size: 44px; line-height: 1; font-weight: 600; letter-spacing: 0; color: var(--ui-light-green); }
@@ -26,31 +28,29 @@
 .wp-slab .wp-one { grid-column: 2; grid-row: 2/4; font-size: 16px; line-height: 1.85; }
 .wp-slab .wp-rules { grid-column: 3; grid-row: 1/4; padding-left: 20px; border-left: 1px solid var(--ui-line-soft); align-self: stretch; justify-content: center; }
 .wp-slab .wp-ex { grid-column: 3; grid-row: 4; padding-left: 20px; }
-/* 下面那一行让给「确认」「忽略」 */
-.wp-slab .wp-pend .wp-ex { padding-bottom: 22px; }
 .wp-slab .wp-ft { grid-column: 2; grid-row: 4; }
-.wp-grid.wp-file { grid-template-columns: repeat(auto-fill,minmax(340px,1fr)); grid-auto-rows: minmax(200px,296px); }
+.wp-grid.wp-file { grid-template-columns: repeat(auto-fill,minmax(340px,1fr)); grid-auto-rows: minmax(200px,calc(296px + var(--wp-acts-row))); }
 .wp-file .wp-cb { padding-top: 0; }
 .wp-file .wp-ctop { margin: 0 -18px 6px; padding: 0 18px; min-height: 36px; background: var(--wp-slate); color: var(--wp-slate-ink); border-radius: 16px 16px 0 0; font-weight: 700; letter-spacing: 0.08em; }
 .wp-file .wp-card.wp-pend .wp-ctop { background: var(--ui-ai-tag); color: var(--ui-ai-ink); }
 .wp-file .wp-ord { color: inherit; opacity: 0.6; }
 .wp-file .wp-cname { font-size: 22px; }
 .wp-file .wp-rules { margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--ui-dashed); }
-.wp-grid.wp-law { grid-template-columns: 1fr; grid-auto-rows: minmax(110px,156px); }
+.wp-grid.wp-law { grid-template-columns: 1fr; grid-auto-rows: minmax(110px,calc(156px + var(--wp-acts-row))); }
 .wp-law .wp-cb { display: grid; grid-template-columns: 76px minmax(0,1fr) minmax(0,1fr); grid-template-rows: auto 1fr auto; column-gap: 20px; row-gap: 2px; padding: 0 20px 0 0; }
 .wp-law .wp-ctop { grid-column: 1; grid-row: 1/4; flex-direction: column; justify-content: center; gap: 0; background: var(--ui-ink-3); color: #FFFFFF; border-radius: 16px 0 0 16px; margin-bottom: 0; }
-.wp-law .wp-card.wp-pend .wp-ctop { background: var(--ui-honey); color: var(--ui-honey-ink); }
+.wp-law:not(.wp-sm) .wp-card.wp-pend { background: linear-gradient(to right,var(--ui-honey) 76px,var(--wp-wait) 76px); }
+.wp-law .wp-card.wp-pend .wp-ctop { background: transparent; color: var(--ui-honey-ink); }
 .wp-law .wp-ord { font-size: 24px; color: inherit; }
-.wp-law .wp-cname { grid-column: 2; grid-row: 1; padding-top: 16px; font-size: 20px; }
+.wp-law .wp-cname { grid-column: 2; grid-row: 1; padding-top: 13px; font-size: 20px; }
 .wp-law .wp-one { grid-column: 2; grid-row: 2; }
 .wp-law .wp-ft { grid-column: 2; grid-row: 3; padding-bottom: 12px; }
 .wp-law .wp-rules { grid-column: 3; grid-row: 1/3; padding: 16px 0 0 18px; border-left: 1px solid var(--ui-line-soft); }
 .wp-law .wp-ex { grid-column: 3; grid-row: 3; padding: 0 0 12px 18px; }
-.wp-law .wp-pend .wp-ex { padding-bottom: 38px; }
-.wp-grid.wp-place { grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); grid-auto-rows: minmax(190px,318px); }
+.wp-grid.wp-place { grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); grid-auto-rows: minmax(190px,calc(318px + var(--wp-acts-row))); }
 .wp-place .wp-cname { align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: 3px 12px 4px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--ui-deep); color: var(--ui-deep); font-size: 18px; }
-.wp-place .wp-card.wp-pend .wp-cname { box-shadow: inset 0 0 0 1.5px var(--ui-ai-ink); color: var(--ui-ai-ink); }
-.wp-grid.wp-thing { grid-template-columns: repeat(auto-fill,minmax(340px,1fr)); grid-auto-rows: minmax(170px,300px); }
+.wp-place:not(.wp-sm) .wp-card.wp-pend .wp-cname { box-shadow: inset 0 0 0 1.5px var(--ui-ai-ink); color: var(--ui-ai-ink); }
+.wp-grid.wp-thing { grid-template-columns: repeat(auto-fill,minmax(340px,1fr)); grid-auto-rows: minmax(170px,calc(300px + var(--wp-acts-row))); }
 .wp-thing .wp-cb { display: grid; grid-template-columns: 52px minmax(0,1fr); grid-template-rows: auto auto auto 1fr auto; column-gap: 14px; row-gap: 4px; }
 .wp-thing .wp-ctop { grid-column: 2; grid-row: 1; }
 .wp-thing .wp-gl { display: flex; grid-column: 1; grid-row: 1/4; width: 52px; height: 52px; font-size: 24px; }
@@ -58,17 +58,18 @@
 .wp-thing .wp-rules { grid-column: 1/3; }
 .wp-thing .wp-ex { grid-column: 1/3; align-self: end; padding: 6px 10px; border-radius: 8px; background: var(--ui-tray); color: var(--ui-ink-2); }
 .wp-thing .wp-ft { grid-column: 1/3; }
-.wp-grid.wp-slip { grid-template-columns: repeat(auto-fill,minmax(340px,1fr)); grid-auto-rows: minmax(160px,300px); }
+.wp-grid.wp-slip { grid-template-columns: repeat(auto-fill,minmax(340px,1fr)); grid-auto-rows: minmax(160px,calc(300px + var(--wp-acts-row))); }
 .wp-slip .wp-card { border-radius: 6px 16px 16px 6px; }
 .wp-slip .wp-card:before { content: ''; position: absolute; left: 7px; top: 10px; bottom: 10px; width: 3px; border-left: 1px solid var(--ui-ring); border-right: 1px solid var(--ui-ring); }
 .wp-slip .wp-cb { padding-left: 28px; }
 .wp-slip .wp-cname { font-size: 22px; }
-.wp-grid.wp-seal { grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); grid-auto-rows: minmax(220px,330px); }
+.wp-grid.wp-seal { grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); grid-auto-rows: minmax(220px,calc(330px + var(--wp-acts-row))); }
 .wp-seal .wp-cb { padding-top: 0; }
 .wp-seal .wp-ctop { margin: 0 -18px 8px; padding: 0 18px; min-height: 40px; border-radius: 16px 16px 0 0; color: var(--ui-ink-2); font-weight: 700; background: repeating-linear-gradient(135deg,var(--ui-line-soft) 0 6px,var(--ui-tray) 6px 12px); }
-.wp-seal .wp-cname { font-size: 21px; white-space: normal; }
-.wp-seal .wp-ex { white-space: normal; padding: 8px 10px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--ui-line); color: var(--ui-ink-2); }
-.wp-grid.wp-era { grid-template-columns: 1fr; grid-auto-rows: minmax(120px,190px); gap: 0; position: relative; padding-left: 150px; }
+.wp-seal .wp-cname { font-size: 21px; }
+.wp-seal:not(.wp-md, .wp-sm) .wp-cname { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.wp-seal .wp-ex { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; border: solid transparent; border-width: 8px 10px; border-radius: 8px; outline: 1px solid var(--ui-line); outline-offset: -1px; color: var(--ui-ink-2); }
+.wp-grid.wp-era { grid-template-columns: 1fr; grid-auto-rows: minmax(120px,calc(190px + var(--wp-acts-row))); gap: 0; position: relative; padding-left: 150px; }
 .wp-era:before { content: ''; position: absolute; left: 126px; top: 8px; bottom: 8px; width: 2px; background: var(--wp-mint-edge); }
 .wp-era .wp-card { margin: 7px 0; }
 .wp-era .wp-card:after { content: ''; position: absolute; left: -30px; top: 26px; width: 10px; height: 10px; border-radius: 50%; background: var(--ui-surface); box-shadow: 0 0 0 2px var(--ui-mid-green); }
@@ -78,12 +79,12 @@
 .wp-era .wp-one, .wp-era .wp-ft { grid-column: 1; }
 .wp-era .wp-rules { grid-column: 2; grid-row: 1/3; padding-left: 18px; border-left: 1px solid var(--ui-line-soft); }
 .wp-era .wp-ex { grid-column: 2; grid-row: 3; padding-left: 18px; }
-.wp-era .wp-when { position: absolute; left: -150px; top: 22px; width: 112px; text-align: right; font-family: var(--ui-font-work); font-size: 16px; font-weight: 600; color: var(--ui-deep); white-space: nowrap; display: block; }
-.wp-grid.wp-md.wp-slab { grid-auto-rows: minmax(120px,150px); }
-.wp-grid.wp-md.wp-law { grid-auto-rows: minmax(96px,128px); }
-.wp-grid.wp-md.wp-file, .wp-grid.wp-md.wp-place, .wp-grid.wp-md.wp-thing, .wp-grid.wp-md.wp-slip, .wp-grid.wp-md.wp-seal { grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); grid-auto-rows: minmax(170px,216px); }
+.wp-era .wp-when { position: absolute; left: -150px; top: 22px; width: 112px; text-align: right; font-family: var(--ui-font-work); font-size: 16px; font-weight: 600; color: var(--ui-deep); overflow-wrap: anywhere; display: block; }
+.wp-grid.wp-md.wp-slab { grid-auto-rows: minmax(120px,calc(150px + var(--wp-acts-row))); }
+.wp-grid.wp-md.wp-law { grid-auto-rows: minmax(96px,calc(128px + var(--wp-acts-row))); }
+.wp-grid.wp-md.wp-file, .wp-grid.wp-md.wp-place, .wp-grid.wp-md.wp-thing, .wp-grid.wp-md.wp-slip, .wp-grid.wp-md.wp-seal { grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); grid-auto-rows: minmax(170px,calc(216px + var(--wp-acts-row))); }
 .wp-grid.wp-md .wp-rules .wp-rule:nth-child(n+3) { display: none; }
-.wp-grid.wp-sm { grid-template-columns: repeat(auto-fill,minmax(176px,1fr)); grid-auto-rows: 118px; gap: 10px; padding-left: 0; }
+.wp-grid.wp-sm { grid-template-columns: repeat(auto-fill,minmax(176px,1fr)); grid-auto-rows: calc(118px + var(--wp-acts-row)); gap: 10px; padding-left: 0; }
 .wp-grid.wp-sm:before { display: none; }
 .wp-grid.wp-sm .wp-card { margin: 0; border-radius: 12px; }
 .wp-grid.wp-sm .wp-card:before, .wp-grid.wp-sm .wp-card:after { display: none; }
@@ -142,6 +143,7 @@
 .wp-memh { display: flex; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; color: var(--ui-muted); }
 .wp-memh b { font-weight: 700; color: var(--ui-deep); }
 .wp-pg { display: grid; grid-template-columns: repeat(auto-fill,minmax(168px,1fr)); grid-auto-rows: 136px; gap: 12px; }
+.wp-pg:has(.wp-pend) { grid-auto-rows: 146px; }
 .wp-p { position: relative; display: flex; flex-direction: column; min-width: 0; border-radius: 14px; background: var(--ui-surface); box-shadow: inset 0 0 0 1px var(--ui-line),0 2px 0 var(--wp-edge); overflow: hidden; transition: transform 0.16s ease-out,box-shadow 0.16s ease-out; }
 .wp-p:hover { transform: translateY(-2px); box-shadow: inset 0 0 0 1px var(--ui-mid-green),0 4px 0 var(--wp-edge-2),0 12px 22px rgba(31,42,36,0.10); }
 .wp-p.wp-lead { grid-column: span 2; box-shadow: inset 0 0 0 1.5px var(--ui-deep),0 2px 0 var(--wp-deep-edge); }
@@ -174,7 +176,12 @@
 /* 放不下的小规则整条不露：竖排换列，先垫一个 0 高的，第一条放不下也会被挤到看不见的下一列 */
 .wp-rules::before { content: ''; width: 100%; height: 0; }
 .wp-md .wp-one { -webkit-line-clamp: 2; }
-.wp-pend .wp-ft { padding-right: 150px; }
+/* 格子会把它拉高，省略号后面的字就又露出来半行 */
+.wp-slab .wp-one, .wp-law .wp-one, .wp-era .wp-one { align-self: start; }
+.wp-md.wp-slab .wp-cb { padding: 14px 24px 12px; }
+.wp-md.wp-law .wp-cname { padding-top: 9px; }
+.wp-md.wp-seal .wp-cb { gap: 4px; }
+.wp-md.wp-seal .wp-ex { display: block; border-width: 4px 10px; white-space: nowrap; }
 .wp-byai { flex: none; white-space: nowrap; }
 .wp-dim2 { color: var(--ui-muted); }
 .wp-spare > .ui-lk { margin-left: -12px; }

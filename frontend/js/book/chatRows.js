@@ -28,6 +28,7 @@ const EVENTS = {
 
 export function toRow({ role, event, data, text, quote, uuid, chosen_skills: skills = [] }) {
   if (role === "user") return { kind: "author", text, quote: quote?.text, skills, uuid, can: ["rewind", "fork"] };
+  if (role === "notice") return { kind: "notice", text, uuid, can: ["rewind", "fork"] };
   if (role === "assistant") return { kind: "ai", text, uuid };
   return EVENTS[event]?.(data) || null;
 }
@@ -65,6 +66,9 @@ export function skillsUsed(rows, talking) {
     if (row.kind === "author") {
       close();
       turn = { names: new Set((row.skills || []).map((x) => x.name)), told: [], rows: [] };
+    } else if (row.kind === "notice") {
+      close();
+      turn = { names: new Set(), told: [], rows: [] };
     } else if (row.kind === "skills") row.names.forEach((x) => turn?.names.add(x));
     else {
       row.off?.forEach((x) => turn?.names.delete(x));

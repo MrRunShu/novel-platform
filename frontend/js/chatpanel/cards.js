@@ -2,7 +2,7 @@ import { computed, nextTick, ref } from "vue";
 import { COMMON } from "../labels/base.js";
 import OpinionCard from "../review/OpinionCard.js";
 import BlendCard from "./BlendCard.js";
-import { batchItems } from "./cardQueue.js";
+import { batchItems, isTicked } from "./cardQueue.js";
 import { CARD } from "./labels.js";
 import IdeasCard from "./IdeasCard.js";
 import Lines from "./Lines.js";
@@ -129,7 +129,7 @@ const ProposalCard = {
     <Foot :card="card" :busy="busy" :no="reasonOpen ? '' : card.no || COMMON.ignore" :yes="card.yes || COMMON.adopt" @more="$emit('answer', { key: $event })" @no="askReason" @yes="$emit('answer', { key: 'yes' })" />`,
 };
 
-// 批量建议卡：每样一个勾、先全勾上，一次交上去。勾着的原样采纳，没勾的不要。
+// 批量建议卡：每样一个勾、先全勾上（要逐条确认的先不勾），一次交上去。勾着的原样采纳，没勾的不要。
 // 能写意见的（card.talk）：点那段字，就在它下面写一句，写完收成一句批注；写了意见的那几样交给 AI 改
 const BatchCard = {
   components: { Foot, NoteLine },
@@ -139,7 +139,8 @@ const BatchCard = {
     const { draft } = props;
     const { go } = usePanel();
     const writing = ref(""); // 正在给哪一样写意见
-    const ticked = computed(() => batchItems(props.card).filter((it) => !draft.off[it.id]));
+    const isOn = (it) => isTicked(props.card, draft, it);
+    const ticked = computed(() => batchItems(props.card).filter((it) => isOn(it)));
     const noteOf = (it) => (props.card.talk && draft.notes[it.id]?.trim()) || "";
     const held = computed(() => ticked.value.filter(noteOf).map((it) => it.id));
     const picks = computed(() => ticked.value.filter((it) => !noteOf(it)).map((it) => it.id));
@@ -147,7 +148,7 @@ const BatchCard = {
     // 同一个人的几格去的是同一处，点组名去；各去各处的点名字
     const linkOf = (g) => (props.card.talk && g.items.every((it) => it.link && it.link === g.items[0].link) ? g.items[0].link : "");
     function toggle(it) {
-      draft.off[it.id] = !draft.off[it.id];
+      draft.off[it.id] = isOn(it);
       if (writing.value === it.id) writing.value = "";
     }
     function press(it) {
@@ -155,31 +156,30 @@ const BatchCard = {
       draft.off[it.id] = false; // 去掉勾的，点一下就要回来
       writing.value = writing.value === it.id ? "" : it.id;
     }
-    const cue = (it) => (!props.card.talk ? "" : draft.off[it.id] ? CARD.takeBack : noteOf(it) ? CARD.changeNote : CARD.writeNote);
+    const cue = (it) => (!props.card.talk ? "" : !isOn(it) ? CARD.takeBack : noteOf(it) ? CARD.changeNote : CARD.writeNote);
     function yes() {
-      if (none.value) return emit("answer", { key: "no" });
       const said = props.card.groups.flatMap((g) => g.items.filter((it) => held.value.includes(it.id)).map((it) => CARD.noteOn(g.of, it.name, noteOf(it))));
       emit("answer", { key: "yes", picks: picks.value, ...(said.length && { held: held.value, text: CARD.revise(said) }) });
     }
-    return { writing, noteOf, held, picks, none, linkOf, toggle, press, cue, yes, go, CARD, COMMON };
+    return { isOn, writing, noteOf, held, picks, none, linkOf, toggle, press, cue, yes, go, CARD, COMMON };
   },
   template: `
     <div class="ch-leaf__body">
       <div v-if="card.talk" class="ch-it__lead">{{ CARD.talkLead }}</div>
       <div v-for="g in card.groups" :key="g.kind + g.of" class="ch-grp">
         <component :is="linkOf(g) ? 'button' : 'span'" :type="linkOf(g) ? 'button' : null" class="ch-grp__name" @click="linkOf(g) && go(linkOf(g))">{{ CARD.group[g.kind] }}{{ g.of && ' · ' + g.of }}{{ linkOf(g) && ' ›' }}</component>
-        <div v-for="it in g.items" :key="it.id" class="ch-it" :class="{ 'ch-it--off': draft.off[it.id], 'ch-it--open': writing === it.id }">
-          <button type="button" class="ch-ck" role="checkbox" :aria-checked="!draft.off[it.id]" :aria-label="it.name" :disabled="busy" @click="toggle(it)"><i aria-hidden="true"></i></button>
+        <div v-for="it in g.items" :key="it.id" class="ch-it" :class="{ 'ch-it--off': draft.off[it.id] && !isOn(it), 'ch-it--open': writing === it.id }">
+          <button type="button" class="ch-ck" role="checkbox" :aria-checked="isOn(it)" :aria-label="it.name" :disabled="busy" @click="toggle(it)"><i aria-hidden="true"></i></button>
           <div class="ch-it__main">
             <component :is="card.talk || it.link ? 'button' : 'div'" :type="card.talk || it.link ? 'button' : null" class="ch-it__say" :disabled="card.talk ? busy : null" :aria-expanded="card.talk ? writing === it.id : null" @click="press(it)">
               <span class="ch-it__head"><span class="ch-it__name">{{ it.name }}</span><span class="ch-it__cue">{{ cue(it) }}</span></span>
               <span class="ch-it__text">{{ it.text }}</span></component>
-            <NoteLine v-if="card.talk && !draft.off[it.id] && (writing === it.id || noteOf(it))" v-model="draft.notes[it.id]" :open="writing === it.id" :name="it.name" :busy="busy" @open="writing = it.id" @done="writing = ''" />
+            <NoteLine v-if="card.talk && isOn(it) && (writing === it.id || noteOf(it))" v-model="draft.notes[it.id]" :open="writing === it.id" :name="it.name" :busy="busy" @open="writing = it.id" @done="writing = ''" />
           </div></div></div>
     </div>
     <div v-if="card.talk" class="ch-acts ch-acts--ruled">
       <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busy" @click="$emit('answer', { key: 'no' })">{{ CARD.ignoreAll }}</button><span class="ui-sp"></span>
-      <button type="button" class="ui-b1" :disabled="busy" @click="yes">{{ busy ? COMMON.busy : none ? CARD.noneOf : CARD.pickedYes(card.yes || COMMON.adopt, picks.length, held.length) }}</button></div>
+      <button type="button" class="ui-b1" :disabled="busy || none" @click="yes">{{ busy ? COMMON.busy : CARD.pickedYes(card.yes || COMMON.adopt, picks.length, held.length) }}</button></div>
     <Foot v-else :card="card" :busy="busy" :no="card.no || CARD.ignoreAll" :yes="CARD.pickedYes(card.yes || COMMON.adopt, picks.length)" :blocked="none" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 

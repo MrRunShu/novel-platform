@@ -1,9 +1,10 @@
 import { computed, inject, ref, watch } from "vue";
 import { toRun } from "../book/cardShapes.js";
-import { countInbox } from "../book/inbox.js";
+import { countInbox, oneByOne } from "../book/inbox.js";
 import { queueCards } from "../chatpanel/cardQueue.js";
 import { refGroups } from "../book/refGroups.js";
 import { use } from "../book/resource.js";
+import { useEdits } from "../book/useEdits.js";
 import ChatPanel from "../chatpanel/ChatPanel.js";
 import { reasonOf, refId, refType } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
@@ -16,8 +17,9 @@ import { reviewOwner, roundOf } from "../review/model.js";
 import { ownModel } from "../settings/modelOptions.js";
 import { settings, settingsEvents } from "./settings.js";
 import { skills } from "./skills.js";
-import { undoChange } from "./undo.js";
+import { undoChange, undoEdit } from "./undo.js";
 
+const BUSY = 409;
 const KEPT = 20; // 记住最近几次审核他说过什么
 
 // 右边的聊天栏，各页共用一个：换页时它不重开，回到一半的话、打到一半的字都在。
@@ -26,13 +28,16 @@ export default {
   props: { closable: Boolean },
   emits: ["close"],
   setup() {
-    const { book, chat, desk, place, ready, goTo, show, wish, shelf, nameOf } = useBook();
+    const { book, chat, desk, place, ready, goTo, show, locate, wish, shelf, nameOf } = useBook();
     const openSettings = inject("openSettings");
     use(() => skills);
     const next = use(() => (ready.value ? book.next(place.value.kind === "card" ? place.value.id : "") : null));
 
     const conversation = computed(() => ({ id: chat.state.id, state: chat.state.state, error: chat.state.error, rows: chat.rows.filter((r) => r.kind !== "card") }));
     const status = computed(() => settings.data && { settings: settings.data, usedTokens: chat.state.usedTokens, compacting: chat.state.compacting });
+
+    const editsRead = use(() => book.edits);
+    const edits = useEdits(() => editsRead.value, () => !!chat.state.reply);
 
     // ---- 正在干的活 ----
     const job = computed(() => book.jobOf(place.value.owner));
@@ -86,6 +91,7 @@ export default {
     const openCard = computed(() => (place.value.kind === "card" ? book.card(place.value.id).data : null));
     const front = computed(() => queueCards(desk.cards.value, desk.request.value?.card)[0]); // 右边摆在最前的那张，和 ChatDock 同一种排法
     const step = computed(() => nextBox({ run: running.value, card: front.value, next: next.value?.data, error: next.value?.error, route: openCard.value?.route }));
+    const unsure = computed(() => oneByOne(desk.inbox.value)); // 他要逐条确认的，不挡着下一步，只说还有几样
     const going = ref(false);
     async function goNext() {
       if (step.value.state === "here") return desk.pin(front.value.id); // 他收起来的也展开
@@ -108,8 +114,13 @@ export default {
     const groups = computed(() => refGroups({ lines: lines.value?.data, world: world.value?.data, toc: toc.value?.data, route: place.value.kind === "card" ? book.card(place.value.id).data?.route : null }));
 
     // ---- 记录里一行上的事 ----
+    // 刚建好的卡接着在起草，占着它撤不了：停下起草再撤
+    const takeBack = (undo) => undo().catch(async (e) => {
+      if (e.status !== BUSY || !(await desk.stopDrafting())) throw e;
+      return undo();
+    });
     const rowActions = {
-      undo: async (row) => (await undoChange(book, row.change_id)) && chat.reload(),
+      undo: async (row) => (await takeBack(() => undoChange(book, row.change_id))) && chat.reload(),
       retry: () => chat.retry(),
       next: (row) => desk.proceed(row.step.target.split(":")[1] || ""),
       async rewind(row) {
@@ -123,6 +134,7 @@ export default {
       send: desk.say,
       row: (row, name) => rowActions[name](row),
       card: desk.act,
+      undoEdit: (id) => takeBack(() => undoEdit(book, id)),
       searchSessions: chat.search,
       renameSession: chat.rename,
       removeSession: chat.remove,
@@ -146,15 +158,15 @@ export default {
     }, { immediate: true });
     const onChat = (choice) => settingsEvents.assign({ task: "chat", ...choice });
     return {
-      groups, picking, skills, book, chat, desk, shelf, show, next, conversation, status, running, step, going, goNext, composer, review, actions, request, openSession, stopJob, soft, openSettings,
+      groups, picking, skills, book, chat, desk, shelf, show, locate, edits, next, conversation, status, running, step, going, goNext, unsure, composer, review, actions, request, openSession, stopJob, soft, openSettings,
       setModel: (picked) => onChat({ ...picked, effort: "" }),
       setEffort: (effort) => onChat({ ...ownModel(settings.data, "chat"), effort }), // 没单独选模型的，不能因此写死成现在这个
       toInbox: () => goTo(place.value.kind === "card" ? "inbox:" : place.value.kind === "volume" ? `volume:${place.value.id}` : "page:world"),
     };
   },
   template: `
-    <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :step="step" :next="next?.data" :step-busy="going || !!running?.stopping" :status="status" :request="request"
-               :shelf="shelf" :skills="skills" :review="review" :ref-groups="groups" :closable="closable" :actions="actions" @close="$emit('close')" @need-refs="picking = true" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
+    <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :step="step" :unsure="unsure" :edits="edits" :next="next?.data" :step-busy="going || !!running?.stopping" :status="status" :request="request"
+               :shelf="shelf" :skills="skills" :review="review" :ref-groups="groups" :closable="closable" :actions="actions" @close="$emit('close')" @need-refs="picking = true" @go="show" @look="locate" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
                @next="goNext" @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
                @model="setModel" @effort="setEffort" @more="openSettings('providers')" @fill-context="openSettings('providers', status.settings.tasks.chat.using.provider)" @compact="soft(chat.compact())" />`,
 };

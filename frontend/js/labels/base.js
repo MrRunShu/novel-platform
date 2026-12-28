@@ -16,6 +16,8 @@ export const COMMON = {
   legend: "说明",
   mergeView: "合并视图",
   nextStep: "下一步",
+  unsure: (n) => `${n} 样没确认`,
+  unsureTip: "AI 写的，等你逐条确认 · 点击去看",
   original: "原文",
   fix: "改法",
   noChapter: "未分章",
@@ -181,6 +183,37 @@ export const NAV = {
   settings: "设置",
   noModel: "未连接",
   allBooks: "全部的书",
+};
+
+// 作者在左边改过的几处：顶框右边那一段、清单、卡和输入框上的小标记
+export const EDITS = {
+  title: "最近的改动",
+  name: "改动",
+  idle: "暂无",
+  failed: "没读出来",
+  reading: "正在读",
+  unread: "未读",
+  read: "已读",
+  fold: COMMON.fold,
+  open: "查看改动清单",
+  list: "清单",
+  count: (n) => `${n > 999 ? "999+" : n} 处`,
+  kind: { add: "新增", edit: "修改", del: "删除" },
+  what: ({ kind, by_ai: byAi }) => (kind === "del" && byAi !== false ? "删除的 AI 内容" : EDITS.kind[kind]),
+  state: { unread: "AI 未读", read: "AI 已读", direct: "直接改好" },
+  cut: (total, n) => `共 ${total} 处，列出最近 ${n} 处`,
+  legend: { solid: "新增、修改", hollow: "删除", dark: "AI 未读", light: "AI 已读、直接改好" },
+  look: "定位",
+  lookTip: "左边翻到这一处",
+  undo: { add: "删除", edit: "撤销", del: "恢复" },
+  before: (text) => `原来：${text}`,
+  written: "AI 已按这一处写过，写好的内容不会自动改。",
+  still: (what) => `仍要${what}`,
+  more: (n) => `再显示 ${n} 处`,
+  none: "改动已全部撤销，清单为空。",
+  willCarry: (n) => `将带上 ${n}`,
+  carried: (n) => `已带上 ${n}`,
+  onSend: (n) => `发送时带上 ${n}`,
 };
 
 export const PANE = { chat: "AI 助手", openChat: "打开对话" };

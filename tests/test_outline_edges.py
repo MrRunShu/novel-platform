@@ -486,3 +486,34 @@ def test_settling_in_a_real_turn_leaves_one_line_and_can_be_taken_back(loop):
     assert [x["answer"] for x in b.said_in_chat("done")] == ["去找船"]
     rows = chat_history(b.svc, b.nid, f"card:{b.card}")["messages"]
     assert next(x for x in rows if x.get("event") == "report")["data"]["title"].startswith("写好了第 1 章")
+
+
+# ---- 主角眼下想办成什么 ----
+
+
+def test_what_the_hero_wants_now_is_told_when_asking_for_the_next_chapter(d):
+    hero, chapter = builders.character(d.root, d.nid, "沈砚", tier="主角"), d.written("出发")
+    d.begin()
+    assert "没有记下来，从最近写完的一章里看" in _hero_now(d)
+    d.wants(hero, "找到过江的船", chapter)
+    assert "- 沈砚最想办成的：找到过江的船" in _hero_now(d)
+    assert "好久没出场的人" not in material.read(d.root, d.nid, d.card).text  # 主角不算没出场的人
+
+
+def _hero_now(d) -> str:
+    return material.read(d.root, d.nid, d.card).text.partition("## 主角眼下\n")[2].partition("\n\n")[0]
+
+
+def test_what_the_hero_wants_is_noted_after_a_chapter(b):
+    hero = builders.character(b.root, b.nid, "燕", tier="主角").partition(":")[2]
+    chapter = b.written(update=update_reply(想要=[{"谁": "燕", "想要什么": "回家"}]), text="# 上岸\n\n燕来了。")
+    assert b.cells(Character, hero, "wants") == [{"text": "回家", "chapter_id": chapter}]
+
+
+def test_a_long_idea_is_sent_back_once_to_be_shortened(d):
+    d.begin()
+    long = "他" * 51
+    d.model.sides["chapter_ideas"] = [ideas_reply(long, "乙", "丙"), ideas_reply("甲", "乙", "丙")]
+    assert [x["text"] for x in d.ask("chapter")["ideas"]] == ["甲", "乙", "丙"]
+    d.model.sides["chapter_ideas"] = ideas_reply(long + "一", long + "二", long + "三")  # 一直改不短的也收下，不白问
+    assert len(d.ask("chapter")["ideas"]) == 3

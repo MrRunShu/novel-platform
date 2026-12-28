@@ -8,8 +8,8 @@ import { CLASH_NAME, IDEAS, KEEP_TEXT } from "./labels.js";
 export const isTip = (item) => item.kind === "tip";
 // 审核断了、改一条意见没改成，审核里点「解决」改好了的几段：都不挡着他往下写。sideJob 是审核那个位上最近的一件活
 const isAside = (item, sideJob) => (item.id.startsWith("rework:") && !!item.review) || (item.type === "error" && (!!item.review || (!!sideJob && item.id === `job:${sideJob.id}`)));
-// 不答也能往下做的（canWait）：建议，和推完了留着看的问题。推演停在上面等他答的问题不算
-const canWait = (item) => isTip(item) || (item.kind === "issue" && !item.id.startsWith("ask:"));
+// 不答也能往下做的（canWait）：他说了要逐条确认的一批（在世界观页上一条条定）；建议，和推完了留着看的问题。推演停在上面等他答的问题不算
+const canWait = (item) => isTip(item) || !!item.one_by_one || (item.kind === "issue" && !item.id.startsWith("ask:"));
 
 const WORKING = ["running", "waiting"];
 const QUOTED = "原文：";
@@ -40,6 +40,12 @@ export function toItem(item, { nameOf, stepNo, lastStage = null, sideJob = null,
   const no = item.id.startsWith("rework:") ? KEEP_TEXT : item.no; // 照意见改好的几段：和正文旁边那个按钮同一个说法
   const aside = isAside(item, sideJob);
   return { ...item, no, from, points: pointsOf(item), aside, failure: failureOf(item.id, sideJob), canWait: aside || canWait(item), doing: WORKING.includes(cardJob?.state) ? cardJob.label : "" };
+}
+
+// 他说了要逐条确认、还没定的那几样：几样，头一样去哪看。没有是 null
+export function oneByOne(items) {
+  const rest = items.filter((x) => x.one_by_one).flatMap((x) => x.groups.flatMap((g) => g.items));
+  return rest.length ? { count: rest.length, link: rest.find((x) => x.link)?.link || "page:world" } : null;
 }
 
 // 等他定几件：一批新内容一次勾完，算一件

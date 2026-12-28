@@ -15,6 +15,13 @@ async function confirmed(send) {
 export const undoChange = (book, changeId) => confirmed((confirm) => book.change("POST", `/changes/${changeId}/undo`, { confirm }, { quiet: true }));
 export const undoBlend = (book) => confirmed((confirm) => book.change("POST", "/blueprint/blend/undo", { confirm }));
 
+// 清单里的一处：连着改的几次一起撤。已经没有了的（别处撤过），把清单换成现在的
+export const undoEdit = (book, id) =>
+  confirmed((confirm) => book.change("POST", `/edits/${id}/undo`, { confirm }, { quiet: true })).catch((e) => {
+    if (e.status === 404) book.edits.load();
+    throw e;
+  });
+
 // 一次改动存好以后，底下说一句，给一个「撤销」。undone 是撤完以后做的
 export function offerUndo(book, changeId, undone) {
   say(SAID.changed, async () => {

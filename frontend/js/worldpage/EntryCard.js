@@ -59,6 +59,6 @@ export default {
         <span v-if="view.extra" class="wp-ex" :title="view.extra">{{ view.extra }}</span>
         <span class="wp-ft"><span v-for="b in view.badges" :key="b.cls" :class="b.cls" :title="b.tip || null">{{ b.text }}</span></span>
       </button>
-      <SmallDecide v-if="pending" class="wp-acts" :target="self" :revised="entry.revised"><span class="wp-byai">{{ entry.revised ? PAGE.aiRevised : COMMON.aiWrote }}</span></SmallDecide>
+      <SmallDecide v-if="pending" class="wp-acts" :target="self" :revised="entry.revised"><span class="wp-byai" :title="entry.revised ? PAGE.aiRevised : null">{{ entry.revised ? PAGE.aiRevised : COMMON.aiWrote }}</span></SmallDecide>
     </div>`,
 };

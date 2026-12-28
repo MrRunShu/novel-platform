@@ -8,12 +8,13 @@ const AGAIN = 1200; // 毫秒：回复还在后台写、这里却没在听时，
 /**
  * 一本书里和 AI 的对话：在看哪一个、说过什么、正在回的那一句。组件收起、换页都不影响它，回复接着收。
  * at() 给他现在在哪一页（world、card:…），每句话都带着；kept 是记在浏览器里的 { id 在看哪个对话, aside 他说先不用的那张确认卡 }。
- *   state   { id（空 = 还没说过话的新对话）, state, error, reply 正在回复, question 停下来问的那张卡, usedTokens, compacting }
+ *   state   { id（空 = 还没说过话的新对话）, state, error, reply 正在回复, question 停下来问的那张卡, usedTokens, compacting, spoken 他说过几句话 }
  *   rows    一行一行的记录；confirm 是摆出来等他点头的那张卡
+ *   respond({ why, review_id })  他在左边做完一件事，请 AI 主动接一句。没有可说的就什么都不发生
  *   say(文字, { quote, notes, skills 指定的 [{ id, name }], queued })  answer(卡, 回答)   后端收下了就算完，不等回复完
  */
 export function openChat(book, { at, kept }) {
-  const state = shallowReactive({ id: "", state: "ready", error: "", reply: null, question: null, usedTokens: 0, compacting: false });
+  const state = shallowReactive({ id: "", state: "ready", error: "", reply: null, question: null, usedTokens: 0, compacting: false, spoken: 0 });
   const rows = shallowReactive([]);
   let listening = null; // 正听着的那一次回复
   let timer = 0;
@@ -37,6 +38,7 @@ export function openChat(book, { at, kept }) {
   }
   function show(id) {
     leave();
+    asked = null;
     rows.splice(0);
     enter(id);
     Object.assign(state, { state: id ? "loading" : "ready", error: "", reply: null, question: null, usedTokens: 0, compacting: false });
@@ -99,6 +101,9 @@ export function openChat(book, { at, kept }) {
   }
 
   const on = {
+    notice(data) {
+      if (!rows.some((r) => r.uuid === data.uuid)) rows.push({ ...toRow({ role: "notice", ...data }), id: newId() });
+    },
     token: ({ text }) => {
       if (state.reply.text) state.reply = { stopping: state.reply.stopping }; // 开口说话了，「正在读取」这种字收掉
       grow(text);
@@ -138,6 +143,7 @@ export function openChat(book, { at, kept }) {
     const mine = new AbortController();
     const { id } = state;
     const events = await apiStream(`/novels/${book.id}${url(tail)}`, { page_scope: at(), ...body }, mine.signal);
+    if (!events) return null;
     if (state.id !== id) return mine.abort(); // 等的时候他换到别的对话去了：后台照样回，回来再看
     clearTimeout(timer);
     listening = mine;
@@ -146,20 +152,38 @@ export function openChat(book, { at, kept }) {
     return () => follow(events, mine);
   }
 
+  let asked = null; // 最近一次请它主动接的话；他自己说了话就清掉
+  async function respond(what) {
+    await started?.catch(() => {});
+    await ensure();
+    const receive = await post("/respond", what);
+    if (!receive) return;
+    asked = what;
+    rows.splice(0, rows.length, ...rows.filter((r) => r.kind !== "error"));
+    receive();
+  }
   async function say(text, { quote = null, notes = [], skills = [], retry = false, queued = false } = {}) {
     await started?.catch(() => {}); // 刚打开书就说话：等它定下看哪个对话，不然这句会被换掉
     await ensure();
     const receive = await post("", { text, quote, notes, retry, skills: skills.map((x) => x.id) });
     if (!receive) return;
+    spoke();
     if (retry) rows.splice(0, rows.length, ...rows.filter((r) => r.kind !== "error"));
     else rows.push({ id: newId(), kind: "author", text, quote: quote?.text, skills, queued });
     receive();
   }
-  const answer = async (card, { key, text = "" }) => (await post("/answer", { id: card.id, key, text }))?.();
+  async function answer(card, { key, text = "" }) {
+    const receive = await post("/answer", { id: card.id, key, text });
+    if (!receive) return;
+    spoke();
+    receive();
+  }
+  const spoke = () => ((asked = null), state.spoken++);
 
   // ---- 一个对话上的别的事 ----
 
   function retry() {
+    if (asked) return respond(asked);
     const { text, skills } = rows.findLast((r) => r.kind === "author");
     return say(text, { retry: true, skills });
   }
@@ -203,6 +227,7 @@ export function openChat(book, { at, kept }) {
     show,
     reload,
     say,
+    respond,
     answer,
     retry,
     stop,

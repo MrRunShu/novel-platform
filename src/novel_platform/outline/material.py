@@ -129,6 +129,7 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
         ),
         section("更早的一个阶段（写完了）", _ended_text(stages[-2]) if len(stages) > 1 else ""),
         _stage_section(s, order, settings, stage),
+        section("主角眼下", _hero_now(s, order, order.until(moment), last)),
         section(
             "没收的伏笔",
             "\n".join(
@@ -151,6 +152,16 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
     return Material(text, stage, codes, {*numbered["F"], *(x["ref"] for x in away)}, settings)
 
 
+def _hero_now(s: Session, order: Timeline, until: tuple, last: dict | None) -> str:
+    """主角最想办成什么、上一章停在哪：下一章从这里长出来。没记过他想要什么的（以前写的章），让模型自己从正文里看。"""
+    heroes = s.scalars(select(Character).where(Character.tier == fields.TIERS[-1]))
+    wants = {x.name: want["text"] for x in heroes if (want := chapter_notes.want_at(order, x, until))}
+    told = [f"- {name}最想办成的：{text}" for name, text in wants.items()]
+    if last and not told:
+        told = ["- 最想办成的：没有记下来，从最近写完的一章里看"]
+    return "\n".join([*told, *([f"- 上一章停在：{last['end_state']}"] if last and last.get("end_state") else [])])
+
+
 def _unseen(s: Session, card: Card) -> list[str]:
     """写到它的那一章删了，就又算没写过。"""
     return [x["text"] for x in card.scenes if not (x["used_in"] and s.get(Chapter, x["used_in"]))]
@@ -168,7 +179,7 @@ def _away(s: Session, order: Timeline, until: tuple, settings: Settings) -> list
     out = []
     for x in settings.people:
         want = wants.get(x["ref"])
-        if not want or x["ref"] in lately or want["chapter_id"] not in present:
+        if not want or x["tier"] == fields.TIERS[-1] or x["ref"] in lately or want["chapter_id"] not in present:
             continue
         seen = [c for c in done if x["ref"] in present[c]] or [want["chapter_id"]]
         out.append({"ref": x["ref"], "name": x["name"], "wants": want["text"], "no": order.number(seen[-1])})

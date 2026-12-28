@@ -69,6 +69,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     seed: (id) => toLines({ view: { tab: "seeds" }, flashId: id }),
     kind: toWorld,
     entry: toWorld,
+    requirement: toWorld,
     person: toWorld,
     system: toWorld,
     template: toWorld,

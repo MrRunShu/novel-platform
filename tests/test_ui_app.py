@@ -226,9 +226,8 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     assert "主角这样写，可以吗？" in asked
     app.shot("流程_开完书")
 
-    # 第一张卡：带一个想看的场景；定第一张阶段卡，改一格
+    # 第一张卡：带一个想看的场景；建好以后阶段卡自己出来，改一格
     app.new_card("会说话的箱子", "阿吉接了送货的活，货是一只会说话的箱子", "箱子在集市上骂人")
-    app.next("定第一张阶段卡")
     app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
     app.shot("流程_定阶段卡")
     app.press("确定")

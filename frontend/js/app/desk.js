@@ -12,6 +12,8 @@ import { SKIP, openWalk } from "./reviewWalk.js";
 
 const NOTES_MOST = 10; // 一句话最多带这么多条意见，和后端一样
 const NEW_STORY = "new:card"; // 「新建故事卡」那张卡的编号
+const STOP_TRIES = 50; // 等起草停下来，最多看这么多次
+const STOP_EVERY = 100; // 毫秒
 
 /**
  * 右边的聊天栏里，作者面前摆着什么、下一步干什么。各页都往这里送东西：
@@ -20,6 +22,8 @@ const NEW_STORY = "new:card"; // 「新建故事卡」那张卡的编号
  *   offer(卡)  请他定一件（升级……）；卡自己带 answer 的就用它，没带的和待处理同一种回答
  *   newStory({ volumeId, where, called, names })  在聊天栏里新建一张故事卡；typing 是正在新建的那张 { volumeId, text 打到一半的梗概 }，没在建是 null
  *   proceed(卡 id)  照后端说的下一步走
+ *   leadOn(卡 id)  他刚建好这张故事卡：接着起草第一张阶段卡，自己摆出来
+ *   stopDrafting()  这张卡上只是在起草的话先停掉，返回停没停
  *   lookAt(卡 id, 审核 id)  把这次审核里等他定的几件一件一件摆出来
  *   notes      还没交给 AI 的意见（{ id, kind, where, text, link }），记在浏览器里
  *   leave(卡 id, 章 id 们)  这几章要没了：正开着的话先离开
@@ -161,6 +165,23 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     return ways[step.kind](step.target.split(":")[1]);
   }
 
+  // 只在建好的那一下接一次，没起草成也不再试，顶框上的「去做」还在。这一章写什么、写正文都等他点
+  async function leadOn(cardId) {
+    if (chat.state.reply || notes.value.length) return;
+    const next = book.next(cardId);
+    await next.load();
+    const { kind, target } = next.data || {};
+    if (kind === "stage" && target === `card:${cardId}`) await proceed(cardId).catch(tell);
+  }
+
+  async function stopDrafting() {
+    const mine = () => book.jobOf(place.value.owner);
+    if (mine()?.kind !== "outline" || mine().state !== "running") return false;
+    await book.change("POST", `/jobs/${mine().id}/stop`);
+    for (let i = 0; i < STOP_TRIES && mine()?.state === "running"; i++) await new Promise((done) => setTimeout(done, STOP_EVERY));
+    return true;
+  }
+
   // ---- 新建故事卡 ----
 
   function newStory({ volumeId = null, ...shown }) {
@@ -170,6 +191,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
       const made = await create(book, { kind: "card", volumeId, ...filled });
       await goTo(`card:${made.id}`);
       flash(made.id);
+      leadOn(made.id);
     }
     offer({ id: NEW_STORY, type: "story", ...DESK.newStory, volumeId, ...shown, think, answer });
   }
@@ -216,7 +238,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   }
 
   return {
-    cards, request, offer, newStory, typing, pin, lookAt, act, answer, proceed, quotes, notes, quote, note, submitNotes, handOver, say, inbox,
+    cards, request, offer, newStory, typing, pin, lookAt, act, answer, proceed, leadOn, stopDrafting, quotes, notes, quote, note, submitNotes, handOver, say, inbox,
     dropQuote: (id) => (quotes.value = quotes.value.filter((q) => q.id !== id)),
     dropNote: (id) => (notes.value = notes.value.filter((n) => n.id !== id)),
     fill: (text) => ((request.value = { text }), wake()),

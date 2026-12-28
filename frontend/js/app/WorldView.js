@@ -14,7 +14,7 @@ const WISH_FOR = 10_000; // 毫秒
 export default {
   components: { WorldPage },
   setup() {
-    const { book, desk, goTo, wish, shelf, templates, closable, closePage } = useBook();
+    const { book, desk, goTo, wish, answerBack, shelf, templates, closable, closePage } = useBook();
     const page = ref(null);
     const source = use(() => book.world);
     const toc = use(() => book.toc);
@@ -28,8 +28,16 @@ export default {
     });
     const nameOf = (target) => [...world.value.entries.map((e) => [`entry:${e.id}`, e.name]), ...world.value.people.map((p) => [`person:${p.id}`, p.name])].find(([ref]) => ref === target)?.[1];
     const base = worldActions(book, () => undoBlend(book));
+    // 写下要求、否掉了 AI 写的，都在等 AI 接话。去掉的是不是 AI 写的，由后台认：不是的它不出声
+    const after = (told, ...names) => Object.fromEntries(names.map((name) => [name, async (...what) => {
+      const made = await base[name](...what);
+      told();
+      return made;
+    }]));
     const actions = {
       ...base,
+      ...after(answerBack.requirementsChanged, "addRequirement", "editRequirement", "removeRequirement"),
+      ...after(answerBack.settingDropped, "saveEntry", "removeEntry", "savePerson", "removePerson", "removeRelation", "removeChange", "saveSystem", "removeSystem", "decide"),
       addNote: async (target, text) => desk.note({ kind: PLACES.world, where: nameOf(target), text, link: target }),
       // 预览一份模板，不进这本书
       loadTemplate: (id) => api("GET", `/templates/${id}`),

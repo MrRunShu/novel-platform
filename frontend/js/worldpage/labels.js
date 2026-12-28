@@ -24,7 +24,6 @@ export const HEAD = {
   fromScratch: "从零写的",
   tagsTip: "流派和基调 · 点击修改",
   tagFields: ["流派", "力量的路数", "基调"],
-  synced: "AI 读到的是最新的",
   chosen: (name) => `已选「${name}」· 还没写进来`,
   justSaved: (name) => `刚保存「${name}」· AI 已能用到`,
   preview: "预览中 · 尚未写入本书",
@@ -390,8 +389,6 @@ export const POWER = {
 
 export const BLUEPRINT = {
   tabs: { templates: "模板", mix: "融合", requirements: "我的要求" },
-  sync: "与 AI 助手同步",
-  syncTip: "这里和右边 AI 助手是同一份内容：这里选了，AI 不再重复问；在对话里说的，这里跟着更新",
   locked: "已开始写正文，不能更换模板。",
   lockedText: "「我的要求」和「另存为模板」照常可用；加人物、规则、力量体系，在下面各类里照常做。",
   none: "这本书还没有蓝本",

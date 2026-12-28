@@ -166,20 +166,20 @@ def test_a_book_written_from_scratch_says_so_and_asks_before_swapping(start, wid
 def test_a_card_without_a_name_from_stage_to_chapter(start, monkeypatch, width):
     """没起名的卡到处叫「故事一」；没起草成写明原因、能再来；意见重来时他写过的格子不盖；想到一半能停。"""
     app = start(width)
-    page, leaf, bar = app.page, app.leaf, app.next_box
-    app.new_book("送货的")
-    app.new_card("", "阿吉接了送货的活，货是一只会说话的箱子")
-    name = page.locator(".cp-head__name").inner_text()
-    assert name.startswith("故事") and name in page.locator(".side-row--on").inner_text() and name in bar.locator(".ui-next__seg").get_attribute("title")
-
+    page, leaf = app.page, app.leaf
     real, broken = fake_app.reply_for, [True]
     monkeypatch.setattr(
         fake_app,
         "reply_for",
         lambda role, user: "不是 JSON" if role == "stage_card" and broken else real(role, user),
     )
-    app.next("定第一张阶段卡")
+    app.new_book("送货的")
+    app.new_card("", "阿吉接了送货的活，货是一只会说话的箱子")
+    name = page.locator(".cp-head__name").inner_text()
+    assert name.startswith("故事") and name in page.locator(".side-row--on").inner_text()
+
     page.locator(".ch-leaf[data-card=error]").wait_for()
+    page.wait_for_function("(name) => document.querySelector('.ui-next__seg').title.includes(name)", arg=name)
     assert "起草阶段卡" in leaf.inner_text()
     app.shot("起草阶段卡_没成")
     broken.clear()
@@ -228,7 +228,6 @@ def test_a_card_he_ignores_folds_and_what_he_typed_on_it_stays(start, width):
     page = app.page
     app.new_book("送货的")
     app.new_card("送箱子", "阿吉接了送货的活")
-    app.next("定第一张阶段卡")
     app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
     app.button("线库").first.click()
     page.locator(".ch-leaf[data-card=stage_card]").wait_for(state="detached")
@@ -335,7 +334,6 @@ def test_how_a_stage_ended_is_kept_for_the_ai_and_not_shown(start, width):
     page = app.page
     app.new_book("送货的")
     app.new_card("送箱子", "阿吉接了送货的活")
-    app.next("定第一张阶段卡")
     app.idea("stage_card").get_by_label("结尾").fill("他站在塔顶")
     app.press("确定")
     # 自己写一条，写完阶段就完了
@@ -382,7 +380,6 @@ def test_writing_can_be_left_found_again_and_stopped_half_way(start, monkeypatch
     page = app.page
     app.new_book("送货的")
     app.new_card("送箱子", "阿吉接了送货的活")
-    app.next("定第一张阶段卡")
     app.press("确定")
 
     reached, release = threading.Event(), threading.Event()
@@ -460,7 +457,6 @@ def test_taking_back_a_settled_card_brings_it_back_with_his_words(start):
     app.button("雨里收摊", kg).wait_for(state="detached")
     app.button("收起", kg).click()
 
-    app.next("定第一张阶段卡")
     app.idea("stage_card").get_by_label("阶段目标").fill("把箱子送到塔顶")
     app.press("确定")
     settled = app.chat.locator("[data-kind=done]").filter(has_text="第 1 个阶段")
@@ -506,7 +502,6 @@ def test_a_turning_point_can_wait_and_what_he_picked_comes_back(start, width):
     app = start(width)
     app.new_book("送货的")
     app.new_card("送箱子", "阿吉接了送货的活")
-    app.next("定第一张阶段卡")
     app.press("确定")
     app.next("定第 1 章")
     ideas = app.idea("chapter_ideas")
@@ -785,7 +780,7 @@ def test_he_says_what_he_does_not_like_under_each_one_and_hands_in_once(start):
     app.leaf.locator(".ch-note", has_text="太平了，换一个").wait_for()
     app.shot("意见_收成批注")
     app.leaf.get_by_role("checkbox").first.click()
-    app.button("都不要", app.leaf).wait_for()
+    assert app.button("采纳 0 样", app.leaf).is_disabled()
     app.leaf.locator(".ch-it__say").first.click()  # 点一下要回来，写过的还在
     app.button("1 样让 AI 改", app.leaf).click()
     said = app.chat.locator("[data-kind=author]").last

@@ -131,7 +131,20 @@ const place = `故事卡 · ${CARD_NAME}`;
 const TODO = { state: "todo", small: "下一步", text: "定第 5 章", tip: "", button: "去做" };
 const HERE = { state: "here", small: "等你定", text: "在下面这张卡上", tip: "", button: "去看" };
 const RUNNING = { state: "running", small: "正在", text: "写第 5 章", tip: "", button: "停" };
-const base = (extra) => ({ rows: [], cards: [], job: null, reply: null, sessions: SESSIONS, sessionId: "a", state: "ready", error: "", step: extra.cards?.length ? HERE : extra.job ? RUNNING : TODO, composer: { place, quotes: [], notes: [] }, ...extra });
+const base = (extra) => ({ rows: [], cards: [], job: null, reply: null, sessions: SESSIONS, sessionId: "a", state: "ready", error: "", edits: editsOf(0), step: extra.cards?.length ? HERE : extra.job ? RUNNING : TODO, composer: { place, quotes: [], notes: [] }, ...extra });
+
+// 左边改过的几处，形状照 GET /edits。n 是第几处（大的新），kind 轮着来
+const EDIT_TEXTS = { add: "不要一开始就给主角靠山", edit: "渡口的规矩：天黑以后只收铜钱", del: "主角自幼被渡口的老板收养" };
+const EDIT_WHERE = { add: "世界观 · 我的要求", edit: "世界观 · 渡口", del: "人物 · 阿满" };
+export const editOf = (n, more = {}) => {
+  const kind = more.kind || ["add", "del", "edit"][n % 3];
+  return { id: "e" + n, kind, text: EDIT_TEXTS[kind], before: kind === "edit" ? "渡口的规矩：天黑以后不开船" : "", where: EDIT_WHERE[kind], ref: kind === "del" ? "page:world" : "entry:x" + n, read: false, direct: false, changes: ["g" + n], time: "", ...more };
+};
+// total 处，其中 read 处读过、direct 处直接改好；清单和后端一样最多给 200 处
+export function editsOf(total, { read = 0, direct = 0 } = {}) {
+  const items = Array.from({ length: total }, (_, i) => editOf(total - i, i >= total - read ? { read: true } : i >= total - read - direct ? { read: true, direct: true } : {}));
+  return { unread: total - read - direct, total, last_batch: items.filter((x) => x.read && !x.direct).slice(0, 3).map((x) => x.id), items: items.slice(0, 200) };
+}
 
 // 每一格：名字 → {title, wide, short, …数据}。canvas 是画布上同一个场景的按钮名
 export const CASES = {
@@ -183,6 +196,11 @@ export const CASES = {
     cards: [{ ...batch, id: "lb", title: "有 36 项新内容待确认", groups: ["setting", "person", "line", "resource"].map((kind) => ({ kind, items: Array.from({ length: 9 }, (_, i) => item(kind + i, i % 3 ? "长名字的东西" : "名字特别特别长的一样新东西需要换行", i % 2 ? LONG.slice(0, 80) : "短", 1)) })) }, { ...rule, id: "lr", title: LONG }],
     step: { ...TODO, text: LONG.slice(0, 80) }, composer: { place: `④ ${LONG.slice(0, 60)}`, quotes: [], notes: Array.from({ length: 30 }, (_, i) => ({ ...NOTES[i % 3], id: "ln" + i })) },
   }),
+  onebyone: base({ title: "逐条确认的一批，他自己点开", canvas: "", step: TODO, unsure: { count: 7, link: "entry:x1" }, rows: [heard], edits: editsOf(3), cards: [{ ...batch, one_by_one: true }] }),
+  edits: base({ title: "左边改过几处", canvas: "", rows: [said, heard], cards: [question], edits: editsOf(7, { read: 2, direct: 1 }) }),
+  editsnarrow: base({ title: "左边改过几处，聊天栏窄", canvas: "", narrow: true, rows: [said, heard], cards: [firstStage], edits: editsOf(7, { read: 2, direct: 1 }) }),
+  editsnotes: base({ title: "左边改过几处，又有意见和引用", canvas: "", narrow: true, rows: [said], edits: editsOf(120), composer: { place, quotes: [{ id: "q1", label: "第 5 步" }], notes: NOTES, handoff: "先按 3 条意见修改" } }),
+  notice: base({ title: "AI 主动接话", canvas: "", rows: [said, { id: "n1", kind: "notice", uuid: "nu", text: "你加了 2 条要求", can: ["rewind", "fork"] }, { id: "n2", kind: "ai", text: "明白了：他一上来谁也靠不上。现在写的「老板收养他」和这一条对不上，要改的话我提一条建议给你。" }], cards: [question] }),
   thread: base({ title: "500 条", canvas: "", rows: longThread(500) }),
   wide: base({ title: "内容收起，聊天撑满", canvas: "", wide: true, rows: [started, picked, said, heard, ruled, pushReport], cards: [question] }),
 };
