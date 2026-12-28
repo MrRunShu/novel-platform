@@ -26,6 +26,10 @@ export const PLACES = { world: "世界观", lines: "线库", card: "故事卡", 
 
 export const DESK = {
   newStory: { label: "故事卡", title: "新建故事卡" },
+  otherCard: (name) => `「${name}」`,
+  mergeTitle: "换成合好的一章？",
+  mergeGone: (nos) => `原来的第 ${nos} 章，连正文一起`,
+  merge: "换成这一章",
   nowDoing: (label) => `正在${label.replace(/^审核/, "审")}`,
   asNotes: "请按这几条意见修改。",
   alsoQuoted: (label) => `引用：${label}`,

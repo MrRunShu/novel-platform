@@ -13,7 +13,7 @@ export const HEAD = {
   empty: "还没开始",
   writing: (n) => (n ? `写作中 · 已写 ${n} 章` : "写作中 · 还没写章"),
   done: (n) => `已写完 · ${n} 章`,
-  todo: (n) => (n ? `等你定 ${n} 件` : "没有等你定的"),
+  todo: (n) => (n ? `等你定 ${n} 件` : "这张卡没有等你定的"),
   todoTip: (n) => (n ? `有 ${n} 件事等你定，点击查看` : "没有等你定的事"),
 };
 
@@ -75,7 +75,8 @@ export const INBOX = {
   batchHint: "勾选的采纳，未勾选的不采纳。",
   take: (yes, n) => `${yes} ${n} 样`,
   dropAll: "全部忽略",
-  tipsNote: "建议不计入待办",
+  oneByOne: "逐项修改",
+  todo: "等你定",
   unnamed: "没起名的阶段",
   filterLabel: "只看哪一类",
 };

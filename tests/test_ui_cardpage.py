@@ -13,7 +13,7 @@ import ui_kit
 pytest.importorskip("playwright.sync_api")
 
 PAGE = "/tests/ui_gallery_cardpage/"
-CASES = 33  # 演示页上一共摆了几种情况
+CASES = 35  # 演示页上一共摆了几种情况
 WAIT = 260  # 演示页里「等结果」的动作 120 毫秒后才有结果
 FAILED = "保存失败：连不上本机服务。"
 
@@ -63,7 +63,7 @@ def test_every_case_renders_and_the_fixed_frame_holds(show):
         "inbox",
         "review",
         "review-running",
-        "review-stopped",
+        "review-stopped", "review-old", "review-held",
         "read",
         "read-diff",
         "writing",
@@ -379,7 +379,7 @@ def test_inbox_answers_in_place_and_filters(show):
     case.locator(".rv-stage--all").click()
     items = case.locator(".cp-it")
     assert items.count() == 4
-    assert case.locator(".cp-chip").all_inner_texts() == ["全部 3", "待决定 1", "问题 1", "待入库 1", "建议 1"]
+    assert case.locator(".cp-chip").all_inner_texts() == ["等你定 3", "待决定 1", "问题 1", "待入库 1", "建议 1"]
     # 一批新内容：去掉一样的勾，只收勾着的
     batch = case.locator("[data-kind=new]")
     batch.get_by_role("checkbox", name="薇薇安").click()
@@ -398,7 +398,7 @@ def test_inbox_answers_in_place_and_filters(show):
     assert ui_kit.greys_out(button(items, "解决"), clicks=2) or button(items, "解决").count() == 0
     assert did(g) == {"type": "inbox", "id": "issue:1", "answer": {"key": "fix"}}
     # 这一类处理完了，自己回到全部
-    assert case.get_by_role("radio", name="全部").get_attribute("aria-checked") == "true"
+    assert case.get_by_role("radio", name="等你定").get_attribute("aria-checked") == "true"
     items.filter(has_text="四位神").get_by_role("button", name="保留为伏笔", exact=False).click()
     assert did(g)["answer"] == {"key": "b"}
 
@@ -414,7 +414,7 @@ def test_reviews_are_shelved_by_stage_and_an_opinion_can_be_reworded(show):
         side.locator(".rv-stage--all .cp-badge").inner_text() == case.locator(".cp-tabs .cp-badge").inner_text() == "4"
     )
     assert [x.count() for x in (s.locator(".cp-badge") for s in side.locator("[data-stage]").all())] == [0, 1, 0]
-    assert case.locator(".cp-chip").all_inner_texts() == ["全部 3", "待决定 1", "问题 1", "报错 1", "建议 2"]
+    assert case.locator(".cp-chip").all_inner_texts() == ["等你定 3", "待决定 1", "问题 1", "报错 1", "建议 2"]
 
     # 改图的：采纳前的提醒一直看得见；合好的一章当场能看
     drop, merge = (case.locator(f"[data-todo='map:{x}']") for x in ("drop", "merge"))
@@ -467,7 +467,7 @@ def test_a_running_review_says_what_it_does_and_can_be_stopped_and_gone_on(show)
     assert "正在审 · 第 1 轮，最多 3 轮" in live.inner_text()
     assert "正在通读第 10～26 章" in live.inner_text()
     assert "正在审" in case.locator("[data-stage]").nth(1).inner_text()
-    assert button(case, "现在审一次").is_disabled()
+    assert button(case, "审这一段").is_disabled()
     g.page.evaluate(
         "(n) => Object.assign(window.__scenes[n].reviews.data.at(-1), { step: 'revising', round: 1, at: 'c14' })",
         "review-running",
@@ -481,6 +481,11 @@ def test_a_running_review_says_what_it_does_and_can_be_stopped_and_gone_on(show)
     button(case, "接着审完").click()
     assert did(g) == {"type": "review-go-on", "id": "v2"}
     assert case.locator("[data-state=running]").count() == 1
+
+    # 没审完的不算审过
+    g, case = show("review-stopped")
+    side = case.locator("[data-stage]").nth(1)
+    assert "没审完" in side.inner_text() and side.locator(".rv-ok").count() == 0
 
     _, case = show("review-error")
     assert "连不上本机服务" in case.locator(".cp-inbox [role=alert]").inner_text()
@@ -560,3 +565,44 @@ def test_crowded_and_long_names_stay_inside(show):
         head = case.locator(".cp-head")
         assert head.evaluate("(e) => e.scrollWidth - e.clientWidth") <= 1, name
         assert case.locator(".cp-head__status").evaluate("(e) => e.scrollWidth - e.clientWidth") <= 1, name
+
+
+def test_a_review_starts_on_the_chosen_stage_and_old_stages_say_so(show):
+    g, case = show("review-old")
+    first = case.locator("[data-stage]").first
+    assert "升级以前写的，没审" in first.inner_text()
+    first.click()
+    assert "这一段是升级以前写的，没审过" in case.locator(".cp-inbox").inner_text()
+    button(case, "审这一段").click()
+    assert did(g)["type"] == "review-now"
+    assert did(g)["stageId"] == first.get_attribute("data-stage")
+
+    # 审过的那次：重写过没看的、用上的 Skill 写在下面，忽略过的建议能摆回来
+    g, case = show("review")
+    case.locator(".rv-stage--all").click()
+    assert button(case, "审还没审过的").is_enabled()  # 重写过、上次跳过的那章还没审
+    case.locator("[data-stage]").first.click()
+    old = case.locator("[data-review=v1]")
+    assert "第 4 章重写过，这次没看" in old.inner_text()
+    assert old.locator(".ui-skills").inner_text().endswith("收尾检查")
+    old.locator(".rv-batch__open").click()
+    old.get_by_text("处理过的 2 件").click()
+    assert old.get_by_role("button", name="恢复").count() == 1
+    button(old, "恢复").click()
+    assert did(g) == {"type": "review-restore", "id": "v1", "ideaId": "o2"}
+
+
+def test_while_the_next_chapter_is_written_only_what_needs_the_card_waits(show):
+    g, case = show("review-held")
+    issue = case.locator("[data-kind=issue]")
+    assert button(issue, "解决").is_disabled() and button(issue, "忽略").is_enabled()
+    assert "正在写第 27 章" in case.locator(".rv-hold").inner_text()
+    assert "AI 试了两次没改出来" in issue.locator(".rv-fail").inner_text()
+    # 窄的时候按钮在字下面，字不被挤成一条
+    text, acts = issue.locator(".cp-it__main").bounding_box(), issue.locator(".cp-it__acts").bounding_box()
+    assert text["width"] > acts["width"] * 0.6 and acts["y"] >= text["y"] + text["height"] - 1
+    g.page.evaluate("window.__scenes['review-held'].doing = ''")
+    assert button(issue, "解决").is_enabled()  # 写完自己亮
+    case.locator(".rv-stage--all").click()
+    button(case.locator("[data-kind=new]"), "逐项修改").click()
+    assert last(g) == {"how": "act", "type": "discuss-item", "id": "pending:5"}

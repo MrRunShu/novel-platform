@@ -47,7 +47,8 @@ export function cardActions(book, cardId, now) {
     "rewrite-chapter": rewrite,
     stop: () => post(`/jobs/${now().job.id}/stop`),
     // 审核。where 是哪一处，照抄那一次的 fixes 里的
-    "review-now": () => post(`${url}/reviews`),
+    "review-now": ({ stageId }) => post(`${url}/reviews`, stageId ? { stage_id: stageId } : {}), // 不说哪个阶段：还没审过的都审
+    "review-restore": ({ id, ideaId }) => post(`/reviews/${id}/ideas/${ideaId}/restore`),
     "review-go-on": ({ id }) => post(`/reviews/${id}/go-on`),
     "review-stop": ({ jobId }) => post(`/jobs/${jobId}/stop`),
     "review-back": ({ id, where }) => post(`/reviews/${id}/back`, where),

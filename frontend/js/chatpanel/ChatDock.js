@@ -21,6 +21,8 @@ const Leaf = {
     const writing = !!card.draft || card.type === "story";
     const { draft, save } = useDraft(() => `inbox:${slotOf(card)}/answer`, () => newDraft(card), { always: true, saved: writing });
     if (card.draft && draft.value.now.of !== card.draft.id) draft.value.now = carryOver(draft.value.now, card); // AI 换了一份，他改过的接上
+    // 等的那件事做完了，「请等它完成」的红字不留着
+    watch(() => [props.card.doing, props.card.busy], () => draft.value && (draft.value.error = ""));
     const leaf = ref(null);
     async function answer(reply) {
       // 重来、去问转折点怎么选，都要等 AI 想：想的时候、没想成时，他勾的、写的还在上面。定下了的，卡没了才清（app/desk.js）

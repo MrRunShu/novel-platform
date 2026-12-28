@@ -116,7 +116,7 @@ def test_writing_goes_on_while_a_review_runs_and_its_result_waits_its_turn(app, 
         app.press("全部忽略")
     tab(page, "审核")
     hold.on("stage_review")
-    app.button("现在审一次").click()
+    app.button("审这一段").click()
     live = page.locator("[data-state=running]")
     live.wait_for()
     assert re.search(r"正在通读第 \d+～\d+ 章", live.inner_text())
@@ -172,6 +172,9 @@ def test_merging_chapters_shows_the_new_one_before_it_replaces_them(app, hold):
     assert "合好的一章" in merge.locator(".rv-merged__text").inner_text()
     before = page.locator(".cp-tab__n").inner_text()
     app.button("换成这一章", merge).click()
+    dialog = page.locator("dialog")  # 原来那两章会没，先问
+    assert re.search(r"原来的第 \d+、\d+ 章", dialog.inner_text())
+    app.button("换成这一章", dialog).click()
     merge.wait_for(state="detached")
     assert int(page.locator(".cp-tab__n").inner_text()) == int(before) - 1
 

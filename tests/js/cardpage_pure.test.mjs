@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { castOf, changedParagraphs, chapterGroups, countWords, inboxRows, marksOf, paragraphs, pointsOf, revisionsOn, seedsOf } from "../../frontend/js/cardpage/model.js";
-import { ALL, firstStage, placeItems, settledOf, stageRows, viewOf } from "../../frontend/js/cardpage/reviewModel.js";
-import { doingOf, failureOf, roundOf, titleOf } from "../../frontend/js/review/model.js";
+import { ALL, firstStage, placeItems, settledOf, sortReviews, stageRows, viewOf } from "../../frontend/js/cardpage/reviewModel.js";
+import { doingOf, failureOf, needsCard, roundOf, skippedIn, titleOf } from "../../frontend/js/review/model.js";
 import { circled, jobText } from "../../frontend/js/labels/base.js";
 
 const chapter = (no, stageId, more = {}) => ({ id: "c" + no, no, stageId, state: "done", title: "章" + no, rise: false, turning: false, kinds: [], bare: false, asides: [], people: [], ...more });
@@ -110,7 +110,7 @@ test("审核：审出来的跟着那一次走，别的看说的是哪一章、�
   const slot = { id: "j", state: "failed", error: "断了", detail: { item: "issue:1" } };
   const placed = placeItems(items, { reviews: [review("r1", "a")], route: ROUTE, slot });
   assert.deepEqual(placed.map((x) => [x.review, x.stageId]), [["r1", "a"], ["", "b"], ["", "b"], ["", ""], ["r1", "a"]]);
-  assert.deepEqual(stageRows(STAGES, placed, [review("r1", "a", { state: "running" })]).map((s) => [s.todo, s.times, s.running]), [[2, 1, true], [2, 0, false]]);
+  assert.deepEqual(stageRows(STAGES, placed, [review("r1", "a", { state: "running" })]).map((s) => [s.todo, s.times, s.running]), [[2, 0, true], [2, 0, false]]);
   assert.equal(viewOf(ALL, placed, [review("r1", "a")]).items.length, 5);
   const book = { ...items[3], id: "pending:5", whole: true }; // 整本书的：只在「全部阶段」里另成一组，不混进这张卡的
   const all = viewOf(ALL, placeItems([...items, book], { reviews: [review("r1", "a")], route: ROUTE, slot }), [review("r1", "a")]);
@@ -136,11 +136,34 @@ test("审核：处理过的留着翻；点了解决、还没看过改前改后�
 });
 
 test("审核：第几轮只往前走；通读写整段，改字写哪一章，不写查到第几章", () => {
-  const chapters = [{ id: "c1", no: 10 }, { id: "c2", no: 26 }];
+  const chapters = [{ id: "c1", no: 25 }, { id: "c2", no: 26 }];
   const steps = [["checking", 0], ["revising", 0], ["revising", 1], ["checking", 1], ["revising", 1], ["revising", 2], ["checking", 3]];
   assert.deepEqual(steps.map(([step, round]) => roundOf("一次", { step, round })), [1, 1, 1, 2, 2, 2, 3]);
-  assert.equal(doingOf({ step: "checking", chapters }), "正在通读第 10～26 章");
+  assert.equal(doingOf({ step: "checking", chapters }), "正在通读第 25～26 章");
   assert.equal(doingOf({ step: "revising", at: "c2", chapters }), "正在改第 26 章");
   assert.equal(doingOf({ step: "revising", at: "删了的", chapters }), "正在改字");
   assert.equal(titleOf({ chapters: [] }), "审过的几章已经删了");
+});
+
+test("审核：没审完的不算审过；升级以前写的不是一次审核；重写过、这次跳过的还算没审", () => {
+  const chapters = (...nos) => nos.map((no) => ({ id: "c" + no, no, title: "" }));
+  const route = { ...ROUTE, chapters: [1, 2, 3, 4].map((no) => ({ id: "c" + no, stage_id: no < 3 ? "a" : "b", status: no < 4 ? "done" : "planned" })) };
+  const all = [{ id: "old", why: "old", chapters: chapters(1) }, review("r1", "b", { chapters: chapters(2, 3), skipped: [{ chapter_id: "c3", no: 3, title: "" }] })];
+  const { reviews, old, fresh } = sortReviews(all, route);
+  assert.deepEqual([reviews.map((r) => r.id), [...old], fresh], [["r1"], ["c1"], ["c3"]]);
+  const rows = (...states) => stageRows(STAGES, [], states.map((state, i) => review("r" + i, "a", { state })))[0];
+  assert.deepEqual([rows("stopped"), rows("done", "interrupted"), rows("failed", "done")].map((s) => [s.times, s.unfinished]), [[0, true], [1, true], [1, false]]);
+});
+
+test("审核：几章不连着就照实写；重写过没看的说一声", () => {
+  const nos = (...list) => list.map((no) => ({ id: String(no), no }));
+  assert.equal(titleOf({ chapters: nos(17, 19, 20, 21) }), "第 17、19～21 章的审核");
+  assert.equal(skippedIn({ skipped: nos(4) }), "第 4 章重写过，这次没看");
+  assert.equal(skippedIn({}), "");
+});
+
+test("审核：这张卡正写着时，哪些回答要等", () => {
+  const idea = (op, merged = null) => ({ id: "map:1", idea: { op, merged } });
+  assert.deepEqual([needsCard({ id: "issue:1" }, "fix"), needsCard({ id: "issue:1" }, "line"), needsCard({ id: "rework:1" }, "yes"), needsCard({ id: "job:1" }, "yes")], [true, false, true, false]);
+  assert.deepEqual([needsCard(idea("drop"), "yes"), needsCard(idea("merge"), "yes"), needsCard(idea("merge", {}), "yes"), needsCard(idea("add"), "ignore")], [true, false, true, false]);
 });

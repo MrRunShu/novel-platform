@@ -16,13 +16,30 @@ export function roundOf(id, { step, round }) {
   return most;
 }
 
-const ends = (chapters) => [chapters[0].no, chapters.at(-1).no];
-export const titleOf = ({ chapters }) => (chapters.length ? REVIEW.title(...ends(chapters)) : REVIEW.gone);
+// 几章的号写成一句：连着的写头尾，不连着的照实分开，「17、19～21」
+export function told(chapters) {
+  const runs = [];
+  for (const no of chapters.map((c) => c.no).sort((a, b) => a - b)) {
+    if (runs.at(-1)?.[1] === no - 1) runs.at(-1)[1] = no;
+    else runs.push([no, no]);
+  }
+  return runs.map(([from, to]) => (from === to ? `${from}` : `${from}～${to}`)).join("、");
+}
+export const titleOf = ({ chapters }) => (chapters.length ? REVIEW.title(told(chapters)) : REVIEW.gone);
+// 审着审着被重写的章，这一次没看
+export const skippedIn = ({ skipped = [] }) => (skipped.length ? REVIEW.skipped(told(skipped)) : "");
+export const isUnfinished = ({ state }) => state === "stopped" || BROKE.includes(state);
 
 // 正在审的这一次此刻在干什么。通读是一次读完整段，没有「查到第几章」这个数
 export function doingOf({ step, at, chapters }) {
-  if (step !== "revising" && step !== "updating") return chapters.length ? REVIEW.checking(...ends(chapters)) : REVIEW.running;
+  if (step !== "revising" && step !== "updating") return chapters.length ? REVIEW.checking(told(chapters)) : REVIEW.running;
   return REVIEW[step](chapters.find((c) => c.id === at)?.no);
+}
+
+// 这个回答要动这张卡的图或正文：卡上正写着章时答不了。合成一章的头一下只是先写给他看，不用等
+export function needsCard({ id = "", idea }, key) {
+  if (idea) return key === "yes" && (idea.op !== "merge" || !!idea.merged);
+  return ["fix", "text"].includes(key) || (key === "yes" && /^(rework|others|update):/.test(id));
 }
 
 // 改一条意见、合成一章没做成：原因写在那一条下面。slot 是审核那个位上最近的一件活
