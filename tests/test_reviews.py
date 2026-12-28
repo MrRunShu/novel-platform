@@ -3,15 +3,15 @@
 import builders
 import pytest
 from conftest import REVIEWED, chat_history, chat_tools, raised, reviewed, slip, update_reply
-from review_kit import Book, Held, revised
+from review_kit import BODY, Book, Held, revised
 from test_outline import ideas_reply
 
-from novel_platform import next_step, outline
-from novel_platform.errors import Conflict, InvalidInput, LLMError
+from novel_platform import inbox, next_step, outline
+from novel_platform.errors import Conflict, InvalidInput, LLMError, NotFound
 from novel_platform.llm.models import Task
-from novel_platform.storage import chat_sessions, reviews, stage_end, turns
+from novel_platform.storage import chat_sessions, reviews, route, stage_end, turns
 from novel_platform.storage import jobs as store
-from novel_platform.storage.models import Job, SettingChange, Stage
+from novel_platform.storage.models import Chapter, Job, SettingChange, Stage
 from novel_platform.writing import ending, reviewing, write_chapter
 
 SING = "小满在岸上唱歌"
@@ -195,7 +195,7 @@ def test_it_stops_after_three_rounds_and_leaves_the_rest_to_him(b):
     chapter = b.write("一", ends_stage=True)
     assert [x["scope"] for x in b.rounds(chapter)] == ["stage"] * 3
     [item] = b.items("issue:")
-    assert "第3处" in item["body"] and item["review"] == b.reviews()[0]["id"]
+    assert "第3处" in item["title"] and item["review"] == b.reviews()[0]["id"]
     assert len(b.model.asked("stage_review")) == 4
 
 
@@ -238,6 +238,7 @@ def test_a_chapter_rewritten_while_being_reviewed_gets_no_round(tmp_path):
     b = _held(tmp_path, stage_review=[FIX, REVIEWED])
     chapter = b.write("一", ends_stage=True, wait=False)
     assert b.model.reached.wait(20)
+    b.model.sides["chapter_write"] = f"# 过河\n\n{BODY}\n\n重写的。"
     job = builders.start_write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=chapter)
     assert b.svc.jobs.wait(job["id"], 20)
     b.model.release.set()
@@ -245,14 +246,16 @@ def test_a_chapter_rewritten_while_being_reviewed_gets_no_round(tmp_path):
     assert b.rounds(chapter) == [] and SING in b.body(chapter) and b.job()["state"] == "done"
 
 
-def test_undoing_a_chapter_being_reviewed_stops_the_review_first(tmp_path):
+def test_undoing_a_chapter_being_reviewed_goes_on_with_the_rest(tmp_path):
     b = _held(tmp_path)
     b.write("一")
     chapter = b.write("二", ends_stage=True, wait=False)
     assert b.model.reached.wait(20)
     b.call("POST", f"/changes/{b.last_change('AI 写了第 2 章')}/undo", {})
     assert b.chapter(chapter)["status"] == "planned"
-    assert (b.job()["state"], b.reviews()[0]["state"]) == ("stopped", "stopped")
+    b.model.release.set()
+    b.wait()
+    assert b.job()["state"] == "done" and len(b.reviews()) == 1  # 还剩第 1 章，撤完自己接着审
 
 
 def test_deleting_a_card_being_reviewed_leaves_nothing_running(tmp_path):
@@ -273,9 +276,10 @@ def test_a_sentence_can_be_taken_back_while_its_chapter_is_being_reviewed(tmp_pa
     assert b.svc.jobs.wait(job["id"], 20) and b.model.reached.wait(20)
     with pytest.raises(Conflict):  # 直接退是退不了的
         turns.rewind(tmp_path, b.nid, [turn])
-    b.svc.chat._stop_reviews(b.nid)
-    turns.rewind(tmp_path, b.nid, [turn])
-    assert b.chapter(chapter)["status"] == "planned" and b.job()["state"] == "stopped"
+    with b.svc.chat._reviews_paused(b.nid):
+        turns.rewind(tmp_path, b.nid, [turn])
+    b.wait()
+    assert b.chapter(chapter)["status"] == "planned" and b.reviews() == []  # 审的那一章退没了，这一次也不留
 
 
 # ---- B7：断了接着审 ----
@@ -483,3 +487,191 @@ def test_he_can_ask_for_a_review_in_the_chat_and_on_the_page(b):
 def test_stage_end_is_still_the_only_thing_that_ends_a_stage(b):
     b.write("一", turning=True, choice="留下")
     assert not b.do(lambda s: s.get(Stage, b.stage).ended) and b.do(stage_end.unfinished)
+
+
+# ---- 点了一遍以后改的 ----
+
+
+def test_undoing_something_else_leaves_the_review_running(tmp_path):
+    b = _held(tmp_path)
+    b.write("一", ends_stage=True, wait=False)
+    assert b.model.reached.wait(20)
+    done = b.call("PUT", f"/cards/{b.card}", {"body": "# 过江\n\n改了卡纲"})
+    b.call("POST", f"/changes/{done['change_id']}/undo", {})
+    assert b.job()["state"] == "running"
+    b.model.release.set()
+    b.wait()
+    assert b.reviews()[0]["state"] == "done"
+
+
+def test_an_undo_that_has_to_ask_first_stops_the_review_only_when_he_agrees(tmp_path):
+    b = _held(tmp_path)
+    b.write("一")
+    chapter = b.write("二", ends_stage=True, wait=False)
+    assert b.model.reached.wait(20)
+    b.edit(chapter, SING, "小满不唱了")
+    write = b.last_change("AI 写了第 2 章")
+    running = b.job()["id"]
+    assert not b.call("POST", f"/changes/{write}/undo", {})["done"]
+    assert (b.job()["id"], b.job()["state"]) == (running, "running")
+    assert b.call("POST", f"/changes/{write}/undo", {"confirm": True})["done"]
+    b.model.release.set()
+    b.wait()
+    assert b.job()["id"] != running and b.reviews()[0]["state"] == "done"
+
+
+def test_undoing_the_reviews_own_edits_does_not_start_it_again(tmp_path):
+    b = _held(tmp_path, nth=2, stage_review=[FIX, REVIEWED])
+    chapter = b.write("一", ends_stage=True, wait=False)
+    assert b.model.reached.wait(20)
+    b.call("POST", f"/jobs/{b.job()['id']}/stop")
+    b.model.release.set()
+    b.wait()
+    own = b.last_change("AI 审了")
+    b.call("POST", f"/changes/{own}/undo", {})
+    b.wait()
+    assert SING in b.body(chapter) and b.reviews()[0]["state"] == "stopped"
+
+
+def test_a_chosen_stage_is_reviewed_again_even_if_it_was_before(b):
+    first = b.write("一", ends_stage=True)
+    later = b.do(route.add_stage, b.card, {"name": "进城"}, route.USER)
+    b.write("二", stage=later)
+    b.call("POST", f"/cards/{b.card}/reviews", {"stage_id": b.stage})
+    b.wait()
+    assert b.spans() == [("stage", [first]), ("asked", [first])]
+    empty = b.do(route.add_stage, b.card, {"name": "空的"}, route.USER)
+    b.call("POST", f"/cards/{b.card}/reviews", {"stage_id": empty}, 400)
+
+
+def test_a_chapter_rewritten_after_its_review_is_reviewed_again_alone(b):
+    first = b.write("一")
+    second = b.write("二", ends_stage=True)
+    b.model.sides["chapter_write"] = f"# 过河\n\n{BODY}\n\n重写的。"
+    assert builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=first).state == "done"
+    assert b.spans() == [("stage", [first, second]), ("stage", [first])]
+    assert reviewing.start_due(b.svc, b.nid, b.card) is None
+
+
+def test_what_was_rewritten_meanwhile_is_told_and_reviewed_afterwards(tmp_path):
+    b = _held(tmp_path)
+    chat_history(b.svc, b.nid, f"card:{b.card}")
+    first, gone = b.write("一"), b.write("二")
+    last = b.write("三", ends_stage=True, wait=False)
+    assert b.model.reached.wait(20)
+    b.call("DELETE", f"/cards/{b.card}/chapters/{gone}")
+    b.model.sides["chapter_write"] = f"# 过河\n\n{BODY}\n\n重写的。"
+    job = builders.start_write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=last)
+    assert b.svc.jobs.wait(job["id"], 20)
+    b.model.release.set()
+    b.wait()
+    review, again = b.reviews()
+    assert [(x["chapter_id"], x["no"]) for x in review["skipped"]] == [(last, 2)] and again["skipped"] == []
+    assert b.spans()[1] == ("stage", [last])
+    rows = chat_history(b.svc, b.nid, f"card:{b.card}")["messages"]
+    said = next(x["data"] for x in rows if x.get("event") == "report" and x["data"]["kind"] == "review")
+    assert said["title"] == "第 1 章审完了" and "重写过" not in said["body"]
+    assert said["review"]["skipped"] == review["skipped"] and first
+
+
+def test_chapters_apart_are_named_apart(b):
+    chapters = b.done(5)
+    assert reviewing._told(b.svc, b.nid, b.card, [chapters[0], *chapters[2:]]) == "第 1、3～5 章"
+
+
+def test_a_solution_that_did_not_work_is_told_on_the_opinion_itself(b):
+    b.model.sides |= {"stage_review": reviewed(big=[raised(1, "没有变化")]), "chapter_revise": "想了想。"}
+    b.write("一", ends_stage=True)
+    b.act(b.items("issue:")[0], "fix")
+    [item] = b.items("issue:")
+    assert item["failed"] == "AI 试了两次没改出来，可以写一句想怎么改"
+    b.model.sides |= {"chapter_revise": "【改不了 1】这一章没有他的戏", "rework_check": '{"问题": []}'}
+    b.act(item, "fix")
+    assert b.items("issue:")[0]["failed"] == "这一章没有他的戏"
+    b.model.sides["chapter_revise"] = revised((2, "小满发呆。"))
+    b.act(b.items("issue:")[0], "fix")
+    b.act(b.items("rework:")[0], "no")
+    assert "failed" not in b.items("issue:")[0]
+
+
+def test_a_broken_review_is_put_away_when_the_same_chapters_are_reviewed_again(b):
+    """断的时候改掉了引过的那句，收掉以后也要补记。"""
+    says = update_reply(埋下=[{"一句话": "唱的什么歌", "原文": "小满在岸上唱歌。"}])
+    b.model.sides |= {"stage_review": [FIX, REVIEWED], "chapter_update": [says, update_reply("重新记的。")]}
+    b.model.role, b.model.nth = "stage_review", 2
+    chapter = b.write("一", ends_stage=True, wait=False)
+    assert b.model.reached.wait(20)
+    job = b.job()
+    b.svc.jobs.stop(b.nid, job["id"])
+    b.model.release.set()
+    b.wait()
+
+    def crash(s):  # 装成软件突然关掉：没来得及标
+        s.get(Job, job["id"]).state = store.INTERRUPTED
+        s.get(Chapter, chapter).update_error = ""
+
+    b.do(crash)
+    assert len(b.items("job:")) == 1
+    b.call("POST", f"/cards/{b.card}/reviews")
+    b.wait()
+    assert b.items("job:") == [] and b.chapter(chapter)["summary"] == "重新记的。"
+    assert [x["state"] for x in b.reviews()] == ["stopped", "done"]  # 没审完的那次不说成审完
+
+
+def test_what_a_broken_review_covered_still_counts_as_not_reviewed_when_he_asks(b):
+    b.model.sides["stage_review"] = "读不出来"
+    first = b.write("一", turning=True, choice="走")
+    b.act(b.items("job:")[0], "no")
+    b.model.sides["stage_review"] = REVIEWED
+    second = b.write("二")
+    reviewing.start_asked(b.svc, b.nid, b.card)
+    b.wait()
+    assert b.spans()[-1] == ("asked", [first, second])
+
+
+def test_the_skills_used_are_told_on_the_review(b, monkeypatch):
+    from novel_platform.writing import polish
+
+    class Offer(polish.Offer):
+        used = property(lambda self: ["收尾检查"], lambda self, value: None)
+
+    monkeypatch.setattr(polish, "Offer", Offer)
+    chat_history(b.svc, b.nid, f"card:{b.card}")
+    b.write("一", ends_stage=True)
+    assert b.reviews()[0]["skills"] == ["收尾检查"]
+    rows = chat_history(b.svc, b.nid, f"card:{b.card}")["messages"]
+    said = next(x["data"] for x in rows if x.get("event") == "report" and x["data"]["kind"] == "review")
+    assert said["review"]["skills"] == ["收尾检查"]
+
+
+def test_the_title_of_a_problem_is_the_problem_itself(b):
+    long = "他拿了刀却没有说从哪里来，" * 5
+    b.model.sides["stage_review"] = reviewed(big=[raised(1, "没有变化", "学会收刀"), raised(1, long)])
+    b.write("一", ends_stage=True)
+    short, cut = b.items("issue:")
+    assert (short["title"], short["body"]) == ("第 1 章：没有变化", "学会收刀")
+    assert cut["title"].endswith("……") and len(cut["title"]) < 50 and cut["body"] == long
+
+
+def test_the_inbox_survives_a_chapter_deleted_while_it_is_being_listed(b, monkeypatch):
+    b.model.sides |= {"stage_review": reviewed(big=[raised(1, "没有变化")]), "rework_check": '{"问题": []}'}
+    b.write("一", ends_stage=True)
+    b.act(b.items("issue:")[0], "fix")
+    assert b.items("rework:")
+
+    def gone(*args):
+        raise NotFound("找不到这一章")
+
+    monkeypatch.setattr(inbox.chapterstore, "read_chapter", gone)
+    assert b.items("rework:") == []
+
+
+def test_recording_a_chapter_again_is_not_rewriting_it(b):
+    """作者自己写的一章，审过以后补记变化：正文没动，不重审。"""
+    [chapter] = b.done(1)
+    ending.end_stage(b.svc, b.nid, b.stage)
+    b.wait()
+    b.do(lambda s: setattr(s.get(Chapter, chapter), "update_error", "上次失败"))
+    b.svc.retry_chapter_update(b.nid, b.card, chapter)
+    b.wait()
+    assert b.chapter(chapter)["update_error"] == "" and len(b.spans()) == 1

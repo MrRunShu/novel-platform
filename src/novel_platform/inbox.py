@@ -7,6 +7,7 @@
 import hashlib
 import json
 from collections.abc import Callable, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
 
 _WORLD = "page:world"
 _SNIPPET = 20
+_TITLE_MAX = 40
 _REST = [{"key": "rest", "text": "后面都你来"}]
 SKIPPED = "跳过，由 AI 来定"
 REVISE = "revise"
@@ -94,6 +96,9 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
     now = _Now(service, novel_id)
     item = next((x for x in _everything(now) if x["id"] == item_id), None)
     if item is None:
+        if kind == "map":
+            with now.session() as s, suppress(NotFound):
+                route_ideas.find(s, rest)  # 收掉了的，它说得清为什么
         raise Conflict(_GONE)
     try:
         done = _SOURCES[kind][1](now, item, reply)
@@ -181,7 +186,10 @@ class _Now:
             order = Timeline(s)
             number = {i: order.shown({"id": i, "position": at}) for i, at in s.execute(wanted)}
         root, novel_id = self.service.root, self.novel_id
-        text = {i: paragraphs.split(chapterstore.read_chapter(root, novel_id, i)["body"]) for i in number}
+        text = {}
+        for i in number:
+            with suppress(NotFound):  # 正好这时候删了
+                text[i] = paragraphs.split(chapterstore.read_chapter(root, novel_id, i)["body"])
         return [
             {**x, "no": number[x["chapter_id"]]}
             for x in places
@@ -781,18 +789,28 @@ def _issues(now: _Now) -> Iterator[dict]:
             said = x["suggestion"]
             if x["kind"] in (tiers.RAISE, tiers.DETAILS):
                 place, link, said, others = "", x["about"][0], "", [_IGNORE]  # 留不成故事线
-            kind, label, title = ("tip", "建议", "可以更好") if x["weak"] else ("issue", "问题", "有个问题")
-            title = _TITLES.get(x["kind"], title)
+            kind, label = ("tip", "建议") if x["weak"] else ("issue", "问题")
+            if x["kind"] in _TITLES:
+                title, text = f"{place}{_TITLES[x['kind']]}", x["text"]
+            else:  # 标题就是那句话；放得下的，下面不再说一遍
+                title = "：".join(filter(None, [place, _shortened(x["text"])]))
+                text = "" if title.endswith(x["text"]) else x["text"]
             more = {
-                "body": _lines(x["text"], x["quote"] and f"原文：「{x['quote']}」", said),
+                "body": _lines(text, x["quote"] and f"原文：「{x['quote']}」", said),
                 "link": link,
                 "options": [*fix, *others],
                 "note": True,
             }
             if mine:
                 more |= {"review": mine["review_id"], "can_revise": True, "revised": mine["revised"]}
+                more["failed"] = mine.get("failed", "")
                 more |= {"affects": _numbered(s, order, mine["affects"]), "busy": now.being_revised(f"issue:{x['id']}")}
-            yield _item(f"issue:{x['id']}", kind, "question", label, f"{place}{title}", card_id=card_id, **more)
+            yield _item(f"issue:{x['id']}", kind, "question", label, title, card_id=card_id, **more)
+
+
+def _shortened(text: str) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= _TITLE_MAX else f"{line[:_TITLE_MAX]}……"
 
 
 def _numbered(s, order: Timeline, chapter_ids: list[str]) -> list[dict]:

@@ -9,7 +9,7 @@ from test_outline import ideas_reply, stage_reply
 
 from novel_platform import outline
 from novel_platform.storage import db, novels, reviews
-from novel_platform.storage.models import Base, Stage
+from novel_platform.storage.models import Base, Review, Stage
 from novel_platform.writing import ending, reviewing
 
 
@@ -61,7 +61,7 @@ def test_forty_old_chapters_are_not_reviewed_when_one_more_is_written(tmp_path):
     b = Book(tmp_path)
     old = b.done(40)
     _back_to_32(b)
-    assert reviewing.start_due(b.svc, b.nid, b.card) is None and b.reviews() == []
+    assert reviewing.start_due(b.svc, b.nid, b.card) is None and [x["why"] for x in b.reviews()] == ["old"]
     new = b.write("第四十一件事", ends_stage=True)
     assert b.spans() == [("stage", [new])]
     asked = b.model.asked("stage_review")[0]
@@ -85,7 +85,7 @@ def test_a_card_finished_before_the_upgrade_is_left_alone(tmp_path):
     b.done(12)
     b.finish_card()
     _back_to_32(b)
-    assert reviewing.start_due(b.svc, b.nid, b.card) is None and b.reviews() == []
+    assert reviewing.start_due(b.svc, b.nid, b.card) is None and [x["why"] for x in b.reviews()] == ["old"]
 
 
 def test_the_upgraded_table_is_the_same_as_a_new_one(tmp_path):
@@ -112,5 +112,37 @@ def test_a_review_after_the_upgrade_works_as_usual(tmp_path):
     b.done(3)
     _back_to_32(b)
     b.write("四", turning=True, choice="走")
-    assert b.spans() == [("turn", [b.reviews()[0]["chapters"][0]["id"]])] and len(b.issues()) == 1
+    assert b.spans() == [("turn", [b.reviews()[1]["chapters"][0]["id"]])] and len(b.issues()) == 1
     assert b.do(reviews.listing) == b.do(reviews.listing, b.card)
+
+
+def test_an_old_chapter_written_again_after_the_upgrade_is_reviewed(tmp_path):
+    b = Book(tmp_path)
+    b.write("一")
+    old = b.write("二")
+    _back_to_32(b)
+    assert [x["id"] for x in b.reviews()[0]["chapters"]][-1] == old
+    b.svc.undo_change(b.nid, b.last_change("AI 写了第 2 章"))
+    builders.write(b.svc, b.nid, b.card)
+    new = b.write("三", ends_stage=True)
+    assert b.spans() == [("stage", [old, new])]
+
+
+def test_an_old_stage_can_be_chosen_and_then_is_not_old_any_more(tmp_path):
+    b = Book(tmp_path)
+    chapters = b.done(3)
+    _back_to_32(b)
+    [old] = b.call("GET", f"/cards/{b.card}/reviews")
+    assert ([x["id"] for x in old["chapters"]], old["state"], old["fixes"]) == (chapters, "done", [])
+    b.call("POST", f"/cards/{b.card}/reviews", {"stage_id": b.stage})
+    b.wait()
+    assert [x["why"] for x in b.reviews()] == ["asked"]
+
+
+def test_a_book_opened_by_the_trial_version_still_opens(tmp_path):
+    """试用的那一版已经升到 33 的书：那一格是一串意见，不是现在的样子。"""
+    b = Book(tmp_path, stage_review=reviewed(big=[raised(1, "没有变化")]))
+    b.write("一", ends_stage=True)
+    b.do(lambda s: [setattr(x, "opinions", x.opinions["items"]) for x in s.query(Review)])
+    assert (b.reviews()[0]["state"], len(b.items("issue:"))) == ("done", 1)
+    assert reviewing.start_due(b.svc, b.nid, b.card) is None

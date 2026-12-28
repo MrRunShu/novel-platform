@@ -174,13 +174,17 @@ class Service:
         return write_chapter.resume_writing(self, novel_id, job["id"])
 
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
-        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝；正在审的先停下。"""
-        cards = changes.touched_cards(self.root, novel_id, change_id)
-        for card_id in cards:
+        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝。
+        碰到正在审的那几章，才先停下审核，撤完自己接着审；还要先问他的，等他点了确认才停。"""
+        for card_id in changes.touched_cards(self.root, novel_id, change_id):
             self.ensure_card_free(novel_id, card_id)
-        reviewing.stop(self, novel_id, list(cards))
+        chapter_ids = changes.touched_chapters(self.root, novel_id, change_id)
+        reviewed = not confirm and reviewing.under_way(self, novel_id, chapter_ids)
+        if reviewed and (asked := changes.would_ask(self.root, novel_id, change_id, back=back)):
+            return asked
         act = changes.redo if back else changes.undo
-        done = act(self.root, novel_id, change_id, confirm=confirm)
+        with reviewing.paused(self, novel_id, chapter_ids):
+            done = act(self.root, novel_id, change_id, confirm=confirm)
         for card_id in done.pop("draft_left", ()):
             body = "这张故事卡上已经摆着一份新的建议，原来那一份没有放回来。"
             told = {"kind": "undo", "title": "撤销了", "body": body, "link": refs.card_ref(card_id)}

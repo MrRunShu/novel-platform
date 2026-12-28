@@ -17,7 +17,7 @@ from novel_platform.errors import Conflict, InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.llm.models import Task
-from novel_platform.storage import changes, chapterstore, mdsections, novels, paragraphs, refs, reworks
+from novel_platform.storage import changes, chapterstore, mdsections, novels, paragraphs, refs, reviews, reworks
 from novel_platform.userskills.offer import Offer
 from novel_platform.writing import review
 from novel_platform.writing.desk import Desk
@@ -91,6 +91,11 @@ def _work(desk: Desk, notes: list[dict]) -> None:
     with desk.job.saving(result=result), novels.session(desk.root, desk.novel_id) as s:
         if edits:
             reworks.keep(s, desk.job.id, desk.card_id, notes, result)
+        for issue_id in {x["issue_id"] for x in notes if x.get("issue_id")}:
+            about = {x["chapter_id"] for x in notes if x.get("issue_id") == issue_id}
+            done = any(x["chapter_id"] in about for x in edits)
+            why = next((x["why"] for x in stuck if x["chapter_id"] in about), "AI 没有改出来，可以写一句想怎么改")
+            reviews.change_opinion(s, issue_id, failed="" if done else why)
 
 
 def put_paragraphs(root: Path, novel_id: str, card_id: str, edits: list[dict]) -> str:

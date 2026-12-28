@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, LLMError, NotFound
 from novel_platform.llm.models import Task
-from novel_platform.storage import authors, changes, chapterstore, issues, mdsections, novels, paragraphs, refs, reviews
+from novel_platform.storage import authors, chapterstore, issues, mdsections, novels, paragraphs, refs, reviews
 from novel_platform.storage.mdsections import bare
 from novel_platform.storage.timeline import Timeline
 from novel_platform.userskills.offer import Offer
@@ -66,16 +66,10 @@ class Span:
 
     def chapters(self, desk: Desk) -> list[dict]:
         """还能审的：还在，写完了，变化没有等着记的，还是开审时那一稿。形状见 review.finished_chapters。"""
-        return [
-            x
-            for x in review.finished_chapters(*desk.at)
-            if x["id"] in self.drafts and not x["update_error"] and draft_of(desk, x["id"]) == self.drafts[x["id"]]
-        ]
-
-
-def draft_of(desk: Desk, chapter_id: str) -> str | None:
-    """这一章现在是哪一稿：最近写它的那次改动；作者自己写的是 None。"""
-    return changes.last_done(desk.root, desk.novel_id, changes.WRITE, refs.chapter_ref(chapter_id))
+        found = [x for x in review.finished_chapters(*desk.at) if x["id"] in self.drafts and not x["update_error"]]
+        with novels.session(desk.root, desk.novel_id) as s:
+            now = reviews.drafts_now(s, [x["id"] for x in found])
+        return [x for x in found if now[x["id"]] == self.drafts[x["id"]]]
 
 
 def polish_span(desk: Desk, span: Span) -> list[str]:
@@ -181,6 +175,8 @@ def _note_checked(desk: Desk, scope: str, chapter_ids: list[str], used: list[str
     """检查用上了哪几个 Skill，查完马上记在看过的每一章上：没查出毛病的不会有 rounds，等改完再记就漏了。"""
     if not used:
         return
+    if span:
+        _note_skills(desk, span, used)
     with desk.job.saving():
         still = [x["id"] for x in span.chapters(desk)] if span else chapter_ids  # 查的这段时间里删了、重写了的不记
         for chapter_id in still:
@@ -188,6 +184,12 @@ def _note_checked(desk: Desk, scope: str, chapter_ids: list[str], used: list[str
             before = work["check_skills"].get(scope, [])
             noted = {**work["check_skills"], scope: list(dict.fromkeys([*before, *used]))}
             chapterstore.update_chapter(*desk.at, chapter_id, {"work": {**work, "check_skills": noted}})
+
+
+def _note_skills(desk: Desk, span: Span, used: list[str]) -> None:
+    with desk.job.saving(), novels.session(desk.root, desk.novel_id) as s:
+        before = reviews.read(s, span.review_id)["skills"]
+        reviews.put(s, span.review_id, skills=list(dict.fromkeys([*before, *used])))
 
 
 def _of(problems: list[dict], chapter_id: str) -> list[dict]:
@@ -217,6 +219,8 @@ def _revise_one(desk: Desk, scope: str, chapter_id: str, problems: list[dict], d
     except AgentOutputError:
         _log.warning("改稿没有得到能用的回复", exc_info=True)
         found = Revision()
+    if span and found.user_skills:
+        _note_skills(desk, span, found.user_skills)
     kept = ("kind", "wrong", "quote", "text", "against")
     with desk.job.saving(round=done):
         if span and not _touchable(desk, span, chapter_id):

@@ -12,7 +12,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -149,6 +149,10 @@ class _Ask(Exception):
         self.kept = kept
 
 
+class _Fine(Exception):
+    """只是看看：不用问，照样让整个事务退回。"""
+
+
 def undo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) -> dict:
     """撤销一次改动。返回 {done, lost, kept}，后两个是清单（形状见 restore）：
     lost 是后来又改过、一撤就没了的；kept 是撤不回去、会留着的（比如新建的人物已经被别处用到）。
@@ -157,6 +161,16 @@ def undo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) ->
     路线图上的步要从后往前撤：这次加的步后来被另一次改动拿掉了，先撤那一次；恢复反过来。
     撤不了的（主要改的那样东西已经删了、还被别处用着、放不回去）报 InvalidInput，说清原因。"""
     return _reverse(root, novel_id, change_id, confirm, back=False)
+
+
+def would_ask(root: Path, novel_id: str, change_id: str, *, back: bool = False) -> dict | None:
+    """不带 confirm 去撤（back 是恢复）会先问作者的话，返回要问的那份（同 undo），不用问是 None。什么都不动。"""
+    try:
+        return _reverse(root, novel_id, change_id, False, back=back, look=True)
+    except _Fine:
+        return None
+    except InvalidInput:  # 撤不了的由真撤的那一次说
+        return None
 
 
 def redo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) -> dict:
@@ -174,7 +188,7 @@ def take_back(root: Path, novel_id: str, change_ids: Iterable[str], *, summary: 
         restore.put_back(conn, files, entries, again=True)
 
 
-def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: bool) -> dict:
+def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: bool, look: bool = False) -> dict:
     verb = "恢复" if back else "撤销"
     if changelog.is_open(change_id):
         raise InvalidInput(f"这次改动还没做完，做完或者停下来以后才能{verb}")
@@ -214,6 +228,8 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             _check_target(row.target, kept, verb)
             if kept and not confirm:
                 raise _Ask(kept)
+            if look:
+                raise _Fine
             undone_by = taken_back.id if taken_back else ""
             conn.execute("UPDATE changes SET undone_by = ? WHERE id = ?", (undone_by, change_id))
             if back:
@@ -291,6 +307,15 @@ def touched_cards(root: Path, novel_id: str, change_id: str) -> set[str]:
             if e["op"] != "f" and e["tbl"] in ("cards", "chapters", "stages", "steps"):
                 found.add((e["new"] or e["old"])["id" if e["tbl"] == "cards" else "card_id"].strip("'"))
         return found
+
+
+def touched_chapters(root: Path, novel_id: str, change_id: str) -> set[str]:
+    """这次改动碰过哪几章：章的记录，或它的正文。"""
+    with novels.session(root, novel_id) as s:
+        entries = changelog.entries(novels.raw_connection(s), [change_id])
+    return {PurePosixPath(e["key"]).stem for e in entries if e["op"] == "f"} | {
+        e["key"]["id"].strip("'") for e in entries if e["tbl"] == "chapters" and e["op"] != "f"
+    }
 
 
 # ---- 清理 ----

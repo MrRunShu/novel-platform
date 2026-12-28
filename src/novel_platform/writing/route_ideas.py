@@ -120,21 +120,42 @@ def _bare(idea: dict) -> str:
 
 
 def waiting(s: Session) -> list[dict]:
-    """全书等作者定的，先提的在前，每条另有 review_id、card_id。说的那几章已经没了的不在内。"""
+    """全书等作者定的，先提的在前，每条另有 review_id、card_id。落不到图上了的（见 why_gone）不在内。"""
     rows = [{**x, "review_id": r["id"], "card_id": r["card_id"]} for r in reviews.listing(s) for x in r["ideas"]]
     undone = changes.undone_in(s, [x["change_id"] for x in rows if x["change_id"]])
-    return [
-        x
-        for x in rows
-        if (x["state"] == OPEN or undone.get(x["change_id"]))
-        and all(s.get(Chapter, i) for i in x["chapter_ids"] or [x["chapter_id"]])
-    ]
+    return [x for x in rows if (x["state"] == OPEN or undone.get(x["change_id"])) and not why_gone(s, x)]
+
+
+def why_gone(s: Session, idea: dict) -> str:
+    """说的那几章变了，这一条落不到图上了，是为什么；还能落是空串。每次现算：插的一章撤掉了，它就又摆出来。"""
+    rows = [s.get(Chapter, i) for i in idea["chapter_ids"] or [idea["chapter_id"]]]
+    if not all(rows):
+        return "说的那一章已经没有了，这条建议收掉了"
+    at = sorted(x.position for x in rows)
+    if at[-1] - at[0] != len(at) - 1:
+        return "这几章中间多了别的章，不挨着了，合不成一章，这条建议收掉了"
+    return ""
+
+
+def restore(s: Session, review_id: str, idea_id: str) -> None:
+    """忽略过的一条摆回来。"""
+    idea = next((x for x in reviews.read(s, review_id)["ideas"] if x["id"] == idea_id), None)
+    if idea is None:
+        raise NotFound("找不到这条建议")
+    if idea["state"] != IGNORED:
+        raise InvalidInput("这条建议没有忽略过")
+    if gone := why_gone(s, idea):
+        raise Conflict(gone)
+    change(s, {**idea, "review_id": review_id}, state=OPEN)
 
 
 def find(s: Session, idea_id: str) -> dict:
-    """等作者定的这一条；定过了、没了就报错。"""
+    """等作者定的这一条；定过了、没了就报错，收掉了的说清为什么。"""
     found = next((x for x in waiting(s) if x["id"] == idea_id), None)
     if found is None:
+        every = (x for row in reviews.listing(s) for x in row["ideas"] if x["id"] == idea_id and x["state"] == OPEN)
+        if (idea := next(every, None)) and (gone := why_gone(s, idea)):
+            raise Conflict(gone)
         raise NotFound("找不到这条建议，可能已经定过了")
     return found
 

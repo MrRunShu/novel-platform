@@ -717,30 +717,35 @@ class ChatManager:
 
     def rewind(self, novel_id: str, session_id: str, turn_id: str) -> list[dict]:
         """退回到作者的某一句之前：这一支从那里接着，书里那之后 AI 改的东西还原。返回没退的清单（见 turns.rewind）。
-        这本书还有 AI 的活在跑就拒绝；只剩审核在跑的，先停下它：不然写完一段的几分钟里退不了刚说的那句。别的对话当前这一支里也有的句子（分叉前共有的）不撤书里的改动，列在清单里。"""
+        这本书还有 AI 的活在跑就拒绝；只剩审核在跑的，先停下它，退完自己接着审：不然写完一段的几分钟里退不了刚说的那句。别的对话当前这一支里也有的句子（分叉前共有的）不撤书里的改动，列在清单里。"""
         self._check_session(novel_id, session_id)
         root = self._service.root
         thread_id = self._thread_id(novel_id, session_id)
         claim = self._claim(thread_id, leaves_mark=False)  # 退回期间这个对话不能发话
         try:
-            self._stop_reviews(novel_id)
             others = [s["id"] for s in chat_sessions.list_sessions(root, novel_id) if s["id"] != session_id]
-            return transcript.rewind(
-                root,
-                novel_id,
-                session_id,
-                turn_id,
-                shared_with=others,
-                undo=lambda turn_ids, shared: turns.rewind(root, novel_id, turn_ids, shared),
-            )
+            with self._reviews_paused(novel_id):
+                return transcript.rewind(
+                    root,
+                    novel_id,
+                    session_id,
+                    turn_id,
+                    shared_with=others,
+                    undo=lambda turn_ids, shared: turns.rewind(root, novel_id, turn_ids, shared),
+                )
         finally:
             self._release(thread_id, claim)
 
-    def _stop_reviews(self, novel_id: str) -> None:
+    @contextmanager
+    def _reviews_paused(self, novel_id: str) -> Iterator[None]:
         running = self._service.jobs.running(novel_id)
-        if running and all(job.owner_id.startswith(reviewing.owner("")) for job in running):
-            reviewing.stop(self._service, novel_id)
-            activity.wait_idle(novel_id, _LET_GO_SECONDS)
+        if not all(job.owner_id.startswith(reviewing.owner("")) for job in running):
+            yield  # 还有别的活，反正退不了，不用停审核
+            return
+        with reviewing.paused(self._service, novel_id):
+            if running:
+                activity.wait_idle(novel_id, _LET_GO_SECONDS)
+            yield
 
     def fork(self, novel_id: str, session_id: str, turn_id: str) -> dict:
         """从作者的某一句分叉：新对话带着那一句之前的全部，原对话和书的内容都不动。返回新对话。"""

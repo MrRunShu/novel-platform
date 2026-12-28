@@ -432,8 +432,8 @@ class Review(Base):
     card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
     chapter_ids: Mapped[list[str]] = mapped_column(JSON, default=list)  # 审的是哪几章，按先后
     why: Mapped[str] = mapped_column(Text)  # 为什么审，取值见 reviews.py
-    # 审出来、要作者定的几条，正文在问题表里 [{issue_id, chapters 解决它要动哪几章, affects 会影响哪几章, revised 照他的话改过}]
-    opinions: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    # 审出来的意见和这一次的几样记录，形状见 reviews.NOTES；只经过 reviews.py 读写
+    opinions: Mapped[dict] = mapped_column(JSON, default=dict)
     ideas: Mapped[list[dict]] = mapped_column(JSON, default=list)  # 提议改图的几条，形状见 writing/route_ideas.py
     created: Mapped[str] = mapped_column(Text, default="")
 

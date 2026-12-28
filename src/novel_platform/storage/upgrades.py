@@ -14,7 +14,8 @@ from collections.abc import Callable
 
 def _add_reviews(conn: sqlite3.Connection) -> None:
     """32 → 33：多一张审核的表。只建新表，会记改动的表一格不动，所以以前的改动照样能撤。
-    以前写完的章当成审过（created 空着，见 models.Review）：不然下一次写完一章，前面几十章会一起审、一起改。"""
+    以前写完的章当成审过（created 空着，见 models.Review）：不然下一次写完一章，前面几十章会一起审、一起改。
+    记下每一章那时是哪一稿（最近写它的那次改动）：以后重写了，就算没审过。"""
     conn.execute(
         "CREATE TABLE reviews (id TEXT NOT NULL, card_id TEXT NOT NULL, chapter_ids JSON NOT NULL, why TEXT NOT NULL, "
         "opinions JSON NOT NULL, ideas JSON NOT NULL, created TEXT NOT NULL, PRIMARY KEY (id), "
@@ -23,8 +24,12 @@ def _add_reviews(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX ix_reviews_card ON reviews (card_id)")
     conn.execute(
         "INSERT INTO reviews (id, card_id, chapter_ids, why, opinions, ideas, created) "
-        "SELECT lower(hex(randomblob(6))), card_id, json_group_array(id), CASE finished WHEN 1 THEN 'card' ELSE 'before' END, "
-        "'[]', '[]', '' FROM (SELECT chapters.id, card_id, finished FROM chapters JOIN cards ON cards.id = card_id "
+        "SELECT lower(hex(randomblob(6))), card_id, json_group_array(id), 'old', "
+        "json_object('items', json('[]'), 'drafts', json_group_object(id, draft), 'finished', finished), '[]', '' FROM ("
+        "SELECT chapters.id, card_id, finished, (SELECT changes.id FROM changes WHERE kind = 'write' AND undone_by = '' "
+        "AND target = 'chapter:' || chapters.id AND EXISTS (SELECT 1 FROM change_log WHERE change_id = changes.id "
+        "AND op = 'f') ORDER BY created DESC LIMIT 1) AS draft "
+        "FROM chapters JOIN cards ON cards.id = card_id "
         "WHERE status = 'done' ORDER BY card_id, chapters.position) GROUP BY card_id"
     )
 

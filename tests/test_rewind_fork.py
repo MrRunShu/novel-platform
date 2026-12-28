@@ -398,6 +398,7 @@ _AUTHOR = {
     ("DELETE", "/seeds/{seed_id}/close"),
     ("PUT", "/cards/{card_id}/paragraphs"),
     ("POST", "/reviews/{review_id}/back"),
+    ("POST", "/reviews/{review_id}/ideas/{idea_id}/restore"),
     ("POST", "/seeds"),
     ("PUT", "/seeds/{seed_id}"),
     ("DELETE", "/seeds/{seed_id}"),

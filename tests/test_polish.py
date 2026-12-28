@@ -190,7 +190,7 @@ def test_an_unusable_revision_is_asked_once_more_and_then_left_alone(tmp_path, b
     b.model.sides |= {"chapter_check": found(flaw()), "chapter_revise": bad}
     b.write(mode="rewrite", chapter_id=b.ids[0])
     assert b.body() == BODY and len(b.model.asked("chapter_revise")) == 2
-    assert "改了两次都不能用" in b.rounds()[0]["stuck"][0]["why"] and len(b.issues()) == 1
+    assert "AI 试了两次没改出来" in b.rounds()[0]["stuck"][0]["why"] and len(b.issues()) == 1
 
 
 def test_rewriting_the_whole_chapter_for_one_flaw_is_sent_back(tmp_path):

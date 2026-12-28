@@ -233,10 +233,64 @@ def test_one_review_can_leave_one_of_each_kind_and_tips_do_not_count(b):
         "chapter_revise": revised((2, "小满发呆。")),
     }
     b.write("甲", ends_stage=True)
-    long = next(x for x in b.items("issue:") if "太长" in x["body"])
+    long = next(x for x in b.items("issue:") if "太长" in x["title"])
     b.act(long, "fix")
     b.do(lambda s: setattr(s.get(Job, b.job()["id"]), "state", "interrupted"))
     kinds_of = [x["kind"] for x in b.items()]
     assert sorted(kinds_of) == ["decision", "error", "issue", "new", "tip"]
     assert kinds_of[-1] == "tip" and sum(x != "tip" for x in kinds_of) == 4
     assert {x["review"] for x in b.items() if x["kind"] != "new"} == {b.reviews()[0]["id"]}
+
+
+# ---- 点了一遍以后改的 ----
+
+
+def _between(b) -> list[str]:
+    """同时提了「第 2 章后面加一章」和「第 2、3 章合成一章」。"""
+    b.model.sides["chapter_merge"] = "# 过江\n\n他把两件事一起办了。"
+    both = raised(2, "差不多", op="几章合成一章", 哪几章=[2, 3])
+    return _three(b, raised(2, "太紧", op="加一章", 写什么="歇一天"), both)
+
+
+def _idea(b, op: str) -> dict:
+    return next(x for x in b.items("map:") if x["idea"]["op"] == op)
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["还没合", "合好了"])
+def test_chapters_no_longer_next_to_each_other_are_not_offered_for_merging(b, merged):
+    _between(b)
+    if merged:
+        b.act(_idea(b, "merge"), "yes")
+    item = _idea(b, "merge")
+    done = b.act(_idea(b, "add"), "yes")
+    assert b.items("map:") == []
+    [gone] = [x for x in b.reviews()[0]["ideas"] if x["op"] == "merge"]
+    assert gone["state"] == "gone" and "不挨着了" in gone["gone"]
+    got = b.client.post(f"/api/novels/{b.nid}/inbox/{item['id']}/act", json={"key": "yes"})
+    assert got.status_code == 409 and "不挨着了" in got.json()["detail"]
+    b.call("POST", f"/changes/{done['change_id']}/undo", {})
+    assert _idea(b, "merge")  # 插的那一章撤掉了，又能合
+
+
+def test_a_chapter_put_in_between_while_merging_puts_the_idea_away_with_a_reason(b):
+    chat_history(b.svc, b.nid, f"card:{b.card}")
+    _between(b)
+    b.model.role, b.model.nth = "chapter_merge", 1
+    b.client.post(f"/api/novels/{b.nid}/inbox/{_idea(b, 'merge')['id']}/act", json={"key": "yes"})
+    assert b.model.reached.wait(20)
+    b.client.post(f"/api/novels/{b.nid}/inbox/{_idea(b, 'add')['id']}/act", json={"key": "yes"})
+    b.model.release.set()
+    b.wait()
+    assert b.items("map:") == [] and b.items("job:") == []
+    rows = chat_history(b.svc, b.nid, f"card:{b.card}")["messages"]
+    assert any("不挨着了" in x["data"].get("body", "") for x in rows if x.get("event") == "report")
+
+
+def test_an_ignored_idea_can_be_brought_back(b):
+    _three(b, raised(1, "太紧", op="加一章", 写什么="歇一天"))
+    [item] = b.items("map:")
+    b.act(item, "ignore")
+    url = f"/reviews/{b.reviews()[0]['id']}/ideas/{item['id'].partition(':')[2]}/restore"
+    b.call("POST", url)
+    assert b.items("map:") == [item]
+    b.call("POST", url, status=400)

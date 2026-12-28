@@ -3,6 +3,7 @@
 程序守住的：作者写过的段落不许动，只有他点了名的才行；改完不能超过字数上限。发生什么、停在哪里不许变，靠提示词和改完再查一遍。
 """
 
+import logging
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ _HEAD = re.compile(r"^【(第\s*(\d+)\s*段|改不了\s*(\d+))】(.*)$", re.MULT
 _NUMBER = re.compile(r"^[ \t　]*[［\[]\d+[］\]][ \t　]*", re.MULTILINE)  # 照着材料把段的编号也抄回来了
 _WHY = re.compile(r"^[ \t　]*为什么：(.*)$\n?", re.MULTILINE)
 _DROPPED = "（删掉）"
+_GAVE_UP = "AI 试了两次没改出来"  # 给作者看；哪里不合格是说给模型听的，只记日志
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -120,12 +123,16 @@ def _read(
     out.edits = [x for x in out.edits if x["after"] != x["before"]]
     if strict and len(out.edits) > most:
         wrong.append(f"动了 {len(out.edits)} 段，太多了：只改有毛病的几段，和因此对不上的别处")
-    if out.edits and (refused := _unfit(body, out.edits)):
+    refused = _unfit(body, out.edits) if out.edits else ""
+    if refused:
         wrong.append(refused)
         out.edits = []
     if not out.edits and not out.stuck:
         wrong = wrong or ["没有写出要改的段落"]
-        out.stuck = dict.fromkeys(range(1, asked + 1), f"改了两次都不能用：{'；'.join(wrong)}")
+        if not strict:
+            _log.warning("改稿没有一处能用：%s", "；".join(wrong))
+        why = f"{_GAVE_UP}：{refused}" if refused else f"{_GAVE_UP}，可以写一句想怎么改"
+        out.stuck = dict.fromkeys(range(1, asked + 1), why)
     if wrong and strict:
         raise AgentOutputError("；".join(wrong))
     return out

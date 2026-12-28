@@ -336,6 +336,7 @@ def test_the_review_cards_show_one_of_every_kind_and_every_button_works(tmp_path
     assert "让老周教他认钥匙" in "".join(x["body"] for x in waiting("review_card", "map:"))
     for op in ("turn", "merge", "merge"):
         act(next(x for x in waiting("review_card", "map:") if x["idea"]["op"] == op), "yes")
-    assert {x["idea"]["op"] for x in waiting("review_card", "map:")} == {"add"}  # 要删的那一章已经合没了
-    act(waiting("review_card", "map:")[0], "yes")
+    left = {x["idea"]["op"]: x for x in waiting("review_card", "map:")}
+    assert "add" in left and not {"drop", "merge"} & left.keys()  # 要删的那一章已经合没了；合好的是新稿，又审了一次
+    act(left["add"], "yes")
     assert client.get(f"{book}/next", params={"card": cards["review_card"]}).json()["kind"] == "write"

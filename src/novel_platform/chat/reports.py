@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from novel_platform import deduce, outline
 from novel_platform.planning import chapters, promote, volume_plan
-from novel_platform.storage import card_names, refs
+from novel_platform.storage import card_names, novels, refs, reviews
 from novel_platform.world import blend, opening
 from novel_platform.writing import review_record, reviewing, rework, write_chapter
 
@@ -136,6 +136,14 @@ def _review(service: "Service", novel_id: str, job: dict) -> dict:
     """审完一段：改好几处，几件等他定。review 是页面画审核结果卡用的数。"""
     detail = job["detail"]
     found = review_record.one(service, novel_id, detail["review_id"], done=True)
+    with novels.session(service.root, novel_id) as s:
+        review = reviews.read(s, found["id"])
+    seen = reviewing.looked_at(service, novel_id, review)
+    counts = {"id": found["id"], "skipped": found["skipped"], "skills": found["skills"]}
+    if not seen:  # 审着时一章章都重写、删掉了
+        body = "" if found["skipped"] else "要审的几章已经没有了。"  # 重写过、没看的由页面照 skipped 写
+        link = f"inbox:{detail['card_id']}"
+        return {"title": "这次没有审成", "body": body, "link": link, "review": counts}
     waiting = sum(x["state"] == "open" for x in found["opinions"])
     tips, fixed = sum(x["state"] == "open" for x in found["ideas"]), len(found["fixes"])
     told = [
@@ -146,10 +154,10 @@ def _review(service: "Service", novel_id: str, job: dict) -> dict:
         *detail["notes"],
     ]
     return {
-        "title": f"{job['label'].removeprefix('审核')}审完了",
+        "title": f"{seen}审完了",
         "body": "\n".join(filter(None, told)),
         "link": f"inbox:{detail['card_id']}",
-        "review": {"id": found["id"], "fixed": fixed, "waiting": waiting, "tips": tips},
+        "review": {**counts, "fixed": fixed, "waiting": waiting, "tips": tips},
     }
 
 

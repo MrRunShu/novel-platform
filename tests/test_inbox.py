@@ -177,7 +177,7 @@ def test_an_issue_left_on_the_card_is_handled_three_ways(tmp_path):
         for n, text in enumerate(("为什么不坐船", "他哪来的钱", "船太小")):
             issues.add(s, f"k{n}", text, step_id=steps[1], weak=n == 2)
     first, second, tip = inbox.listing(t.svc, t.nid, t.card)
-    assert (first["kind"], tip["kind"], tip["title"]) == ("issue", "tip", "第 2 步可以更好")
+    assert (first["kind"], tip["kind"], tip["title"][:5]) == ("issue", "tip", "第 2 步")
     assert [x["key"] for x in first["options"]] == ["fix", "line", "ignore"]
     for item, key in ((first, "ignore"), (second, "line")):
         assert inbox.act(t.svc, t.nid, item["id"], inbox.Reply(key))["change_id"]
@@ -345,7 +345,7 @@ def test_a_flaw_in_the_text_is_fixed_by_rewriting_that_paragraph_only_and_he_see
     with book.session() as s:
         issues.add(s, "chapter_flaw", "灯前面已经灭过了", chapter_id=chapter, quote="灯灭了。")
     flaw = book.only("issue")
-    assert flaw["title"] == "第 1 章有个问题" and flaw["options"][0]["key"] == "fix"
+    assert flaw["title"].startswith("第 1 章：") and flaw["options"][0]["key"] == "fix"
     book.act(flaw, "fix")
     revised = book.only("rework")  # 改好了先给他看；问题这时不再摆着
     assert revised["type"] == "proposal" and revised["diff"][0]["before"] == "灯灭了。"
