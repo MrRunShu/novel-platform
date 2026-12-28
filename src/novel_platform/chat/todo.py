@@ -70,7 +70,7 @@ def _mind(service: "Service", novel_id: str, text: str, last_reply: str) -> str:
         return ""
     _tidy_heard(service, novel_id, heard)
     lines = asking.beside(heard)
-    if not heard["revised"]:
+    if not (heard["revised"] or heard["unsaid"]):
         lines.append(
             "世界观和主角还没定完，由程序接着做，照常聊就行。他这句话要是想换世界、换点子，程序没听出换成哪一样，"
             "什么都还没换：请他说清楚要换成什么，不要说已经换了，也不要自己动手去改那些设定。"

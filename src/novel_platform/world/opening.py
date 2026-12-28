@@ -105,6 +105,8 @@ class Opening:
         heard = self._hear(novel_id, text, last_reply)
         if heard["heard"]["revised"]:
             self._revise_all(novel_id, heard["heard"]["revised"])
+        if heard["heard"]["unsaid"]:
+            self._unsay(novel_id)
         with novels.session(self.root, novel_id) as s:
             told = any(heard["heard"][x] for x in ("works", "notes", "halves"))
             if key in CONFIRMS and heard["move"] != "done" and told and not heard["heard"]["revised"]:
@@ -129,6 +131,9 @@ class Opening:
         heard = asking.changed_mind(self.root, novel_id, answered, flat(text), model, last_reply=last_reply)
         if heard["revised"]:
             self._revise_all(novel_id, heard["revised"])
+        if heard["unsaid"]:
+            self._unsay(novel_id)
+        if heard["revised"] or heard["unsaid"]:
             self.resume(novel_id)
         return heard
 
@@ -376,15 +381,42 @@ class Opening:
 
     def _revise_all(self, novel_id: str, parts: list[dict]) -> None:
         """正在做的先停下，再一样样改。parts 的形状同 asking 的 heard.revised。"""
+        self._halt(novel_id)
+        with novels.session_with_files(self.root, novel_id) as (s, _):
+            for part in parts:
+                self._revise(s, novel_id, part)
+
+    def _halt(self, novel_id: str) -> None:
+        """要重做：写过正文的不让，正在做的先停下。"""
         with novels.session(self.root, novel_id) as s:
             sheet.refuse_if_written(s)
         holder = self.jobs.holder(novel_id, novel_id)
         if holder and holder["kind"] == KIND:
             self.jobs.stop_and_wait(novel_id, novel_id)
         self.jobs.ensure_free(novel_id, novel_id)
+
+    def _unsay(self, novel_id: str) -> None:
+        """他收回了前面的一句话（那句已经不在他的话里了）：照它改进世界的拿出来，照剩下的重改一遍，正问着的也跟着没了。"""
+        self._halt(novel_id)
         with novels.session_with_files(self.root, novel_id) as (s, _):
-            for part in parts:
-                self._revise(s, novel_id, part)
+            done, waiting = self._progress(s)
+            if "rewrite" not in done:
+                return
+            redo = steps.redo_after("twist", done)
+            self._take_rework_back(s, novel_id, done, redo)
+            stale = {waiting["key"]} if waiting and STEPS.index(waiting["key"]) > STEPS.index("rewrite") else set()
+            self._redo(s, done, redo | stale)
+
+    def _take_rework_back(self, s: Session, novel_id: str, done: dict[str, dict], redo: set[str]) -> None:
+        """把特化和他「想要」的改进世界时写的拿出来，等着重改。"""
+        changes.take_back(self.root, novel_id, steps.brought_by_twist(done), summary="拿掉了原来那个点子带来的设定")
+        # 他点过头的还在，要问一声留不留
+        added = [x["ref"] for x in done.get("rewrite", {}).get("changed", []) if not x["was"]]
+        opening_steps.put(s, steps.OLD_TWIST, {"refs": [*done.get(steps.OLD_TWIST, {}).get("refs", []), *added]})
+        if done[BASE]["choice"].startswith("t:"):  # 用模板的，「想要」都是这一步改进去的，拿出来了就要再改一次
+            opening_steps.clear(s, {steps.WISHES})
+        if "hero" in done and "hero" not in redo:
+            opening_steps.put(s, "hero", {**done["hero"], "kept": True})
 
     def _revise(self, s: Session, novel_id: str, part: dict) -> None:
         """以前答过的一格改掉，跟着它的都重做。kind 是 change 就换成新的；reject 他嫌定的不好、his 他不要 AI 替他定，都是清空重新问。"""
@@ -405,13 +437,7 @@ class Opening:
             novels.get_book(s, novel_id).title = ""
         redo = steps.redo_after(key, done)
         if key == "twist":
-            brought = steps.brought_by_twist(done)
-            changes.take_back(self.root, novel_id, brought, summary="拿掉了原来那个点子带来的设定")
-            # 他点过头的还在，要问一声留不留
-            added = [x["ref"] for x in done.get("rewrite", {}).get("changed", []) if not x["was"]]
-            opening_steps.put(s, steps.OLD_TWIST, {"refs": [*done.get(steps.OLD_TWIST, {}).get("refs", []), *added]})
-            if "hero" in done and "hero" not in redo:
-                opening_steps.put(s, "hero", {**done["hero"], "kept": True})
+            self._take_rework_back(s, novel_id, done, redo)
         # 后面正问着的，是照旧答案问的
         stale = {waiting["key"]} if waiting and STEPS.index(waiting["key"]) > STEPS.index(key) else set()
         self._redo(s, done, redo | stale)

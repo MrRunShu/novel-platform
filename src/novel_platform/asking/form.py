@@ -96,7 +96,8 @@ def said(
         form = _running(s, form_id)
         ask_id = _ask_id(form)
         before = [slot for i in earlier for slot in _get(s, i).slots]
-    parts = read(form, text, model, last_reply, before)
+        told = author_notes.unsayable(s)
+    parts = read(form, text, model, last_reply, before, told)
     revised = [p for p in parts or [] if p.sure and p.slot in {x.key for x in before}]
     with novels.session(root, novel_id) as s:
         form = _running(s, form_id)
@@ -127,10 +128,11 @@ def changed_mind(
     with novels.session(root, novel_id) as s:
         forms = [_get(s, i) for i in form_ids]
         slots = [slot for form in forms for slot in form.slots]
+        told = author_notes.unsayable(s)
     if not forms:
         return _heard_shape(Heard())
     *_, latest = forms
-    parts = read(latest, text, model, last_reply, [x for x in slots if x not in latest.slots])
+    parts = read(latest, text, model, last_reply, [x for x in slots if x not in latest.slots], told)
     if parts is None:
         return _heard_shape(Heard())
     revised = [p for p in parts if p.sure and p.kind in ("change", "reject", "his")]
@@ -286,7 +288,9 @@ def _advance(s: Session, form: Form, heard: Heard | None = None, stay: str = "")
 
 
 def _keep(s: Session, heard: Heard, scope: str) -> list[AuthorNote]:
-    """他说的存下来。想要、不要和道理管整本书；别的想法记下是聊哪一处（scope）时说的。"""
+    """他说的存下来，他说不算数的那几句收回。想要、不要和道理管整本书；别的想法记下是聊哪一处（scope）时说的。"""
+    for note_id in heard.unsaid:
+        author_notes.drop(s, note_id)
     return [
         author_notes.add(s, scope=scope if note["kind"] == author_notes.KEEP else "book", **note)
         for note in heard.notes
@@ -332,7 +336,7 @@ def _heard_shape(
 ) -> dict:
     """revised 是他改了主意的几格，见 _revised。"""
     return {
-        **{k: getattr(heard, k) for k in ("filled", "halves", "asks", "works", "left", "returned")},
+        **{k: getattr(heard, k) for k in ("filled", "halves", "asks", "works", "left", "returned", "unsaid")},
         "by_ai": by_ai,
         "notes": [{"id": n.id, "kind": n.kind, "words": n.words, "origin": n.origin} for n in notes],
         "revised": revised,

@@ -213,3 +213,18 @@ def test_once_he_is_written_his_name_is_given(tmp_path):
         characters.create(s, "陆九", tier="主角")
     to_world_ok(run)
     assert "## 主角\n已经写好了：陆九" in ai.got("world_rewrite")[0]
+
+
+def test_a_skill_that_fits_the_template_is_laid_open_not_just_listed(tmp_path):
+    """分类和模板的大类对得上的，全文直接给，不等 AI 自己来取，也算用上了；对不上的照旧只列名字。"""
+    ai = reader(world_match={"choice": "t:jp"})
+    run = begin(tmp_path, ai, "写法甲", "写法乙")
+    first, second = run.skills.enabled()
+    run.skills.edit(first["id"], category="西幻")
+    run.do("use", "jp")
+    run.pick("one")
+    run.pick("small:雷")
+    [sent] = ai.got("world_rewrite")
+    whole = run.skills.get(first["id"])["body"].strip().splitlines()[-1]
+    assert whole in sent and second["name"] not in sent
+    assert first["name"] in str(shown(run))

@@ -10,6 +10,7 @@ import pytest
 from conftest import FakeChat
 from pydantic import Field
 
+from novel_platform import asking
 from novel_platform.api import opening_asks
 from novel_platform.chat import page, todo
 from novel_platform.chat.reports import report_of
@@ -1273,6 +1274,41 @@ def test_he_can_even_change_what_world_he_wants(tmp_path):
     assert run.pick("none")["step"] == "twist"
     names = [x["name"] for x in run.view().entries]
     assert "没有终点的路" in names and "勇者" not in names
+
+
+def test_a_word_he_takes_back_leaves_the_settings_and_the_card_it_caused(tmp_path):
+    """他打的比方被写进设定、惹出一张对不上的卡；说那句不算数，照它写的就拿出来，卡也没了，别的要求照样改进去。"""
+
+    def rewrite(text):
+        rules = [x for x in ("最强有八阶", "天天下雨") if x in text]
+        return {"size": "small", "ops": [edit(text, "异世界", rules=rules)] if rules else []}
+
+    def clash(text):
+        fixes = [{"text": f"改法{n}", "ops": [edit(text, "异世界", intro=f"改{n}")]} for n in (1, 2)]
+        found = {"ids": [numbers(text)["异世界"]], "what": "八阶对不上", "fixes": fixes}
+        return {"clashes": [found] if "最强有八阶" in text else []}
+
+    run = Run(tmp_path, usual(world_match={"choice": "t:jp"}, world_rewrite=rewrite, world_check=clash))
+    run.do("use", "jp")
+    with run.session() as s:
+        author_notes.add(s, author_notes.WANT, "天天下雨")
+    run.ai.replies["read_author"] = said(("want", "假如说最强有八阶", {"example": True}))
+    run.do("said", "假如说最强有八阶")
+    with run.session() as s:
+        assert ("想要", "假如说最强有八阶（这是打比方，里面的数目和名字不算数）") in author_notes.told(s, "want")
+    now = run.pick("one")
+    assert now["step"] == "clash" and "最强有八阶" in [x["text"] for x in run.entry("异世界")["rules"]]
+
+    def back(text):
+        code = re.search(r"- (n\d+)：假如说最强有八阶", text)[1]
+        return said(("unsay", "八阶是我随便举的例子", {"which": [code]}))
+
+    run.ai.replies["read_author"] = back
+    now = run.do("said", "八阶是我随便举的例子")
+    assert now["step"] != "clash" and run.last["question"]["heard"]["unsaid"]
+    assert [x["text"] for x in run.entry("异世界")["rules"]] == ["天天下雨"]
+    told = asking.brief(run.last["question"])
+    assert "已经收回" in told and "选项卡还在下面" not in told
 
 
 def test_what_he_ignored_is_not_brought_back(tmp_path):

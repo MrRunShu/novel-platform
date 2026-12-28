@@ -11,14 +11,16 @@ from novel_platform.storage.models import AuthorNote
 FIRST, WANT, NO, KEEP, THEME = "first", "want", "no", "keep", "theme"
 LABELS = {WANT: "想要", NO: "不要", THEME: "想表达", KEEP: "以后用"}  # 写给模型看时怎么叫：聊天、开书、卷纲都用这几个
 _SAID = "还说过"  # 没归到哪一类的原话
+_UNSAYABLE = 40  # 他说「刚才那句不算」，从最近这么多句里认
 ON, RAW, OLD = "on", "raw", "old"
 SAID, REPLACED, UNSORTED = "said", "replaced", "unsorted"  # origin：他说的、换掉的旧答案、没归类的
 
 
-def add(s: Session, kind: str, words: str, *, scope: str = "book", state: str = ON, origin: str = SAID) -> AuthorNote:
-    note = AuthorNote(
-        id=ids.new_id(s), kind=kind, words=words, scope=scope, state=state, origin=origin, created=stamp()
-    )
+def add(
+    s: Session, kind: str, words: str, *, scope: str = "book", state: str = ON, origin: str = SAID, rule: str = ""
+) -> AuthorNote:
+    cells = {"kind": kind, "words": words, "scope": scope, "state": state, "origin": origin, "rule": rule}
+    note = AuthorNote(id=ids.new_id(s), created=stamp(), **cells)
     s.add(note)
     return note
 
@@ -61,6 +63,12 @@ def told(s: Session, *kinds: str) -> list[tuple[str, str]]:
         for x in alive(s, kind)
         if x.origin in (SAID, UNSORTED) and x.state == ON
     ]
+
+
+def unsayable(s: Session) -> list[tuple[str, str]]:
+    """他说过、还算数、能收回的 [(id, 话)]，后说的在后。"""
+    rows = [x for kind in (WANT, KEEP, THEME) for x in alive(s, kind) if x.origin in (SAID, UNSORTED)]
+    return [(x.id, x.words) for x in sorted(rows, key=lambda x: x.created)][-_UNSAYABLE:]
 
 
 def replaced(s: Session) -> list[str]:

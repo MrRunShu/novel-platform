@@ -9,7 +9,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel
 
 from novel_platform.asking import ledger
-from novel_platform.asking.ledger import Part
+from novel_platform.asking.ledger import EXAMPLE, Part
 from novel_platform.asking.quote import original
 from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm.client import ask
@@ -33,17 +33,24 @@ class _Reply(BaseModel):
 
 
 def read(
-    form: Form, text: str, model: BaseChatModel, last_reply: str = "", before: list[FormSlot] = ()
+    form: Form,
+    text: str,
+    model: BaseChatModel,
+    last_reply: str = "",
+    before: list[FormSlot] = (),
+    told: list[tuple[str, str]] = (),
 ) -> list[Part] | None:
-    """作者这句话拆成的段；没读懂（调用失败，或两次都不成形）是 None。before 是别的表单里他已经答过的格子，改主意时只能 change。"""
+    """作者这句话拆成的段；没读懂（调用失败，或两次都不成形）是 None。before 是别的表单里他已经答过的格子，改主意时只能 change；
+    told 是他前面说过、记着的话 [(id, 话)]，他说哪句不算数时从这里认。"""
     if part := whole_sentence(form, text):
         return [part]
-    take = partial(_parse, form=form, text=text, before=before)
+    codes = {f"n{n}": note_id for n, (note_id, _) in enumerate(told, 1)}
+    take = partial(_parse, form=form, text=text, before=before, codes=codes)
     try:
         return ask(
             model,
             "read_author",
-            _input(form, text, last_reply, before),
+            _input(form, text, last_reply, before, told),
             partial(take, strict=True),
             format_retries=1,
             lenient=partial(take, strict=False),  # 重问过还有不合格的段，就只丢那几段，别的照用
@@ -66,11 +73,13 @@ def whole_sentence(form: Form, text: str) -> Part | None:
     return None
 
 
-def _parse(reply: str, form: Form, text: str, before: list[FormSlot], *, strict: bool) -> list[Part]:
+def _parse(
+    reply: str, form: Form, text: str, before: list[FormSlot], codes: dict[str, str], *, strict: bool
+) -> list[Part]:
     parts, problems = [], []
     for data in read_reply(_Reply, reply, "拆段").parts:
         try:
-            parts.append(_checked(validate(Part, data, "这一段"), form, text, before))
+            parts.append(_checked(validate(Part, data, "这一段"), form, text, before, codes))
         except AgentOutputError as exc:
             problems.append(str(exc))
     if problems and strict:
@@ -78,11 +87,18 @@ def _parse(reply: str, form: Form, text: str, before: list[FormSlot], *, strict:
     return parts
 
 
-def _checked(part: Part, form: Form, text: str, before: list[FormSlot]) -> Part:
+def _checked(part: Part, form: Form, text: str, before: list[FormSlot], codes: dict[str, str]) -> Part:
     """对得上原话、格子和选项的一段：words 换回作者的原字，没写 slot 的补上正在问的那一格。"""
     words = original(part.words, text)
     if not words:
         raise AgentOutputError(f"words 要从作者这句话里逐字照抄，这一段不是：「{part.words}」")
+    if part.kind == "unsay":
+        if unknown := [x for x in part.which if x not in codes]:
+            raise AgentOutputError(f"「他前面说过的」里没有编号 {'、'.join(unknown)}")
+        return part.model_copy(update={"words": words, "which": [codes[x] for x in part.which], "slot": ""})
+    if part.example:  # 记下来也带着这句，以后谁读到都知道不是定下的
+        value = part.value and f"{part.value}{EXAMPLE}"
+        part = part.model_copy(update={"value": value})
     here = ledger.current(form)
     if part.kind == "his":  # 没写是哪一格，就是 AI 最近替他定的那一格
         here = next((x for x in reversed((*before, *form.slots)) if x.by == "ai"), here)
@@ -104,7 +120,7 @@ def _checked(part: Part, form: Form, text: str, before: list[FormSlot]) -> Part:
     return part
 
 
-def _input(form: Form, text: str, last_reply: str, before: list[FormSlot]) -> str:
+def _input(form: Form, text: str, last_reply: str, before: list[FormSlot], told: list[tuple[str, str]]) -> str:
     slots = []
     for slot in (*before, *form.slots):
         slots.append(f"- {slot.key}：{slot.title}（{f'已填：{slot.value}' if slot.by else '还没填'}）")
@@ -114,6 +130,7 @@ def _input(form: Form, text: str, last_reply: str, before: list[FormSlot]) -> st
         section("在问什么事", form.about),
         section("各格", "\n".join(slots)),
         section("正在等他回答的", _waiting(form)),
+        section("他前面说过的", "\n".join(f"- n{n}：{words}" for n, (_, words) in enumerate(told, 1))),
         section("AI 上一句话", last_reply or "没有"),
         section("作者这句话", text),
     )

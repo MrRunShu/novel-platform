@@ -112,8 +112,13 @@ class Book:
 
     def offer(self) -> Offer:
         """这一步动笔时带上的 Skill。"""
-        self._offer = self._offer or Offer(self.skills)
+        self._offer = self._offer or Offer(self.skills, fits=self._kinds_of_book())
         return self._offer
+
+    def _kinds_of_book(self) -> list[str]:
+        """这本书照的模板属于哪几个大类，Skill 的分类用的是同一套名字；没用模板是空的。"""
+        template = _template(self)
+        return library.group_names(template.groups) if template else []
 
     @property
     def used(self) -> list[str]:

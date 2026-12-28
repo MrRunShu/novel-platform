@@ -109,6 +109,10 @@ def genres() -> list[str]:
     return [g["name"] for g in _groups() if g["id"] != OWN]
 
 
+def group_names(group_ids: list[str]) -> list[str]:
+    return [g["name"] for g in _groups() if g["id"] in group_ids]
+
+
 def _own(root: Path) -> list[Template]:
     found = []
     for file in sorted((root / _OWN_DIR).glob("*.json")):
