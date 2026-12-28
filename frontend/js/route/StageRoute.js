@@ -2,23 +2,27 @@ import { computed, onBeforeUnmount, onMounted, ref, useModel, watch } from "vue"
 import { STAGE_ROUTE } from "../labels/stageRoute.js";
 import { lineMap } from "../ui/index.js";
 import { uiScale } from "../uiScale.js";
+import ReviewBar from "./ReviewBar.js";
 import StageLineCard from "./StageLineCard.js";
 import StageLineList from "./StageLineList.js";
 import StageRouteLow from "./StageRouteLow.js";
 import StageRouteMap from "./StageRouteMap.js";
 import StageRoutePanel from "./StageRoutePanel.js";
-import { ALL, segmentOf, segmentsOf } from "./stageLayout.js";
+import { ALL, opening, opens, segmentOf, segmentsOf } from "./stageLayout.js";
 import { chaptersOnLine, cut, legendOf, lineStory, storyOf } from "./stageStory.js";
 import { useStageTip } from "./stageTip.js";
+import { useRouteReview } from "./useRouteReview.js";
 
+const HAND_FOR = 20000; // 他刚动过图，这么久以内审核不去抢
 const CARD_AFTER = 450; // 在一条线上停这么久才出小卡片
 
 // 故事卡页的剧情路线图。只收数据、往外说动作，不发请求。撑开哪一截、旁边看着哪一章，它自己管。
-// 会自己动的几处：右边开始定阶段卡，全合上；定好一张阶段卡、开始定这一章，撑开最后一截；写完一章，新的点弹出来。
+// 会自己动的几处：右边开始定阶段卡，全合上；定好一张阶段卡、开始定这一章，撑开最后一截；写完一章，新的点弹出来；
+// AI 在审，撑开它审的几章、一章一章亮过去，审完回到原来的样子——他正看着别处时不动。
 // 对外的方法：locate(chapterId) 把图走到那一章并闪几下；showPerson({ ref, name }) 圈出这个人出场的章；
 // look({ type: "stage"｜"step"｜"chapter", id }) 走到它那里、旁边打开它（step 是路线图上的一个点：一章的主要一件，或一条插曲）。
 export default {
-  components: { StageLineCard, StageLineList, StageRouteLow, StageRouteMap, StageRoutePanel },
+  components: { ReviewBar, StageLineCard, StageLineList, StageRouteLow, StageRouteMap, StageRoutePanel },
   props: {
     size: { type: String, default: "big" }, // v-model:size。big 大图｜low 压矮｜off 收起
     route: { type: Object, required: true }, // GET /cards/{卡}/route 的回复，原样给
@@ -32,8 +36,12 @@ export default {
     busy: Boolean, // AI 正在这张卡上干活：先不能再开始一件
     // 改阶段卡的办法，都返回 Promise；不给就只能看：{ save(阶段 id, { 格子: 新的 }), swapTurn(阶段 id, 第几个转折点) 换一个, askTurn(阶段 id) 提一个, end(阶段 id) 到这里结束 }
     stageActions: { type: Object, default: null },
+    reviews: { type: Array, default: null }, // 审过的每一次：GET /cards/{卡}/reviews 的回复。这次打开还没读到是 null，读到的头一份当成看过了，只放后来的
+    tips: { type: Array, default: () => [] }, // AI 提议改图、还等他定的：待处理里 id 是 map: 开头的几件
+    stopReview: { type: Function, default: null }, // stopReview(活的 id) → Promise
   },
-  emits: ["update:size", "pick", "read", "next", "suggest-turn", "revise", "discuss"],
+  // review 去看哪一次审核（id），tip 去看哪一条提议（待处理的编号）
+  emits: ["review", "tip", "update:size", "pick", "read", "next", "suggest-turn", "revise", "discuss"],
   setup(props, { emit }) {
     const size = useModel(props, "size");
     const story = computed(() => storyOf(props.route, props));
@@ -43,13 +51,47 @@ export default {
     // ---- 撑开哪一截 ----
     const lastKey = () => segs.value[segs.value.length - 1]?.key || null;
     const wanted = ref(props.draft?.kind === "stage" || !props.draft ? null : lastKey());
-    const open = computed(() => (wanted.value === ALL || segs.value.some((g) => g.key === wanted.value) ? wanted.value : null));
+    const own = ref(false); // 现在这样是他自己点开的
+    const led = ref(false); // 图正跟着审核走
+    const review = useRouteReview(() => props.reviews, () => props.tips);
+    const keysOf = (ids) => segs.value.filter((g) => g.chapters.some((c) => ids.includes(c.id))).map((g) => g.key);
+    const audited = computed(() => keysOf(review.playing.value?.chapterIds || []));
+    const known = (keys) => opening(segs.value.filter((g) => opens(keys, g.key)).map((g) => g.key));
+    const open = computed(() => (led.value && audited.value.length ? opening(audited.value) : wanted.value === ALL ? ALL : known(wanted.value)));
+    // 该写下一章、该定下一张阶段卡了：图到那里去，不再跟着审核
+    function moveOn(key) {
+      own.value = false;
+      led.value = false;
+      wanted.value = key;
+    }
     watch(() => props.draft?.kind, (kind) => {
-      if (kind) wanted.value = kind === "stage" ? null : lastKey();
+      if (kind === "stage") led.value ? (wanted.value = null) : moveOn(null);
+      else if (kind) moveOn(lastKey());
     });
     watch(() => story.value.stages.length, (now, was) => {
-      if (now > was) wanted.value = lastKey();
+      if (now > was) moveOn(lastKey());
     });
+
+    // ---- 跟着审核走，和他自己动图 ----
+    let handAt = -HAND_FOR;
+    // 他动了图：停在他看到的这个样子，这一次不再拽他
+    function takeOver() {
+      handAt = performance.now();
+      if (!led.value) return;
+      wanted.value = open.value;
+      own.value = true;
+      led.value = false;
+    }
+    const inside = () => !!open.value && open.value !== ALL && audited.value.some((key) => opens(open.value, key));
+    const elsewhere = () => (own.value && !!open.value) || !!picked.value || !!person.value || performance.now() - handAt < HAND_FOR || ["chapter", "turn"].includes(props.draft?.kind);
+    // 整段一起亮时从头一章看起，不然跟着正亮的那一章
+    const lead = computed(() => (led.value ? review.playing.value?.at || review.playing.value?.chapterIds[0] || "" : ""));
+    const light = computed(() => review.playing.value && { whole: review.playing.value.whole, ids: review.playing.value.whole ? review.playing.value.chapterIds : [review.playing.value.at] });
+    const tipOn = ref("");
+    function toTip(id) {
+      tipOn.value = id;
+      emit("tip", id);
+    }
     watch(() => props.finished, (now) => now && (wanted.value = null));
 
     // ---- 点着的一章、一条插曲、一张阶段卡 ----
@@ -69,11 +111,14 @@ export default {
     function goTo(chapterId) {
       const key = segmentOf(segs.value, chapterId);
       if (!key) return;
+      takeOver();
       size.value = "big";
       focus.value = chapterId;
-      if (wanted.value !== ALL) wanted.value = key;
+      own.value = true;
+      if (!opens(wanted.value, key)) wanted.value = key;
     }
     function show(type, id, chapterId = id) {
+      takeOver();
       picked.value = { type, id, chapterId };
       size.value = "big";
       if (type !== "stage") goTo(chapterId);
@@ -91,7 +136,10 @@ export default {
     }
     function setOpen(key) {
       focus.value = "";
+      takeOver();
       wanted.value = key;
+      own.value = !!key;
+      led.value = !!key && key !== ALL && audited.value.includes(key); // 自己点开了正审着的那一截：接着跟
     }
     function locate(chapterId) {
       picked.value = null;
@@ -102,9 +150,13 @@ export default {
     const person = ref(null);
     const marked = computed(() => new Set(person.value ? story.value.chapters.filter((c) => c.state === "done" && c.people.some((p) => p.ref === person.value.ref)).map((c) => c.id) : []));
     function showPerson(who) {
+      takeOver();
       person.value = who;
       size.value = "big";
     }
+
+    // 又放起一次：图跟过去，除非他正看着别处。打开时就在审的，这时候已经放着了
+    watch(() => review.playing.value?.id, (id) => (led.value = !!id && (inside() || !elsewhere()) && !picked.value), { immediate: true, flush: "sync" });
 
     // ---- 停在一条故事线上 ----
     const hot = ref("");
@@ -159,7 +211,7 @@ export default {
     const active = computed(() => (picked.value && picked.value.type !== "stage" ? picked.value.id : ""));
 
     return {
-      size, story, lines, open, about, focus, active, person, marked, fresh, hot, lineCard, height, written, legend, stats, canSuggest, ALL, STAGE_ROUTE, cut,
+      size, story, lines, open, about, focus, active, person, marked, fresh, hot, lineCard, height, written, legend, stats, canSuggest, light, lead, bar: review.bar, playing: review.playing, flags: review.flags, seals: review.seals, proposals: review.tips, skip: review.skip, tipOn, toTip, takeOver, ALL, STAGE_ROUTE, cut,
       show, close, setOpen, locate, look, showPerson, onLine, countOn, goToLine, ...tipParts(),
       read: (id) => emit("read", id),
     };
@@ -168,8 +220,9 @@ export default {
     <section class="sr ui-root" :aria-label="STAGE_ROUTE.title" @mouseover="tipOver" @mouseleave="tipHide" @pointerdown="tipHide" @keydown.esc="about && (close(), $event.stopPropagation())">
       <header class="sr-bar" :class="{ 'sr-bar--low': size === 'low' }">
         <h2 class="sr-bar__title">{{ STAGE_ROUTE.title }}</h2>
-        <StageRouteLow v-if="size === 'low'" :story="story" :lines="lines" :reading="reading || writing" @open="size = 'big'" />
-        <template v-else>
+        <StageRouteLow v-if="size === 'low'" :story="story" :lines="lines" :reading="reading || writing" :lit="bar?.lit" @open="size = 'big'" />
+        <ReviewBar v-if="bar" :round="bar.round" :say="size === 'low' ? '' : bar.say" :job-id="bar.jobId" :stop="stopReview" :skippable="!!playing && size === 'big'" @skip="skip" />
+        <template v-else-if="size !== 'low'">
           <span class="sr-bar__stats">{{ stats }}</span>
           <template v-if="size === 'big'">
             <button v-if="person" type="button" class="sr-chip sr-chip--on" @click="person = null">{{ STAGE_ROUTE.watching(person.name) }}</button>
@@ -189,7 +242,8 @@ export default {
       </header>
       <div v-if="size === 'big'" class="sr-body" :style="{ height: height + 'px' }">
         <StageRouteMap :story="story" :premise="premise" :lines="lines" :open="open" :focus="focus" :active="active" :hot-line="hot" :marked="marked" :fresh="fresh" :draft="draft"
-                       @open="setOpen" @chapter="(id) => show('chapter', id)" @aside="(id, chapterId) => show('aside', id, chapterId)" @stage="(id) => show('stage', id)" @read="read" @next="$emit('next', $event)" @line="onLine" />
+                       @open="setOpen" @chapter="(id) => show('chapter', id)" @aside="(id, chapterId) => show('aside', id, chapterId)" @stage="(id) => show('stage', id)" :light="light" :lead="lead" :flags="flags" :seals="seals" :tips="proposals" :tip-on="tipOn" @hand="takeOver" @review="$emit('review', $event)" @tip="toTip"
+                       @read="read" @next="$emit('next', $event)" @line="onLine" />
         <StageRoutePanel v-if="about" :about="about" :story="story" :lines="lines" :last-seen="route.last_seen || {}" :busy="busy" :stage-actions="stageActions"
                          @close="close" @chapter="(id) => show('chapter', id)" @aside="(id, chapterId) => show('aside', id, chapterId)" @person="showPerson" @read="read" @revise="$emit('revise', $event)" @discuss="$emit('discuss', $event)" />
       </div>

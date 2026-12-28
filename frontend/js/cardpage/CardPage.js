@@ -2,6 +2,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import StageRoute from "../route/StageRoute.js";
 import { storyOf } from "../route/stageStory.js";
 import { StateBlock, hasDrafts } from "../ui/index.js";
+import { landOn } from "../ui/land.js";
 import CardHeader from "./CardHeader.js";
 import CardOutline from "./CardOutline.js";
 import ChapterList from "./ChapterList.js";
@@ -43,7 +44,7 @@ export default {
     broken: { type: String, default: "" }, // 上一章是怎么断的
     inbox: { type: Array, default: () => [] }, // 待处理，见 InboxPanel
     todoCount: { type: Number, default: 0 }, // 等他定几件：和侧栏上是同一个数
-    reviews: { type: Object, default: null }, // 审过的每一次，见 InboxPanel；开着审核页签才有
+    reviews: { type: Object, default: null }, // 审过的每一次，见 InboxPanel；多一格 stale：data 是上次打开时留下的，这次还没读到新的
     chapterDetail: { type: Object, default: null }, // 正在看的那一章单独取的内容，见 ChapterPane
     people: { type: Object, default: null }, // 「人物与伏笔」要的 { world, seeds, error }：点开那一页（need-people）才去读
     view: { type: Object, default: emptyView },
@@ -109,8 +110,21 @@ export default {
     };
     const suggestTurn = (stageId) => stageActions.askTurn(stageId).catch((e) => act("failed", { reason: e.message }));
     const next = () => props.perform({ type: "next" }).catch((e) => act("failed", { reason: e.message }));
+    // 图上点了审过的记号、一条提议：翻到审核页签里那一次、那一条，聊天跟着摆出来
+    const toReview = (id) => go({ tab: "inbox", chapterId: "", filter: "all", stage: "", review: id });
+    async function toTip(id) {
+      toReview(props.inbox.find((x) => x.id === id).review);
+      act("discuss-item", { id });
+      await nextTick();
+      landOn(root.value.querySelector(`.cp-low [data-todo="${id}"]`));
+    }
+    const tips = computed(() => props.inbox.filter((x) => x.idea));
+    const stopReview = (jobId) => props.perform({ type: "review-stop", jobId }).catch((e) => {
+      act("failed", { reason: e.message });
+      throw e;
+    });
     const showPerson = (who) => (go({ size: "big" }), map.value.showPerson(who));
-    return { root, map, story, written, chapter, own, stale, size, tabs, onMap, lastRead, go, toTab, toTodo, act, read, back, editCard, stageActions, suggestTurn, next, showPerson, HEAD, LOWER };
+    return { root, map, story, written, chapter, own, stale, size, tabs, onMap, lastRead, go, toTab, toTodo, act, read, back, editCard, stageActions, suggestTurn, next, toReview, toTip, tips, stopReview, showPerson, HEAD, LOWER };
   },
   template: `
     <div ref="root" class="cp" :aria-label="HEAD.cards">
@@ -121,7 +135,8 @@ export default {
                     @go="$emit('go', $event)" @new-card="act('new-card')" @remove-card="act('remove-card')" @close="$emit('close')" @todo="toTodo" />
         <CardOutline :key="card.id" :card="card" :save="editCard('premise')" :save-scenes="editCard('scenes')" @promote="act('promote-ask')" />
         <StageRoute :key="'map' + card.id" ref="map" v-model:size="size" class="cp-map" @pick="onMap = $event" :data-land="view.look?.type" :route="route" :premise="card.premise || ''" :lines="lines" :writing="writing" :reading="view.chapterId" :draft="draft" :finished="card.finished" :first-no="card.firstNo" :busy="busy" :stage-actions="stageActions"
-                    @read="read" @next="next" @suggest-turn="suggestTurn" @revise="act('revise', $event)" @discuss="act('discuss', $event)" />
+                    @read="read" @next="next" @suggest-turn="suggestTurn" @revise="act('revise', $event)" @discuss="act('discuss', $event)"
+                    :reviews="reviews?.stale ? null : reviews?.data" :tips="tips" :stop-review="stopReview" @review="toReview" @tip="toTip" />
         <section class="ui-card cp-low" data-land :aria-label="LOWER.label">
           <ChapterPane v-if="chapter" :chapter="chapter" :chapters="story.chapters" :story="own.get(chapter.id).story" :detail="chapterDetail" :broken="broken" :items="inbox" :revising="revising" :busy="busy" :perform="perform"
                        @back="back" @open="read" @retry="act('reload-chapter')" />

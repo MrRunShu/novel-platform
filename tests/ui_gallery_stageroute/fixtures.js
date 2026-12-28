@@ -55,6 +55,23 @@ function manyLines() {
 
 const plain = (o, more = {}) => ({ premise: PREMISE, lines: linesFor(o.done), route: routeOf(o), ...more });
 
+// ---- 审核：形状照 GET /cards/{卡}/reviews 和 /inbox ----
+
+// 审第 from～to 章的一次。fixes 是 AI 改过的 [第几章, 第几轮]，opinions 是等他定的几件在第几章
+export function reviewOf({ id = "v1", from, to, stage = null, state = "running", step = "checking", at = 0, round = 0, fixes = [], opinions = [] }) {
+  const chapters = CHAPTERS.slice(from - 1, to).map(([, title], i) => ({ id: "c" + (from + i), no: from + i, title }));
+  return {
+    id, why: "stage", reason: "写完一个阶段", created: "", stage_id: stage, chapters, state, job_id: state === "running" ? "j-" + id : null, step: state === "running" ? step : null, round, at: at ? "c" + at : null, dropped: 0, error: "",
+    fixes: fixes.map(([no, nth], index) => ({ chapter_id: "c" + no, no, round: nth, index, before: "长剑", after: "短刀", why: "长剑写成了短刀", state: "now" })),
+    opinions: opinions.map((no, i) => ({ id: id + "-o" + i, chapter_id: "c" + no, text: "", how: "", quote: "", chapters: [], affects: [], revised: false, state: "open" })),
+    ideas: [],
+  };
+}
+const tip = (id, op, nos, what = "") => ({ id: "map:" + id, kind: "tip", review: "v1", idea: { op, what, chapters: nos.map((no) => ({ chapter_id: "c" + no, no, title: "" })) } });
+const FOUR = [tip("a", "add", [11], "她家的来历先露一点"), tip("m", "merge", [16, 17]), tip("d", "drop", [18]), tip("t", "turn", [15])];
+const CROWD = [...FOUR, tip("a2", "add", [21], "全村开会"), tip("d2", "drop", [22]), tip("t2", "turn", [23]), tip("m2", "merge", [24, 25])];
+const PASSED = [reviewOf({ id: "v0", from: 1, to: 9, stage: "s1", state: "done", fixes: [[3, 1]], opinions: [7] }), reviewOf({ from: 10, to: 26, stage: "s2", state: "done", round: 1, fixes: [[14, 1], [21, 1]], opinions: [15] })];
+
 // 名字 → { title, 组件的输入, open 一上来撑开哪一截, act 摆好以后替作者点一下什么（选择器） }
 export const CASES = {
   empty: { title: "刚建好，只有起点", ...plain({ done: 0, stages: 0 }), premise: SHORT_PREMISE },
@@ -81,5 +98,16 @@ export const CASES = {
   lowwrite: { title: "压矮：正在写", ...plain({ done: 26, stages: 3, extra: [{ status: "partial" }] }), size: "low", writing: "c27" },
   lowlong: { title: "压矮：很长", ...plain({ done: 84, stages: 6 }), size: "low" },
   off: { title: "收起", ...plain({ done: 26, stages: 3 }), size: "off" },
+  audit: { title: "审核：等着审", ...plain({ done: 26, stages: 3 }), reviews: [] },
+  auditlive: { title: "审核：打开时就在审", ...plain({ done: 26, stages: 3 }), reviews: [reviewOf({ from: 10, to: 26, stage: "s2", step: "revising", at: 14 })] },
+  auditone: { title: "审核：只有一个阶段", ...plain({ done: 9, stages: 1 }), reviews: [] },
+  auditlong: { title: "审核：四十章一起审", ...plain({ done: 40, stages: 3 }), reviews: [] },
+  auditlow: { title: "审核：压矮", ...plain({ done: 26, stages: 3 }), size: "low", reviews: [] },
+  auditoff: { title: "审核：收起", ...plain({ done: 26, stages: 3 }), size: "off", reviews: [] },
+  passed: { title: "审过了，合着", ...plain({ done: 26, stages: 3 }), reviews: PASSED },
+  tips: { title: "提议改图，撑开", ...plain({ done: 26, stages: 3 }), reviews: PASSED, tips: FOUR, open: "s2:1" },
+  tipsshut: { title: "提议改图，合着", ...plain({ done: 26, stages: 3 }), reviews: PASSED, tips: FOUR },
+  tipscrowd: { title: "提议很多，撑开", ...plain({ done: 40, stages: 3 }), reviews: PASSED, tips: CROWD, open: "s2:1" },
+  tipscrowdshut: { title: "提议很多，合着", ...plain({ done: 40, stages: 3 }), reviews: PASSED, tips: CROWD },
   done: { title: "整张卡写完", ...plain({ done: 48, stages: 3, ended: true }), finished: true },
 };

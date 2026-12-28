@@ -2,16 +2,21 @@
 // 平时一截只占一小段宽；撑开的那一截按每章上下的字有多宽排开。撑开、合上的动画就是两种宽度之间按 t 取中间值，再算一遍。
 import { STAGE_ROUTE } from "../labels/stageRoute.js";
 import { OTHERS_VIEW, cut } from "./stageStory.js";
+import { textWidth } from "./textWidth.js";
+import { layoutTips } from "./tipLayout.js";
 
 export const ALL = "*"; // 每一截都撑开
+const AND = "|";
+// 撑开的是哪几截，写成一个词：一截就是它的 key，几截连着写，ALL 是全部，空是都合着
+export const opening = (keys) => keys.join(AND) || null;
+export const shutting = (open, key) => opening(open.split(AND).filter((x) => x !== key)); // 只合上这一截
+export const opens = (open, key) => open === ALL || (!!open && open.split(AND).includes(key));
 
 const GEO = { x0: 150, top: 104, rise: 22, gap: 66, edge: 76, tail: 70 };
 const ASIDE_H = 38;
 const LABEL = { title: 7, aside: 9, view: 5, next: 8 }; // 图上的字最多几个
 const SIZE = { label: 12.5, small: 11.5 };
 
-// 一行字大约多宽
-export const textWidth = (text, size) => Array.from(text).reduce((n, c) => n + (c.charCodeAt(0) > 255 ? size : size * 0.56), 0);
 const clamp = (x, low, high) => Math.max(low, Math.min(high, x));
 const sum = (list, of) => list.reduce((n, x) => n + of(x), 0);
 
@@ -102,13 +107,12 @@ function shrink(segs, avail) {
 
 // 撑开某一截时，各截占多宽；shift 是整张图往左让出起点那一块多少
 function widthsFor(segs, avail, open) {
-  const chosen = segs.find((g) => g.key === open);
-  const shift = chosen && chosen !== segs[0] ? 120 : 0;
-  if (open === ALL) return { widths: segs.map((g) => g.full), shift: 0 };
-  if (!chosen) return { widths: segs.map((g) => g.shut), shift: 0 };
-  const rest = sum(segs, (g) => (g === chosen ? 0 : g.shut)) || 1;
-  const squeeze = clamp((avail + shift - chosen.full) / rest, 0, 1);
-  return { widths: segs.map((g) => (g === chosen ? g.full : Math.max(Math.min(g.shut, GEO.edge), g.shut * squeeze))), shift };
+  const chosen = segs.filter((g) => opens(open, g.key));
+  const shift = chosen.length && chosen[0] !== segs[0] ? 120 : 0;
+  if (!chosen.length) return { widths: segs.map((g) => g.shut), shift: 0 };
+  const rest = sum(segs, (g) => (chosen.includes(g) ? 0 : g.shut)) || 1;
+  const squeeze = clamp((avail + shift - sum(chosen, (g) => g.full)) / rest, 0, 1);
+  return { widths: segs.map((g) => (chosen.includes(g) ? g.full : Math.max(Math.min(g.shut, GEO.edge), g.shut * squeeze))), shift };
 }
 
 // 最后一章就是转折点的阶段：菱形和终点挨在一起，两边的字会叠。菱形后面留出这么多给终点
@@ -132,13 +136,14 @@ function place(segs, widths, shift) {
   return { at, spans, width: x + GEO.tail };
 }
 
-// 图比框宽时，先停在哪：点着的那一章居中；撑开的一截放得下就居中，放不下就停在正在写的地方
-function restingAt(segs, placed, open, width, focus) {
+// 图比框宽时，先停在哪：点着的那一章居中；正审着的从 lead 那一章看起；撑开的一截放得下就居中，放不下就停在正在写的地方
+function restingAt(segs, placed, open, width, { focus, lead }) {
   if (placed.width <= width) return 0;
-  const k = segs.findIndex((g) => g.key === open);
+  const k = open === ALL ? -1 : segs.findIndex((g) => opens(open, g.key));
   const least = width - placed.width;
   let want = least;
   if (focus && placed.at[focus] != null) want = width / 2 - placed.at[focus];
+  else if (lead && placed.at[lead] != null) want = width * LEAD_FROM - placed.at[lead];
   else if (k >= 0) {
     const { from, to } = placed.spans[k];
     const live = segs[k].pending || segs[k].chapters.some((c) => c.state === "writing");
@@ -146,6 +151,14 @@ function restingAt(segs, placed, open, width, focus) {
     else want = live ? width - 110 - to : 60 - from;
   }
   return clamp(want, least, 0);
+}
+
+// 正审着的那一章该在框里这一段（占框宽的几成）；出去了才挪图
+const LEAD_FROM = 0.2;
+const LEAD_TO = 0.72;
+export function panToSee(x, width) {
+  if (x < width * LEAD_FROM) return width * LEAD_FROM - x;
+  return x > width * LEAD_TO ? width * LEAD_TO - x : 0;
 }
 
 const f1 = (n) => n.toFixed(1);
@@ -157,12 +170,12 @@ export const roadPath = (a, b) => `M${f1(a.x)},${f1(a.y)}${curve(a, b)}`;
 
 /**
  * 算出一帧。
- * view：{ width, height 框多大, open 撑开哪一截（key｜ALL｜null）, prev 上一次撑开的, t 动画走到哪（0–1）, from 动画开始时图挪到了哪, pan 作者又挪了多少, focus 点着的那一章 }
- * → { segs, width, shift, x 图往左挪了多少（≤0）, pan 收进边界以后的, over 图比框宽, moving, start, zones, meta, goals, roads, hills, dots, turns, titles, asides, more, next, suggestion, ends }
+ * view：{ width, height 框多大, open 撑开哪几截（见 opening；null 是都合着）, prev 上一次撑开的, t 动画走到哪（0–1）, from 动画开始时图挪到了哪, pan 作者又挪了多少, focus 点着的那一章, lead 撑开时从哪一章看起, tips 提议改图的几条，见 tipLayout.js }
+ * → { segs, width, shift, x 图往左挪了多少（≤0）, pan 收进边界以后的, over 图比框宽, moving, start, zones, meta, goals, roads, hills, dots, turns, titles, asides, more, next, suggestion, ends, tips }
  *   每样带 x、y 和 fade（0 看不见–1 看得见）。
  */
 export function layoutStageRoute(story, view) {
-  const { width, height, open = null, prev = open, t = 1, from = 0, pan = 0, focus = "" } = view;
+  const { width, height, open = null, prev = open, t = 1, from = 0, pan = 0, focus = "", lead = "", tips = [] } = view;
   const { segs, avail } = measure(segmentsOf(story), width);
   const levels = [0, ...story.chapters.map((c) => c.level)];
   const top = Math.max(...levels);
@@ -179,13 +192,14 @@ export function layoutStageRoute(story, view) {
   const shift = mix(was.shift, will.shift);
   const placed = place(segs, will.widths.map((w, i) => mix(was.widths[i], w)), shift);
   const settled = place(segs, will.widths, will.shift);
-  const rest = restingAt(segs, settled, open, width, focus);
+  const rest = restingAt(segs, settled, open, width, { focus, lead });
   const x = t < 1 ? mix(from, rest) : clamp(rest + pan, Math.min(0, width - settled.width), 0);
-  const isOpen = (g, key) => key === ALL || g.key === key;
+  const isOpen = (g, which) => opens(which, g.key);
   segs.forEach((g, k) => {
     Object.assign(g, placed.spans[k]);
     g.open = isOpen(g, open);
     g.u = mix(isOpen(g, prev) ? 1 : 0, g.open ? 1 : 0); // 撑开了多少
+    g.seen = Math.min(g.to, width - x) - Math.max(g.from, -x); // 露在框里的有多宽
     g.show = clamp((g.u - 0.45) / 0.55, 0, 1); // 一章一章的字，撑开一半以后才显
   });
 
@@ -208,17 +222,21 @@ export function layoutStageRoute(story, view) {
   }
 
   const marks = chapterMarks(frame, spot, height);
+  const coming = ahead(story, frame, points, endY, marks.turns);
+  const spots = Object.fromEntries(segs.flatMap((g) => g.chapters.map((c) => [c.id, spot(c)])));
   return {
     ...frame,
-    spots: Object.fromEntries(segs.flatMap((g) => g.chapters.map((c) => [c.id, spot(c)]))),
+    spots,
     ...stageBands(story, frame, view),
     roads: points.slice(1).map((p, i) => ({ d: roadPath(points[i], p), done: p.chapter?.state === "done", lineId: p.chapter?.state === "done" ? p.chapter.lineId : "" })),
     hills: segs.map((g) => hillOf(g, points, height)).filter(Boolean),
     ...marks,
-    ...ahead(story, frame, points, endY, marks.turns),
+    ...coming,
+    tips: layoutTips(tips, { story, frame: { ...frame, ...marks, ...coming }, points, spotOf: (id) => spots[id], height }),
   };
 }
 
+export const LEAST_SEEN = 130; // 一截只露出一条边时，「阶段目标」「合上」不写，写了也是半截
 // 顶上阶段名那一条、合着时底下的「第几章到第几章」、撑开时的「阶段目标」
 function stageBands(story, { segs, x, width, left }, view) {
   const zones = [];
@@ -228,14 +246,16 @@ function stageBands(story, { segs, x, width, left }, view) {
     const from = i ? own[0].from : Math.min(0, left);
     const to = i === story.stages.length - 1 ? Math.max(width, view.width - x) + 400 : own[own.length - 1].to;
     const chapters = own.flatMap((g) => g.chapters);
+    const seen = Math.min(to, left + view.width) - Math.max(from, left);
     zones.push({
       stage, x: from, width: to - from, alt: i % 2 === 1,
       indent: Math.max(10, Math.min(to - from - 150, left - from + (x < -1 ? 46 : 10))),
       range: chapters.length && own[0].width > 170 ? [chapters[0].no, chapters[chapters.length - 1].no] : null,
+      brief: seen < (own[0].width > 170 ? 250 : 170), // 「审过」两个字放不下，只留一个勾
     });
   });
   const goals = segs
-    .filter((g) => g.u > 0.01 && !(view.open === ALL && segs.some((q) => q.stageId === g.stageId && q.index < g.index)))
+    .filter((g) => g.u > 0.01 && g.seen > LEAST_SEEN && !(g.open && segs.some((q) => q.open && q.stageId === g.stageId && q.index < g.index)))
     .map((g) => {
       const gx = Math.max(g.from + 14, Math.min(g.to - 220, left + (x < -1 ? 46 : 14)));
       return { key: g.key, stage: story.stages.find((s) => s.id === g.stageId), x: gx, width: Math.max(0, Math.min(g.to - 14, left + view.width - 76) - gx), fade: g.show };
@@ -364,8 +384,8 @@ function fitEnds(ends, marks, width) {
   });
 }
 
-/** 压矮的那一条：一条矮曲线。reading 是正在看或正在写的那一章，在图上标出来。 */
-export function layoutLow(story, width, reading) {
+/** 压矮的那一条：一条矮曲线。reading 是正在看或正在写的那一章，在图上标出来；lit 是审核正亮着的几章。 */
+export function layoutLow(story, width, reading, lit = []) {
   const rows = story.chapters;
   const step = (width - 150) / Math.max(1, rows.length + 1);
   const x = (i) => 12 + step * i;
@@ -378,8 +398,10 @@ export function layoutLow(story, width, reading) {
     return [{ stage, x: x(k >= 0 ? k + 0.5 : rows.length + 0.5) }];
   });
   const now = points.find((p) => p.chapter && p.chapter.id === reading);
+  const glowing = points.filter((p) => p.chapter && lit.includes(p.chapter.id));
   return {
     start: points[0],
+    lit: glowing.length ? { d: "M" + glowing.map((p) => `${f1(p.x)},${f1(p.y)}`).join(" L"), only: glowing.length === 1 ? glowing[0] : null } : null,
     roads: points.slice(1).map((p, i) => ({ d: `M${f1(points[i].x)},${f1(points[i].y)} L${f1(p.x)},${f1(p.y)}`, done: p.chapter.state === "done", lineId: p.chapter.state === "done" ? p.chapter.lineId : "" })),
     turns: points.filter((p) => p.chapter?.turning).map((p) => ({ id: p.chapter.id, x: p.x, y: p.y })),
     labels,

@@ -357,7 +357,7 @@ def test_how_a_stage_ended_is_kept_for_the_ai_and_not_shown(start, width):
     read = "() => { const [, , book, , card] = location.hash.split('/'); return fetch(`/api/novels/${book}/cards/${card}/route`).then((r) => r.json()).then((x) => x.stages[0]); }"
     first = page.evaluate(read)
     assert first["ended"] and first["ending"] and "办成" in first["outcome"]
-    page.locator(".sr-rule").first.click()
+    page.locator(".sr-rule__name").first.click()
     panel = page.locator(".sr-panel")
     assert "办成" not in panel.inner_text() and page.locator(".sr-end").get_by_text("办成").count() == 0
     app.shot("写完的阶段")

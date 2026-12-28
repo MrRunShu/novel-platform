@@ -1,7 +1,8 @@
 // frontend/js/route/stageStory.js、stageLayout.js：故事卡页剧情路线图的排布。node --test 直接跑。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ALL, asideText, layoutLow, layoutStageRoute, segmentOf, segmentsOf } from "../../frontend/js/route/stageLayout.js";
+import { ALL, asideText, layoutLow, layoutStageRoute, opening, panToSee, segmentOf, segmentsOf } from "../../frontend/js/route/stageLayout.js";
+import { textWidth } from "../../frontend/js/route/textWidth.js";
 import { chaptersOnLine, legendOf, lineStory, storyOf } from "../../frontend/js/route/stageStory.js";
 
 const FRAME = { width: 1094, height: 365 };
@@ -190,4 +191,55 @@ test("一章只写一条插曲：后端把它记成主要的，照样当插曲�
   const chapters = storyOf(routeOf([[1, { kinds: ["关系"] }], [1, { kinds: ["麻烦"], advance: true }], [1, { kinds: ["见闻"], turning: true }], [1, {}, [{}]]], [stage(1)])).chapters;
   assert.deepEqual(chapters.map((c) => c.asides.map((q) => q.id)), [["p1"], [], [], ["a4-0"]]);
   assert.deepEqual(chapters.map((c) => c.bare), [true, false, false, false]);
+});
+
+// ---- 审核 ----
+
+test("一次撑开几截：都撑到放得下，别的还合着；撑开一截和以前一样", () => {
+  const story = storyOf(routeOf([[1, {}], [1, { turning: true }], [1, {}], [2, {}], [3, {}]], [stage(1, { ended: true }), stage(2, { ended: true }), stage(3)]));
+  const map = layoutStageRoute(story, { ...FRAME, open: opening(["s1:1", "s1:2"]) });
+  assert.deepEqual(map.segs.map((g) => g.open), [true, true, false, false]);
+  assert.deepEqual(map.dots.map((d) => d.chapter.id), ["c1", "c3"]);
+  assert.equal(map.goals.length, 1); // 同一张阶段卡的两截只写一次阶段目标
+});
+
+test("正审着的那一章出了框才挪图，挪到框里就停", () => {
+  assert.equal(panToSee(500, 1000), 0);
+  assert.equal(panToSee(900, 1000), -180);
+  assert.equal(panToSee(-50, 1000), 250);
+});
+
+const tip = (id, op, ...nos) => ({ id, op, what: "写点什么", chapterIds: nos.map((n) => "c" + n) });
+const ALL_TIPS = [tip("a", "add", 3), tip("d", "drop", 4), tip("m", "merge", 5, 6), tip("t", "turn", 7), tip("a2", "add", 8), tip("d2", "drop", 9)];
+const touching = (a, b) => Math.abs(a.x - b.x) < a.half + b.half && Math.abs(a.y - b.y) < 22;
+
+test("提议：撑开的一截画图形加牌子，合着的一截一枚小圆牌；挨得再近牌子也不叠", () => {
+  const aside = { kinds: ["关系"], event: "欠薇薇安一份人情" };
+  const story = storyOf(routeOf(Array.from({ length: 40 }, (_, i) => [1, { advance: i % 4 === 0 }, i % 2 ? [aside] : []]), [stage(1)]));
+  for (const open of [null, "s1:1"]) {
+    const { tips, asides, left, right } = layoutStageRoute(story, { ...FRAME, open, focus: open ? "c6" : "", tips: ALL_TIPS });
+    assert.equal(tips.shapes.length, open ? 6 : 0);
+    assert.equal(tips.dots.length, open ? 0 : 6);
+    const marks = tips.labels.map((l) => ({ ...l, half: open ? (textWidth(l.text, 12) + 58) / 2 : 11 }));
+    assert.equal(marks.length, 6);
+    marks.forEach((a, i) => marks.slice(i + 1).forEach((b) => assert.ok(!touching(a, b), `${a.text} 和 ${b.text} 叠了`)));
+    for (const l of marks) {
+      assert.ok(l.x - l.half >= left - 1 && l.x + l.half <= right + 1);
+      for (const q of asides) assert.ok(Math.abs(q.x - l.x) >= q.half + l.half || l.y + 22 <= q.y || q.y + 38 <= l.y, `${l.text} 压着插曲`);
+    }
+  }
+});
+
+test("提议说的那一章没了就不画；加在最后一章后面也有地方", () => {
+  const story = storyOf(routeOf([[1, {}], [1, {}]], [stage(1, { ended: true })]));
+  const { tips } = layoutStageRoute(story, { ...FRAME, open: "s1:1", tips: [tip("x", "drop", 9), tip("m", "merge", 1, 9), tip("a", "add", 2)] });
+  assert.deepEqual(tips.labels.map((l) => l.id), ["a"]);
+  assert.ok(finite(tips));
+});
+
+test("压矮时正审着的一段底下有一道，单独一章是一个点", () => {
+  const story = storyOf(many(10, 5));
+  assert.equal(layoutLow(story, 800, "").lit, null);
+  assert.equal(layoutLow(story, 800, "", ["c2", "c3"]).lit.only, null);
+  assert.equal(layoutLow(story, 800, "", ["c2"]).lit.only.chapter.id, "c2");
 });

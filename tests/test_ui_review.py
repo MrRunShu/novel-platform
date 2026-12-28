@@ -181,3 +181,103 @@ def test_merging_chapters_shows_the_new_one_before_it_replaces_them(app, hold):
     page.locator("[data-fix=back]").wait_for()
     app.button("撤销").last.click()
     page.locator("[data-fix=now]").wait_for()
+
+
+def test_the_map_shows_where_a_review_is_and_joins_in_wherever_he_left_it(app, hold):
+    page = open_card(app, "review_card")
+    app.press("全部忽略")  # 整本书的那一件，先放一边
+    bar, lit = page.locator(".sr-audit"), page.locator(".sr-dot--lit")
+    hold.on("stage_review", "chapter_revise")
+    tab(page, "审核")
+    app.button("现在审一次").click()
+    lit.nth(3).wait_for()
+    assert "正在通读第 13～16 章" in bar.inner_text()
+    app.shot("路线图_通读")
+    hold.off()
+    hold.on("chapter_revise")
+    bar.get_by_text("正在改第 16 章").wait_for()
+    assert lit.all_inner_texts() == ["16"]
+    app.shot("路线图_改字")
+
+    # 刷新、去别的页再回来：从现在的地方接，不从通读重头放
+    seen = "() => { window.__said = new Set(); new MutationObserver(() => document.querySelector('.sr-audit') && window.__said.add(document.querySelector('.sr-audit').innerText)).observe(document.body, { subtree: true, childList: true, characterData: true }); }"
+    page.reload()
+    bar.get_by_text("正在改第 16 章").wait_for()
+    page.evaluate(seen)
+    page.evaluate("location.hash = location.hash.replace(/card.*/, 'world')")
+    bar.wait_for(state="detached")
+    page.go_back()
+    bar.get_by_text("正在改第 16 章").wait_for()
+    page.wait_for_timeout(600)
+    assert not [x for x in page.evaluate("[...window.__said]") if "通读" in x]
+    assert lit.all_inner_texts() == ["16"]
+
+    # 压矮：不撑开，看得出正在审
+    page.get_by_role("radio", name="压矮").click()
+    assert page.locator(".sr-low__only").count() == 1 and "正在审" in bar.inner_text()
+    page.get_by_role("radio", name="大图").click()
+
+    # 断了线再连上：审完的结果都在
+    page.context.set_offline(True)
+    try:
+        app.svc.jobs.close_streams()
+        page.locator(".app-lost").wait_for()
+        app.svc.jobs.feed(app.made["novel_id"])._closed = False  # 只断这一下，后台还在接着干
+        assert lit.all_inner_texts() == ["16"]
+        hold.off()
+        page.wait_for_timeout(500)
+    finally:
+        page.context.set_offline(False)
+    page.locator(".app-lost").wait_for(state="detached")
+    bar.wait_for(state="detached")
+    app.problems = [p for p in app.problems if "ERR_" not in p]  # 断线那一下控制台必然报错
+    page.wait_for_timeout(700)
+    assert page.locator(".sr-close").count() == 0  # 合回原来的样子
+    assert page.locator(".sr-seal").count() == 1
+    marks = page.locator("[data-proposal]")
+    assert sorted(marks.all_inner_texts()) == sorted(["加", "转", "合", "删"])
+    app.shot("路线图_审完")
+
+    # 点一条提议：审核页签翻到那一条，聊天也摆出来；采纳了图才变
+    tab(page, "章节")
+    marks.filter(has_text="加").click()
+    row = page.locator(".cp-low [data-kind=tip]").filter(has_text="采纳").filter(has_text="老周教他认路")
+    row.wait_for()
+    app.leaf.get_by_text("老周教他认路").first.wait_for()
+    app.shot("路线图_点提议")
+    assert marks.count() == 4
+    app.button("采纳", row).click()
+    row.wait_for(state="detached")
+    assert "加" not in marks.all_inner_texts()
+    drop = page.locator(".cp-low [data-kind=tip]").filter(has_text="删掉第")
+    app.button("忽略", drop).click()
+    drop.wait_for(state="detached")
+    assert "删" not in marks.all_inner_texts()
+    # 点审过的记号，翻到那一次
+    tab(page, "章节")
+    page.locator(".sr-seal").click()
+    page.locator(".cp-low [data-review]").wait_for()
+    assert app.scan() == []
+
+
+def test_the_map_goes_where_he_writes_while_a_review_runs(app, hold):
+    page = open_card(app, "review_card")
+    app.press("全部忽略")  # 整本书的那一件，先放一边
+    lit = page.locator(".sr-dot--lit")
+    hold.on("stage_review")
+    tab(page, "审核")
+    app.button("现在审一次").click()
+    lit.nth(3).wait_for()
+    app.next("定第 17 章")
+    ideas = app.idea("chapter_ideas")
+    ideas.get_by_role("checkbox").first.click()
+    app.button("确认并写作", ideas).click()
+    page.locator(".sr-low").wait_for()  # 看着它写：图压矮，还看得出正在审
+    page.locator(".sr-low__lit").wait_for(state="attached")
+    app.shot("路线图_审着写")
+    app.next_box.get_by_text("定第 18 章", exact=True).wait_for()
+    page.get_by_role("radio", name="大图").click()
+    app.button("停", page.locator(".sr-audit")).click()
+    page.locator(".sr-audit").wait_for(state="detached")
+    assert lit.count() == 0
+    assert page.locator(".sr-seal").count() == 0  # 停下的不算审过
