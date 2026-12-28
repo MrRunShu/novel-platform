@@ -86,7 +86,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
 
   // 删一章、换成合好的一章，原来的就没了，先问
   function questionOf({ idea, warn }, { key }) {
-    if (key !== "yes" || !idea) return null;
+    if (key !== "yes" || !idea || (idea.op !== "drop" && !idea.merged)) return null;
     const nos = idea.chapters.map((c) => c.no);
     const note = `${warn.split("\n").join("。")}。`;
     if (idea.op === "drop") return { title: REMOVING.chapterTitle(nos[0]), gone: REMOVING.chapter(true), note, action: REMOVE.action.chapter };

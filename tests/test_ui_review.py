@@ -112,8 +112,7 @@ def test_one_card_has_one_number_and_every_item_can_be_found(app):
 
 def test_writing_goes_on_while_a_review_runs_and_its_result_waits_its_turn(app, hold):
     page = open_card(app, "review_card")
-    if app.leaf.count():  # 整本书的那一件，先放一边
-        app.press("全部忽略")
+    app.press("全部忽略")  # 整本书的那一件，先放一边
     tab(page, "审核")
     hold.on("stage_review")
     app.button("审这一段").click()
@@ -176,7 +175,7 @@ def test_merging_chapters_shows_the_new_one_before_it_replaces_them(app, hold):
     assert re.search(r"原来的第 \d+、\d+ 章", dialog.inner_text())
     app.button("换成这一章", dialog).click()
     merge.wait_for(state="detached")
-    assert int(page.locator(".cp-tab__n").inner_text()) == int(before) - 1
+    page.locator(".cp-tab__n").get_by_text(str(int(before) - 1), exact=True).wait_for()
 
     # AI 改过的一处换回来，再撤销
     page.locator(".rv-fold--fix").first.click()
@@ -192,7 +191,7 @@ def test_the_map_shows_where_a_review_is_and_joins_in_wherever_he_left_it(app, h
     bar, lit = page.locator(".sr-audit"), page.locator(".sr-dot--lit")
     hold.on("stage_review", "chapter_revise")
     tab(page, "审核")
-    app.button("现在审一次").click()
+    app.button("审这一段").click()
     lit.nth(3).wait_for()
     assert "正在通读第 13～16 章" in bar.inner_text()
     app.shot("路线图_通读")
@@ -269,7 +268,7 @@ def test_the_map_goes_where_he_writes_while_a_review_runs(app, hold):
     lit = page.locator(".sr-dot--lit")
     hold.on("stage_review")
     tab(page, "审核")
-    app.button("现在审一次").click()
+    app.button("审这一段").click()
     lit.nth(3).wait_for()
     app.next("定第 17 章")
     ideas = app.idea("chapter_ideas")
