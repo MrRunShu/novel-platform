@@ -1,33 +1,44 @@
 // 待处理：后端算出来的那一份（形状见接线对照 0.3），这里只管归到哪一页、数几件。全是纯函数。
 import { COMMON } from "../labels/base.js";
+import { failureOf } from "../review/model.js";
 import { refId, refType } from "../ui/refs.js";
-import { IDEAS, KEEP_TEXT } from "./labels.js";
+import { CLASH_NAME, IDEAS, KEEP_TEXT } from "./labels.js";
 
 // 建议不催他，不算件数
 export const isTip = (item) => item.kind === "tip";
+// 审核断了、改一条意见没改成：在旁边跑的活，不挡着他写。sideJob 是审核那个位上最近的一件活
+const isAside = (item, sideJob) => item.type === "error" && (!!item.review || (!!sideJob && item.id === `job:${sideJob.id}`));
 // 不答也能往下做的（canWait）：建议，和推完了留着看的问题。推演停在上面等他答的问题不算
 const canWait = (item) => isTip(item) || (item.kind === "issue" && !item.id.startsWith("ask:"));
 
 const QUOTED = "原文：";
+const CLASH = "会对不上的：";
 // 问题、建议的说明是几行连着给的：哪里不对、原文、怎么改。拆成一行一样，改法前面写明是改法
 function pointsOf({ kind, body }) {
   if (!["issue", "tip"].includes(kind) || !body) return null;
   const [wrong, ...rest] = body.split("\n");
-  return [{ label: "", text: wrong }, ...rest.map((x) => (x.startsWith(QUOTED) ? { label: COMMON.original, text: x.slice(QUOTED.length) } : { label: COMMON.fix, text: x, tone: "changes" }))];
+  const point = (x) => {
+    if (x.startsWith(QUOTED)) return { label: COMMON.original, text: x.slice(QUOTED.length) };
+    if (x.startsWith(CLASH)) return { label: CLASH_NAME, text: x.slice(CLASH.length) };
+    return { label: COMMON.fix, text: x, tone: "changes" };
+  };
+  return [{ label: "", text: wrong }, ...rest.map(point)];
 }
 
 /**
  * 后端给的一件 → 页面上的样子。nameOf(卡 id) 是现在怎么叫那张卡，stepNo(步 id) 是第几步，不知道就空着；
  * lastStage 是这张卡最后一个阶段 { name, before }，新起草的阶段卡上要写它怎么收的尾。
+ * sideJob 是审核那个位上最近的一件活。aside 是它断了的那件报错：照样摆出来，排最后；failure 是这一条意见上一次没改成的原因。
  * 多 from（出自哪张卡第几步，标题里写了的不重复）、points（[{ label, text }]，有它就不用 body）、canWait；AI 起草的三种卡（draft）换成页面的叫法，ai 是淡黄的那种卡。
  */
-export function toItem(item, { nameOf, stepNo, lastStage = null }) {
+export function toItem(item, { nameOf, stepNo, lastStage = null, sideJob = null }) {
   if (item.draft) return { ...item, ...IDEAS[item.type](item.draft, item.title), link: "", last: lastStage, canWait: false };
   const card = item.card_id ? nameOf(item.card_id) : "";
   const step = refType(item.link || "") === "step" ? stepNo(refId(item.link)) : 0;
   const from = step ? [card, item.title.includes(COMMON.step(step)) ? "" : COMMON.step(step)].filter(Boolean).join(" · ") : "";
   const no = item.id.startsWith("rework:") ? KEEP_TEXT : item.no; // 照意见改好的几段：和正文旁边那个按钮同一个说法
-  return { ...item, no, from, points: pointsOf(item), canWait: canWait(item) };
+  const aside = isAside(item, sideJob);
+  return { ...item, no, from, points: pointsOf(item), aside, failure: failureOf(item.id, sideJob), canWait: aside || canWait(item) };
 }
 
 // 等他定几件：一批新内容一次勾完，算一件

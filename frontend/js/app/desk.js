@@ -3,8 +3,12 @@ import { inboxAt, toItem } from "../book/inbox.js";
 import { create } from "../book/story.js";
 import { batchItems } from "../chatpanel/cardQueue.js";
 import { slotOf } from "../chatpanel/ideaEdits.js";
+import { reviewOwner } from "../review/model.js";
 import { dropDrafts, peekDraft } from "../ui/drafts.js";
-import { DESK } from "./labels.js";
+import { REMOVE } from "../labels/base.js";
+import { DESK, REMOVING } from "./labels.js";
+import { ask } from "./notice.js";
+import { SKIP, openWalk } from "./reviewWalk.js";
 
 const NOTES_MOST = 10; // 一句话最多带这么多条意见，和后端一样
 const NEW_STORY = "new:card"; // 「新建故事卡」那张卡的编号
@@ -16,10 +20,12 @@ const NEW_STORY = "new:card"; // 「新建故事卡」那张卡的编号
  *   offer(卡)  请他定一件（升级……）；卡自己带 answer 的就用它，没带的和待处理同一种回答
  *   newStory({ volumeId, where, called, names })  在聊天栏里新建一张故事卡；typing 是正在新建的那张 { volumeId, text 打到一半的梗概 }，没在建是 null
  *   proceed(卡 id)  照后端说的下一步走
+ *   lookAt(卡 id, 审核 id)  把这次审核里等他定的几件一件一件摆出来
  *   notes      还没交给 AI 的意见（{ id, kind, where, text, link }），记在浏览器里
+ *   leave(卡 id, 章 id 们)  这几章要没了：正开着的话先离开
  *   say        出了事、旁边没有地方写原因时说一句
  */
-export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes, wake, say: tell }) {
+export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, notes, wake, leave, say: tell }) {
   const offered = shallowRef(null);
   const pinnedId = ref("");
   const onward = ref(false); // 意见改完、他也定了以后，接着往下做
@@ -37,11 +43,13 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     if (offered.value?.id !== NEW_STORY) offered.value = null;
     pinnedId.value = "";
     onward.value = false;
+    walk.stop();
   }, { flush: "sync" });
 
   const stepNo = (cardId) => (stepId) => book.card(cardId).data?.route.steps.find((s) => s.id === stepId)?.n || 0;
   const lastStage = (cardId) => book.card(cardId).data?.route.stages.at(-1) || null;
-  const all = computed(() => (book.inbox.data || []).filter((x) => !aside.has(x.id) && !beingRevised(x)).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id), lastStage: lastStage(x.card_id) })));
+  const inbox = computed(() => (book.inbox.data || []).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id), lastStage: lastStage(x.card_id), sideJob: book.jobOf(reviewOwner(x.card_id)) })));
+  const all = computed(() => inbox.value.filter((x) => !aside.has(x.id) && !beingRevised(x))); // 聊天栏里摆的；页面上列全部，件数才和侧栏对得上
   // 定下了、丢掉了、别处答过了的：他在上面打到一半的字不要了。只是换到别的页看不见，字还留着
   watch(() => book.inbox.data?.map(slotOf), (now, before) => {
     if (now) for (const slot of before || []) if (!now.includes(slot)) dropDrafts(`inbox:${slot}`);
@@ -49,7 +57,8 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   // 开书问到确认那一步才收这批新设定。刚答完一问的一瞬间后台会把它们先列出来，别闪给他看：点了也收不下
   const early = (x) => opening.value && x.kind === "new" && !x.card_id;
   const here = computed(() => inboxAt(all.value, place.value, cardIds()).filter((x) => !early(x)));
-  const cards = computed(() => [offered.value, chat.state.question, chat.confirm.value, ...here.value.filter((x) => x.id === pinnedId.value || !x.canWait)].filter(Boolean));
+  const walk = openWalk({ items: here, show: (id) => (id ? pin(id) : (pinnedId.value = "")) });
+  const cards = computed(() => [offered.value, chat.state.question, chat.confirm.value, ...here.value.filter((x) => x.id === pinnedId.value || x.aside || !x.canWait).map(walk.dress)].filter(Boolean));
 
   const jobState = computed(() => book.jobOf(place.value.owner)?.state);
   const running = computed(() => jobState.value === "running");
@@ -68,14 +77,31 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     wake();
   }
 
+  // 审完了点「现在看」：先到那张卡、翻到那一次，再一件一件摆出来。只有建议的，看左边那一列就够
+  async function lookAt(cardId, reviewId) {
+    await goTo(`inbox:${cardId}`, { review: reviewId });
+    await nextTick();
+    walk.start(reviewId);
+  }
+
+  // 采纳「删一章」和作者自己删章是同一回事：删了就没了，先问
   async function act(card, reply) {
+    if (reply.key === SKIP) return walk.step();
+    if (card.idea?.op !== "drop" || reply.key !== "yes") return send(card, reply);
+    const [{ no }] = card.idea.chapters;
+    const sure = await ask({ title: REMOVING.chapterTitle(no), gone: REMOVING.chapter(true), note: card.warn.split("\n").join("。") + "。", action: REMOVE.action.chapter, work: () => send(card, reply) });
+    if (!sure) throw Object.assign(new Error("取消"), { quiet: true });
+  }
+  // 删一章、换成合好的一章：那几章马上就没了
+  const goneBy = ({ idea }, { key }) => (key === "yes" && idea && (idea.op === "drop" || idea.merged) ? idea.chapters.map((c) => c.chapter_id) : []);
+  async function send(card, reply) {
     if (reply.held?.length) return revise(card, reply);
     if (card.id === chat.state.question?.id) return chat.answer(card, reply);
     const asked = card.id === chat.confirm.value?.id;
     opening.value = card.id.startsWith("open:");
     let made = null;
     try {
-      made = card.answer ? await card.answer(reply) : await book.change("POST", `/inbox/${card.id}/act`, reply);
+      made = card.answer ? await card.answer(reply) : await book.change("POST", `/inbox/${card.id}/act`, reply, { done: () => leave(card.card_id, goneBy(card, reply)) });
     } catch (e) {
       if (e.status !== 409) throw e;
       await book.inbox.load(); // 别处刚答过、又变了：把现在的样子拿来
@@ -102,7 +128,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     }
   }
   watch(() => chat.state.reply, (now) => now || (revising.value = []));
-  const answer = (id, reply) => act(all.value.find((x) => x.id === id), reply);
+  const answer = (id, reply) => act(inbox.value.find((x) => x.id === id), reply);
 
   // ---- 下一步 ----
 
@@ -183,7 +209,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
   }
 
   return {
-    cards, request, offer, newStory, typing, pin, act, answer, proceed, quotes, notes, quote, note, submitNotes, handOver, say, inbox: all,
+    cards, request, offer, newStory, typing, pin, lookAt, act, answer, proceed, quotes, notes, quote, note, submitNotes, handOver, say, inbox,
     dropQuote: (id) => (quotes.value = quotes.value.filter((q) => q.id !== id)),
     dropNote: (id) => (notes.value = notes.value.filter((n) => n.id !== id)),
     fill: (text) => ((request.value = { text }), wake()),

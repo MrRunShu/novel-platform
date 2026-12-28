@@ -1,5 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import ChatStatusBar from "../chatbar/ChatStatusBar.js";
+import { COMMON } from "../labels/base.js";
 import { ConfirmDialog, Glyph, NextBox } from "../ui/index.js";
 import ChatDock from "./ChatDock.js";
 import ChatLog from "./ChatLog.js";
@@ -34,6 +35,7 @@ export default {
     status: { type: Object, default: null }, // 输入框下面一栏：{settings, usedTokens, compacting}；设置还没读出来是 null
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
     shelf: { type: Object, default: null }, // 模板库，和世界观页用同一个（worldtemplates/useShelf.js）；有 type=template 的卡时必须给
+    review: { type: Object, default: null }, // 审核：{ line 正在审时的那一行小字, … }，见 app/ChatSide.js
     refGroups: { type: Array, default: null }, // 阶段卡「引用内容」能挑的，见 ui/RefPicker.js；抛过 need-refs 以后再给就行
     skills: { type: Object, default: null }, // 装着的 Skill { data, error, load }，见 app/skills.js；不给就不能打「/」
     closable: Boolean,
@@ -70,7 +72,7 @@ export default {
       rewinding.value = null;
     }
 
-    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs"), skills: computed(() => props.skills?.data?.skills || []) });
+    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs"), skills: computed(() => props.skills?.data?.skills || []), review: computed(() => props.review) });
 
     // 点完「确定」「去做」，同一处马上换成「撤销」「停」：手慢再点一下就误按了
     const settling = ref(false);
@@ -90,7 +92,7 @@ export default {
       if (props.cards.some((c) => !c.canWait)) return COMPOSER.blockedByCard;
       return props.reply ? COMPOSER.blockedByReply : "";
     });
-    return { composerBox, foldTick, target, pinned, rewinding, reasking, rewound, blocked, settling, onPress, PANEL, REASK, REWIND };
+    return { composerBox, foldTick, target, pinned, rewinding, reasking, rewound, blocked, settling, onPress, COMMON, PANEL, REASK, REWIND };
   },
   template: `
     <section class="ui-card ch" :class="{ 'ch--settling': settling }" @pointerdown.capture="onPress" data-pop-host :aria-label="PANEL.label">
@@ -99,8 +101,9 @@ export default {
         <button v-if="closable" type="button" class="ui-icon" :title="PANEL.close" :aria-label="PANEL.close" @click="$emit('close')"><Glyph name="close" /></button>
       </header>
       <NextBox v-if="step" class="ch-top" :step="step" :busy="stepBusy" @go="$emit('next')" @stop="$emit('stop-job')" />
-      <ChatLog :conversation="conversation" :reply="reply" :job="job" :broken="cards.some((c) => c.type === 'error')" :target="target"
+      <ChatLog :conversation="conversation" :reply="reply" :job="job" :broken="cards.some((c) => c.type === 'error' && !c.aside)" :target="target"
                @reached="target = ''" @stop-job="$emit('stop-job')" @reload="$emit('reload')" />
+      <div v-if="review?.line" class="rv-now" role="status"><i class="rv-live" aria-hidden="true"></i><span class="ui-one" :title="review.line">{{ review.line }}</span><button type="button" class="ch-x ch-x--go" @click="review.toRunning()">{{ COMMON.see }}</button></div>
       <ChatDock :cards="cards" :act="actions.card" :pinned="pinned" :fold-tick="foldTick" @inbox="$emit('inbox')" />
       <Composer ref="composerBox" :conversation-id="conversation.id" :context="composer" :replying="!!reply" :stopping="!!reply?.stopping" :blocked="blocked" :job-running="!!job"
                 :skills="skills" :send="actions.send" @sent="foldTick++" @stop="$emit('stop-reply')" @handoff="$emit('handoff')" @only-notes="$emit('only-notes')"

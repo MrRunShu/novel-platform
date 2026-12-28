@@ -13,7 +13,7 @@ import ui_kit
 pytest.importorskip("playwright.sync_api")
 
 PAGE = "/tests/ui_gallery_cardpage/"
-CASES = 29  # 演示页上一共摆了几种情况
+CASES = 33  # 演示页上一共摆了几种情况
 WAIT = 260  # 演示页里「等结果」的动作 120 毫秒后才有结果
 FAILED = "保存失败：连不上本机服务。"
 
@@ -56,7 +56,21 @@ def test_every_case_renders_and_the_fixed_frame_holds(show):
         }).map((f) => f.closest("[data-case]").dataset.case)"""
     )
     assert squeezed == []
-    for name in ("empty", "main", "people", "inbox", "read", "read-diff", "writing", "broken", "finished", "long"):
+    for name in (
+        "empty",
+        "main",
+        "people",
+        "inbox",
+        "review",
+        "review-running",
+        "review-stopped",
+        "read",
+        "read-diff",
+        "writing",
+        "broken",
+        "finished",
+        "long",
+    ):
         g.shot("故事卡页_" + name, page.locator(f"[data-case='{name}'] .g-frame"))
 
 
@@ -69,7 +83,11 @@ def test_header_menu_switches_cards_renames_and_says_how_far_it_is(show):
     # 点卡名：换卡、新建、改名、删除都在这一个菜单里
     head.locator(".cp-head__name").click()
     menu = case.locator(".cp-head .ui-pop")
-    assert [r.inner_text() for r in menu.locator(".cp-head__cards .ui-row").all()] == ["没有领地的英雄", "故事二", "蓝星的集市"]
+    assert [r.inner_text() for r in menu.locator(".cp-head__cards .ui-row").all()] == [
+        "没有领地的英雄",
+        "故事二",
+        "蓝星的集市",
+    ]
     ui_kit.settle(g.page)
     assert ui_kit.inside(menu.bounding_box(), case.locator(".g-frame").bounding_box(), slack=2)
     menu.get_by_text("蓝星的集市").click()
@@ -172,7 +190,11 @@ def test_chapter_list_groups_by_stage_and_ends_with_the_next_thing(show):
     g, case = show("main")
     rows = case.locator(".cp-row[data-chapter]")
     assert rows.count() == 26
-    assert [t.split("\n")[0] for t in case.locator(".cp-grp__head b").all_inner_texts()] == ["① 流民营地", "② 精灵村", "③ 领地考核"]
+    assert [t.split("\n")[0] for t in case.locator(".cp-grp__head b").all_inner_texts()] == [
+        "① 流民营地",
+        "② 精灵村",
+        "③ 领地考核",
+    ]
     # 一打开停在最后写的地方
     follow = case.locator("[data-next=chapter]")
     assert ui_kit.inside(follow.bounding_box(), case.locator(".cp-list").bounding_box(), slack=2)
@@ -354,6 +376,7 @@ def test_writing_can_be_stopped_and_a_broken_chapter_goes_on(show):
 
 def test_inbox_answers_in_place_and_filters(show):
     g, case = show("inbox")
+    case.locator(".rv-stage--all").click()
     items = case.locator(".cp-it")
     assert items.count() == 4
     assert case.locator(".cp-chip").all_inner_texts() == ["全部 3", "待决定 1", "问题 1", "待入库 1", "建议 1"]
@@ -380,7 +403,87 @@ def test_inbox_answers_in_place_and_filters(show):
     assert did(g)["answer"] == {"key": "b"}
 
     _, case = show("inbox-empty")
-    assert "没有等你定的事" in case.locator(".cp-empty").inner_text()
+    assert "还没有审过" in case.locator(".cp-empty").inner_text()
+
+
+def test_reviews_are_shelved_by_stage_and_an_opinion_can_be_reworded(show):
+    g, case = show("review")
+    side, right = case.locator(".rv-side"), case.locator(".cp-inbox")
+    # 左边每个阶段几件；一上来看的是头一件等他定的那一段
+    assert (
+        side.locator(".rv-stage--all .cp-badge").inner_text() == case.locator(".cp-tabs .cp-badge").inner_text() == "4"
+    )
+    assert [x.count() for x in (s.locator(".cp-badge") for s in side.locator("[data-stage]").all())] == [0, 1, 0]
+    assert case.locator(".cp-chip").all_inner_texts() == ["全部 3", "待决定 1", "问题 1", "报错 1", "建议 2"]
+
+    # 改图的：采纳前的提醒一直看得见；合好的一章当场能看
+    drop, merge = (case.locator(f"[data-todo='map:{x}']") for x in ("drop", "merge"))
+    assert "删除后无法恢复" in drop.locator(".rv-warn").inner_text()
+    assert "会影响第 18、19 章" in drop.locator(".rv-warn").inner_text()
+    assert "两窝怪一天清完" in merge.locator(".rv-merged").inner_text()
+    button(merge, "换成这一章").click()
+    assert did(g) == {"type": "inbox", "id": "map:merge", "answer": {"key": "yes"}}
+
+    # 写一句让 AI 改这一条：没交成字还在；改着的时候这一条不能点
+    issue = case.locator("[data-kind=issue]")
+    issue.get_by_role("button", name="第 19 章").click()
+    assert last(g) == {"how": "go", "value": "chapter:c19"}
+    button(issue, "修改").click()
+    box = issue.locator("textarea")
+    box.fill("同意，但保留其中一段")
+    g.page.evaluate("window.__failNext = '现在改不了'")
+    box.press("Enter")
+    g.page.wait_for_timeout(WAIT)
+    assert issue.locator("[role=alert]").inner_text() == "现在改不了"
+    assert box.input_value() == "同意，但保留其中一段"
+    issue.locator(".ui-say__go").click()
+    assert did(g) == {"type": "inbox", "id": "issue:9", "answer": {"key": "revise", "text": "同意，但保留其中一段"}}
+    assert "正在照你的话改这条意见" in issue.inner_text()
+    assert issue.locator(".cp-it__acts").count() == 0
+
+    # AI 改过的：换回来；后来又改过的不放按钮
+    right.locator(".rv-fold--fix").click()
+    fixes = right.locator(".rv-fix")
+    assert [f.get_by_role("button", name="换回来").count() for f in fixes.all()] == [1, 0]
+    button(fixes.first, "换回来").click()
+    assert did(g) == {"type": "review-back", "id": "v2", "where": {"chapter_id": "c14", "round": 3, "index": 0}}
+    assert "已换回原来的" in fixes.first.inner_text()
+
+    # 审过的记录收着，点开翻旧账
+    side.locator("[data-stage]").first.click()
+    assert "这一段没有等你定的事" in right.inner_text()
+    old = right.locator(".rv-batch")
+    assert old.locator(".rv-old").count() == 0
+    old.locator(".rv-batch__open").click()
+    old.get_by_text("处理过的 2 件").click()
+    assert old.locator(".rv-old em").all_inner_texts() == ["解决了", "忽略了"]
+    side.locator("[data-stage]").nth(2).click()
+    assert "这一段还没审过" in right.inner_text()
+
+
+def test_a_running_review_says_what_it_does_and_can_be_stopped_and_gone_on(show):
+    g, case = show("review-running")
+    live = case.locator("[data-state=running]")
+    assert "正在审 · 第 1 轮，最多 3 轮" in live.inner_text()
+    assert "正在通读第 10～26 章" in live.inner_text()
+    assert "正在审" in case.locator("[data-stage]").nth(1).inner_text()
+    assert button(case, "现在审一次").is_disabled()
+    g.page.evaluate(
+        "(n) => Object.assign(window.__scenes[n].reviews.data.at(-1), { step: 'revising', round: 1, at: 'c14' })",
+        "review-running",
+    )
+    assert "正在改第 14 章" in live.inner_text()
+    button(live, "停").click()
+    assert did(g) == {"type": "review-stop", "jobId": "j2"}
+    assert button(live, "正在停…").is_disabled()  # 等正在想的那一句回来，不能像没点着
+
+    g, case = show("review-stopped")
+    button(case, "接着审完").click()
+    assert did(g) == {"type": "review-go-on", "id": "v2"}
+    assert case.locator("[data-state=running]").count() == 1
+
+    _, case = show("review-error")
+    assert "连不上本机服务" in case.locator(".cp-inbox [role=alert]").inner_text()
 
 
 def test_people_and_seeds_point_at_the_map(show):

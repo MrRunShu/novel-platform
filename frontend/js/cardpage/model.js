@@ -74,7 +74,8 @@ function buttonsOf({ type, kind, yes, no, options, more = [], draft }) {
 
 /**
  * 待处理（和聊天的 cards 同一份）→ 审核页签的一条一条，建议排最后。
- * → [{ id, kind, title, sub, points, link, buttons, ways 当场选的几个 [{ key, text, effect }], groups 批量的, yes }]
+ * → [{ id, kind, title, sub, points, link, buttons, ways 当场选的几个 [{ key, text, effect }], groups 批量的, yes, diff 改前改后,
+ *      opinion 审出来的意见（能写一句让 AI 改的）就是那一件自己, waiting AI 正在动它，先别让点 }]
  */
 export function inboxRows(items) {
   return items
@@ -90,6 +91,9 @@ export function inboxRows(items) {
       ways: item.type === "question" && !["issue", "tip"].includes(item.kind) ? item.options || [] : [],
       groups: item.type === "batch" ? item.groups : null,
       yes: item.yes,
+      diff: item.diff || [],
+      opinion: item.can_revise ? item : null,
+      waiting: !!item.can_revise && !!item.busy,
     }))
     .sort((a, b) => (a.kind === "tip") - (b.kind === "tip"));
 }

@@ -1,7 +1,7 @@
 // 取数层的纯函数：后端给的几份 → 页面要的样子。node --test 跑，由 tests/test_frontend_js.py 带起来。
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeRows, waitingCard } from "../../frontend/js/book/chatRows.js";
+import { mergeRows, toRow, waitingCard } from "../../frontend/js/book/chatRows.js";
 import { toCardPage, toChapterDetail, toRun, toVolume } from "../../frontend/js/book/cardShapes.js";
 import { refGroups } from "../../frontend/js/book/refGroups.js";
 import { countInbox, homeOf, inboxAt, toItem } from "../../frontend/js/book/inbox.js";
@@ -212,4 +212,22 @@ test("引用内容：没收的伏笔、人物（不含主角）、势力、写�
   const groups = refGroups({ lines, world, toc, route });
   assert.deepEqual(groups.map((g) => g.items.map((x) => [x.ref, x.note])), [[["seed:f1", "第 2 章"]], [["person:p2", "次要人物"]], [["entry:e1", ""]], [["chapter:c0", "第 1 章"], ["step:s1", "第 2 章"]]]);
   assert.equal(refGroups({ lines, world, toc: null, route }), null);
+});
+
+test("审核断了、改一条意见没改成：照样摆出来，可是不挡着往下写；原因也写在那一条上", () => {
+  const known = { nameOf: () => "故事一", stepNo: () => 0, sideJob: { id: "j", state: "failed", error: "额度用完", detail: { item: "issue:1" } } };
+  const item = (id, more) => toItem({ id, kind: "error", type: "error", title: "t", card_id: "k", ...more }, known);
+  assert.deepEqual([item("job:x", { review: "r" }), item("job:j"), item("job:写章")].map((x) => [x.aside, x.canWait]), [[true, true], [true, true], [false, false]]);
+  const opinion = item("issue:1", { kind: "issue", type: "question", body: "没变化\n让他学会\n会对不上的：第 3 章" });
+  assert.equal(opinion.failure, "没做成：额度用完");
+  assert.deepEqual(opinion.points.map((p) => p.label), ["", "改法", "会对不上"]);
+});
+
+test("聊天：审完的结果卡自成一种，不冒充写章的交代，也不把等他确认的卡挤掉", () => {
+  const event = (name, data) => toRow({ role: "event", event: name, data });
+  const review = { id: "r", fixed: 1, waiting: 2, tips: 0 };
+  const done = event("report", { title: "第 3～6 章审完了", body: "改好了", link: "inbox:k", review });
+  assert.deepEqual(done, { kind: "review", title: "第 3～6 章审完了", body: "改好了", link: "inbox:k", review });
+  assert.equal(event("report", { title: "写好了" }).kind, "report");
+  assert.deepEqual(waitingCard([{ kind: "card", card: { id: "c" } }, done]), { id: "c" });
 });

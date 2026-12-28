@@ -6,10 +6,11 @@ import { PANEL, ROW } from "./labels.js";
 import { usePanel } from "./panelContext.js";
 import { DoneRow, ErrorRow, HintRow, PointerRow } from "./recordRows.js";
 import ReportCard from "./ReportCard.js";
+import ReviewCard from "../review/ReviewCard.js";
 import { AiRow, AuthorRow } from "./speechRows.js";
 import { useStickToBottom } from "./useStickToBottom.js";
 
-const KINDS = { author: AuthorRow, ai: AiRow, hint: HintRow, done: DoneRow, pointer: PointerRow, change: DoneRow, report: ReportCard, error: ErrorRow };
+const KINDS = { author: AuthorRow, ai: AiRow, hint: HintRow, done: DoneRow, pointer: PointerRow, change: DoneRow, report: ReportCard, review: ReviewCard, error: ErrorRow };
 const FOUND_MS = 2500; // 搜索点过来的那一句亮这么久
 
 // 记录里的一行。外层这个 div 带 content-visibility：几百行的长对话只排看得见的那些。

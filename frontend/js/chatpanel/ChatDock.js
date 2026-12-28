@@ -2,7 +2,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, watch }
 import { COMMON } from "../labels/base.js";
 import { Reason, useDraft } from "../ui/index.js";
 import { newDraft, queueCards } from "./cardQueue.js";
-import { CARDS } from "./cards.js";
+import { viewFor } from "./cards.js";
 import { carryOver, slotOf } from "./ideaEdits.js";
 import { DOCK } from "./labels.js";
 import Lines from "./Lines.js";
@@ -35,7 +35,7 @@ const Leaf = {
     onMounted(() => [leaf.value, ...leaf.value.children].forEach((e) => sizes.observe(e)));
     onUpdated(look);
     onBeforeUnmount(() => sizes.disconnect());
-    return { draft, leaf, answer, more, look, view: CARDS[card.type], label: card.label || DOCK.kind[card.type], COMMON, DOCK };
+    return { draft, leaf, answer, more, look, view: viewFor(card), label: card.label || DOCK.kind[card.type], COMMON, DOCK };
   },
   template: `
     <div ref="leaf" data-scroll class="ch-leaf" :style="{ '--ch-more': JSON.stringify(DOCK.below) }" @scroll.passive="look" :class="{ 'ch-leaf--more': more, 'ch-leaf--err': card.type === 'error', 'ch-leaf--ai': card.ai }" :data-card="card.type">
@@ -47,7 +47,7 @@ const Leaf = {
       <div v-if="card.title" class="ch-leaf__title" :class="{ 'ch-leaf__title--work': card.work }">{{ card.title }}</div></div>
       <Lines v-if="card.points" :rows="card.points" />
       <div v-else-if="card.body" class="ch-leaf__text"><Reason :text="card.body" /></div>
-      <div v-if="card.busy" class="ch-dots" role="status">{{ DOCK.busy(card.busy) }}<i></i><i></i><i></i></div>
+      <div v-if="card.busy && !card.can_revise" class="ch-dots" role="status">{{ DOCK.busy(card.busy) }}<i></i><i></i><i></i></div>
       <component :is="view" :card="card" :draft="draft.now" :busy="draft.busy" @answer="answer" />
       <div v-if="draft.error" class="ch-fail" role="alert"><Reason :text="draft.error" /></div>
     </div>`,

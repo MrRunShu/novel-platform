@@ -721,7 +721,7 @@ def _tell_disagreeing(now: _Now, item: dict, reply: Reply) -> dict:
 
 
 _IGNORE = {"key": "ignore", "text": "忽略", "effect": "以后不再提"}
-_OTHERS = [{"key": "line", "text": "留作悬念", "effect": "有意留着的谜才选它：放进线库，以后再揭开"}, _IGNORE]
+_OTHERS = [{"key": "line", "text": "留作故事线", "effect": "有意留着的谜才选它：放进线库，以后再揭开"}, _IGNORE]
 _TITLES = {
     tiers.RAISE: "有人该升档了",
     tiers.DETAILS: "把他的细节补上",

@@ -9,6 +9,7 @@ import ChapterPane from "./ChapterPane.js";
 import InboxPanel from "./InboxPanel.js";
 import PeoplePanel from "./PeoplePanel.js";
 import { HEAD, LOWER } from "./labels.js";
+import { ALL } from "./reviewModel.js";
 
 // 页面正在看什么。外面存着（聊天里的「查看 ›」、换卡都要改它），用 v-model:view 传进来。
 export const emptyView = () => ({
@@ -18,13 +19,15 @@ export const emptyView = () => ({
   readSize: "low", // 开着正文时多大：自动压矮，他改过的另记
   look: null, // 从别处点名要看图上的哪一样：{ type: "stage"｜"step"｜"chapter", id }。每次给一个新的，图就走过去
   filter: "all", // 审核页签只看哪一类
+  stage: "", // 审核页签看哪个阶段：阶段 id｜"*" 全部；空 = 没点过，自己挑一个
+  review: "", // 从别处点名要看的那一次审核
 });
 
 // 故事卡页的中间内容区：页头 → 卡纲 → 剧情路线图 → 下半块（章节、审核、人物与伏笔三个页签；点一章，章节那一页就地变成正文，图压矮）。
 // 只管长相和交互，不取数、不发请求：
 //   数据全从 props 进来；
 //   会改到书的都调 perform(动作) => Promise：等新数据从 props 传进来才算完；失败就 reject，原因写在按下的地方，打的字还在；
-//   去看某样东西发 go 事件，带引用；不会失败的意图发 act 事件，带 { type, … }：new-card remove-card promote-ask revise discuss discuss-item need-people reload-chapter reload-people；
+//   去看某样东西发 go 事件，带引用；不会失败的意图发 act 事件，带 { type, … }：new-card remove-card promote-ask revise discuss discuss-item need-people reload-chapter reload-people reload-reviews；
 //   「正在看什么」是 v-model:view。还有没有没存的字：ui/drafts.js 的 hasDrafts()。
 export default {
   components: { CardHeader, CardOutline, ChapterList, ChapterPane, InboxPanel, PeoplePanel, StageRoute, StateBlock },
@@ -40,6 +43,7 @@ export default {
     broken: { type: String, default: "" }, // 上一章是怎么断的
     inbox: { type: Array, default: () => [] }, // 待处理，见 InboxPanel
     todoCount: { type: Number, default: 0 }, // 等他定几件：和侧栏上是同一个数
+    reviews: { type: Object, default: null }, // 审过的每一次，见 InboxPanel；开着审核页签才有
     chapterDetail: { type: Object, default: null }, // 正在看的那一章单独取的内容，见 ChapterPane
     people: { type: Object, default: null }, // 「人物与伏笔」要的 { world, seeds, error }：点开那一页（need-people）才去读
     view: { type: Object, default: emptyView },
@@ -77,6 +81,9 @@ export default {
       go({ chapterId: "" });
     }
     watch(() => props.view.tab, (tab) => tab === "people" && act("need-people"), { immediate: true });
+    // 点页签是自己挑一个阶段看；页头的「等你定 N 件」说的是全部
+    const toTab = (tab) => go(tab === "inbox" ? { tab, stage: "", review: "" } : { tab });
+    const toTodo = () => go({ tab: "inbox", chapterId: "", filter: "all", stage: ALL, review: "" });
     watch(() => props.card?.id, () => (lastRead.value = ""));
 
     // 开始写一章：没有正开着的字，就看着它写；前一章刚写完、他还停在那一章上，也跟过去
@@ -103,7 +110,7 @@ export default {
     const suggestTurn = (stageId) => stageActions.askTurn(stageId).catch((e) => act("failed", { reason: e.message }));
     const next = () => props.perform({ type: "next" }).catch((e) => act("failed", { reason: e.message }));
     const showPerson = (who) => (go({ size: "big" }), map.value.showPerson(who));
-    return { root, map, story, written, chapter, own, stale, size, tabs, onMap, lastRead, go, act, read, back, editCard, stageActions, suggestTurn, next, showPerson, HEAD, LOWER };
+    return { root, map, story, written, chapter, own, stale, size, tabs, onMap, lastRead, go, toTab, toTodo, act, read, back, editCard, stageActions, suggestTurn, next, showPerson, HEAD, LOWER };
   },
   template: `
     <div ref="root" class="cp" :aria-label="HEAD.cards">
@@ -111,7 +118,7 @@ export default {
       <StateBlock v-else-if="loading || !card" class="ui-card cp__state" kind="loading" />
       <template v-else>
         <CardHeader :card="card" :cards="cards" :written="written.length" :started="story.stages.length > 0" :todo-count="todoCount" :rename="editCard('name')" :closable="closable"
-                    @go="$emit('go', $event)" @new-card="act('new-card')" @remove-card="act('remove-card')" @close="$emit('close')" @todo="go({ tab: 'inbox', chapterId: '', filter: 'all' })" />
+                    @go="$emit('go', $event)" @new-card="act('new-card')" @remove-card="act('remove-card')" @close="$emit('close')" @todo="toTodo" />
         <CardOutline :key="card.id" :card="card" :save="editCard('premise')" :save-scenes="editCard('scenes')" @promote="act('promote-ask')" />
         <StageRoute :key="'map' + card.id" ref="map" v-model:size="size" class="cp-map" @pick="onMap = $event" :data-land="view.look?.type" :route="route" :premise="card.premise || ''" :lines="lines" :writing="writing" :reading="view.chapterId" :draft="draft" :finished="card.finished" :first-no="card.firstNo" :busy="busy" :stage-actions="stageActions"
                     @read="read" @next="next" @suggest-turn="suggestTurn" @revise="act('revise', $event)" @discuss="act('discuss', $event)" />
@@ -120,9 +127,10 @@ export default {
                        @back="back" @open="read" @retry="act('reload-chapter')" />
           <template v-else>
             <div class="cp-tabs" role="tablist" :aria-label="LOWER.label">
-              <button v-for="t in tabs" :key="t.key" type="button" role="tab" class="cp-tab" :aria-selected="view.tab === t.key" @click="go({ tab: t.key })">{{ LOWER.tabs[t.key] }}<span v-if="t.n" :class="t.badge ? 'cp-badge' : 'cp-tab__n'">{{ t.n }}</span></button>
+              <button v-for="t in tabs" :key="t.key" type="button" role="tab" class="cp-tab" :aria-selected="view.tab === t.key" @click="toTab(t.key)">{{ LOWER.tabs[t.key] }}<span v-if="t.n" :class="t.badge ? 'cp-badge' : 'cp-tab__n'">{{ t.n }}</span></button>
               <span class="ui-sp"></span><span v-if="view.tab === 'chapters' && story.chapters.length" class="cp-sub">{{ LOWER.hint }}</span></div>
-            <InboxPanel v-if="view.tab === 'inbox'" :items="inbox" :count="todoCount" :filter="view.filter" :perform="perform" @update:filter="go({ filter: $event })" @go="$emit('go', $event)" @discuss="act('discuss-item', { id: $event })" />
+            <InboxPanel v-if="view.tab === 'inbox'" :key="'inbox' + card.id" :items="inbox" :count="todoCount" :reviews="reviews" :route="route" :stages="story.stages" :revising="revising" :view="view" :perform="perform"
+                        @update:view="go" @go="$emit('go', $event)" @discuss="act('discuss-item', { id: $event })" @retry="act('reload-reviews')" />
             <PeoplePanel v-else-if="view.tab === 'people'" :chapters="story.chapters" :world="people?.world" :seeds="people?.seeds" :error="people?.error" :perform="perform"
                          @person="showPerson" @chapter="map.locate($event)" @retry="act('reload-people')" />
             <ChapterList v-else :key="card.id" :story="story" :stale="stale" :at="lastRead" :marked="onMap || lastRead" :busy="busy" :perform="perform" @open="read" />
