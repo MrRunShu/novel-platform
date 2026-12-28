@@ -16,6 +16,7 @@ from novel_platform.storage import (
     ids,
     mdsections,
     novels,
+    page_edits,
     refs,
     route,
     seeds,
@@ -107,13 +108,20 @@ def _card(s, found: dict) -> dict:
 def create_volume(novel_id: str, body: VolumeIn, svc: Svc):
     """建好以后问三件事（mode=ask），别的由 AI 写。返回 {id, change_id, question, job}。"""
     cells = {"premise": body.premise}
-    return volume_plan.create(svc, novel_id, cells, name=body.name, before_id=body.before_id, mode=body.mode)
+    at = {"before_id": body.before_id, "mode": body.mode, "by_hand": page_edits.told()}
+    return volume_plan.create(svc, novel_id, cells, name=body.name, **at)
 
 
 @router.put(_VOLUME)
 def edit_volume(novel_id: str, volume_id: str, body: VolumeEditIn, svc: Svc):
     told = body.model_dump(exclude_none=True)
-    return {"change_id": volume_plan.edit(svc, novel_id, volume_id, told.pop("cells") | told)}
+    cells = told.pop("cells") | told
+    by_hand = page_edits.told(refs.volume_ref(volume_id))
+    if cells.keys() == {"name"}:
+        by_hand = page_edits.direct(f"{by_hand.about}#title")
+    elif len(cells) == 1:
+        by_hand.about += f"#{next(iter(cells))}"
+    return {"change_id": volume_plan.edit(svc, novel_id, volume_id, cells, by_hand=by_hand)}
 
 
 @router.delete(_VOLUME)

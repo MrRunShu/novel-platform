@@ -18,6 +18,7 @@ from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.llm.models import Task
 from novel_platform.storage import changes, chapterstore, mdsections, novels, paragraphs, refs, reviews, reworks
+from novel_platform.storage.changelog import ByHand
 from novel_platform.userskills.offer import Offer
 from novel_platform.writing import review
 from novel_platform.writing.desk import Desk
@@ -98,16 +99,16 @@ def _work(desk: Desk, notes: list[dict]) -> None:
             reviews.change_opinion(s, issue_id, failed="" if done else why)
 
 
-def put_paragraphs(root: Path, novel_id: str, card_id: str, edits: list[dict]) -> str:
+def put_paragraphs(root: Path, novel_id: str, card_id: str, edits: list[dict], *, by_hand: ByHand | None = None) -> str:
     """作者改正文的几段，或者收下 AI 改好的，返回这次改动的 id。edits 每项 {chapter_id, index, before, value}。
-    一段对不上就都不改。他点过头的段落算他写的，AI 以后不再动。"""
+    一段对不上就都不改。他点过头的段落算他写的，AI 以后不再动。by_hand 见 changes.recording，收下 AI 改的不给。"""
     target = (
         refs.card_ref(card_id)
         if len({x["chapter_id"] for x in edits}) > 1
         else refs.chapter_ref(edits[0]["chapter_id"])
     )
     summary = f"改了正文的 {len(edits)} 段"
-    with changes.recording(root, novel_id, who="user", summary=summary, target=target) as change:
+    with changes.recording(root, novel_id, who="user", summary=summary, target=target, by_hand=by_hand) as change:
         with novels.session_with_files(root, novel_id):
             for chapter_id, mine in _by_chapter(edits):
                 text = _swapped(root, novel_id, card_id, chapter_id, [{**x, "after": x["value"]} for x in mine])

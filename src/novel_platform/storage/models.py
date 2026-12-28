@@ -770,6 +770,18 @@ class ChangeLog(Base):
     new: Mapped[str | None] = mapped_column(Text, default=None)
 
 
+class PageEdit(Base):
+    """作者在页面上直接动手的一次改动，AI 读到了没有。读写都在 page_edits.py。撤销、退回都不碰它（changelog 不记这张表）。"""
+
+    __tablename__ = "page_edits"
+
+    change_id: Mapped[str] = mapped_column(Text, primary_key=True)  # 哪次改动；审核里定的一条没有改动，是现编的
+    kind: Mapped[str] = mapped_column(Text)  # 哪一种，取值见 changelog.ByHand
+    about: Mapped[str] = mapped_column(Text)  # 动的是哪样东西，写法见 page_edits
+    read_at: Mapped[str] = mapped_column(Text)  # 什么时候读的；空＝还没读
+    batch: Mapped[str] = mapped_column(Text)  # 被哪一次读的：聊天那句话的 id，或那次模型调用的 id
+
+
 class Job(Base):
     """一件大活（写章、分章，以后的推演、检查）：谁占着哪个对象、干到哪一步。读写都在 storage/jobs.py。
     state 是 running、waiting 的行就是占位，同一个 owner_id 同时只能有一行；别的状态是上一次的结果，下一次占位时就清掉，

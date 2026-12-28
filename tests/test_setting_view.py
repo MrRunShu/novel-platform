@@ -21,7 +21,7 @@ from novel_platform.storage import (
     setting_view,
     shelf,
 )
-from novel_platform.storage.setting_view import AUTHOR, CHECK, PLAN, WRITE
+from novel_platform.storage.setting_view import AUTHOR, CHECK, PLAN, TALK, WRITE
 from novel_platform.storage.timeline import LATEST, OPENING, after_chapter, before_chapter
 
 
@@ -235,23 +235,17 @@ def test_nothing_the_writer_must_not_know_is_in_anything_it_gets(book):
 
 
 def test_planning_sees_what_the_writer_does_not_except_spare_and_future_things(book):
+    """没点头的规划也不拿来用，和检查一样看改之前的；聊天要跟他谈这些，看得到。"""
     _plant_everything_hidden(book)
-    view = book.see(PLAN, before_chapter(book.ch[1]))
-    shown = everything(view)
-    for word in (
-        "第三卷会烧掉",
-        "天机待定",
-        "天机改过",
-        "列车没有终点",
-        "为什么爆发",
-        "AI 补的",
-        "其实是双料内鬼",
-        "天机资源",
-        "会封顶",
-    ):
-        assert word in shown
+    planned, talked = (everything(book.see(who, before_chapter(book.ch[1]))) for who in (PLAN, TALK))
+    for word in ("第三卷会烧掉", "列车没有终点", "为什么爆发", "其实是双料内鬼", "会封顶"):
+        assert word in planned and word in talked
+    for word in ("天机待定", "天机改过", "AI 补的", "天机资源"):
+        assert word not in planned and word in talked
     for word in ("天机备用", "天机新镇", "天机被拒", "烧掉了", "天机能力", "天机后来的人（"):
-        assert word not in shown
+        assert word not in planned and word not in talked
+    assert "明面旧样子" in planned
+    view = book.see(TALK, before_chapter(book.ch[1]))
     assert next(x for x in view.entries if x["name"] == "天机待定")["pending"] is True
 
 
@@ -520,7 +514,8 @@ def test_the_writer_never_gets_a_name_the_author_has_not_accepted_or_has_deleted
     book.do(setting_edit.propose, town, {"name": "天机改名"})
     book.do(setting_edit.delete, truth)
     assert book.one(near, WRITE, OPENING)["intro"] == "靠近旧名，藏着（略）"
-    assert book.one(near, PLAN, OPENING)["intro"] == "靠近天机改名，藏着天机"
+    assert book.one(near, PLAN, OPENING)["intro"] == "靠近旧名，藏着天机"
+    assert book.one(near, TALK, OPENING)["intro"] == "靠近天机改名，藏着天机"
 
 
 def test_someone_first_seen_in_a_chapter_is_known_when_that_chapter_is_written(book):

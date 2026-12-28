@@ -51,7 +51,7 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
     shelf = ctx.service.skills
     picked = {x["id"] for x in chosen.current()}
 
-    @ctx.tool("没取到")
+    @ctx.tool("没取到", looks=True)
     def read_skill(name: str, file: str = ""):
         """取一份写作方法的全文，你自己回话时参考。name 照抄名单上、或作者指定的那个名字；file 不填是正文，要看它带的参考文件才填文件名。
         作者说了要用哪一个的，不用这个，用 choose_skill。"""

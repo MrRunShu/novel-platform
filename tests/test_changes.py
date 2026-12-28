@@ -530,7 +530,7 @@ def test_only_the_author_marks_of_an_undone_paragraph_go_back(tmp_path, nid, doc
 
 def test_changes_model_and_scope_carry_the_same_fields():
     """触发器按 Change 的字段写 changes 那一行：两边对不上时每次写入都会失败。"""
-    assert set(changelog.Change.__dataclass_fields__) | {"undone_by"} == set(ChangeRecord.__table__.columns.keys())
+    assert {*changelog._FIELDS, "undone_by"} == set(ChangeRecord.__table__.columns.keys())
 
 
 # ---- 审阅补的 ----

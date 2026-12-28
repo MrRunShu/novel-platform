@@ -80,7 +80,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
     service, novel_id = ctx.service, ctx.novel_id
     root = service.root
 
-    @ctx.tool("读不了 {ref}")
+    @ctx.tool("读不了 {ref}", looks=True)
     def read_content(ref: str):
         """读一份内容的全文。ref 从上下文的括号里原样抄：设定 entry:…、人物 person:…、力量体系 system:…、线 line:…、
         卷纲 volume:…、故事卡 card:…、章 chapter:…。"""
@@ -173,6 +173,8 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         if kind == _BOOK:
             return _change_book(s, cells, idea)
         if kind == _NEW_KIND:
+            if ctx.only_propose:
+                raise InvalidInput("新种类先说给他听，他定了再建")
             return ids.make_ref("kind", kinds.create(s, cells.get("name", ""), cells.get("purpose", "")))
         made = {**cells, "born": born, "pending": idea, "source": "ai" if idea else "self"}
         if kind == _PERSON_KIND:
@@ -323,6 +325,8 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         steps：归到这条线的步（step:…）。ended_at：这条线到哪一步有了结果。card：新开的、候选的线说好用在哪张故事卡时填 card:…。
         idea 同 save_setting。"""
 
+        if ctx.only_propose and (line or steps or ended_at):
+            raise InvalidInput("已经有的线、步归哪条线，先说给他听，他定了再改")
         home = refs.card_ref(ctx.card(card)) if card else ""
 
         def work(s: Session) -> str:
@@ -360,7 +364,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
             event("changed", change_id=change.id, ref=ref, summary=change.summary)
         ]
 
-    @ctx.tool("没查成")
+    @ctx.tool("没查成", looks=True)
     def find_skills(query: str):
         """他问写网文的方法、习惯、资料时，按话题搜写作技巧，返回最相关的几条的全文；没问就不用。query 写成一句话，说清要问的事。
         读完用自己的话回答，不照搬原文，不提技巧的名字。"""
@@ -371,7 +375,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
 
     # ---- 问作者 ----
 
-    @ctx.tool("没弹出卡")
+    @ctx.tool("没弹出卡", looks=True)
     def ask_user(
         state: Annotated[dict, InjectedToolArg],
         tool_call_id: Annotated[str, InjectedToolCallId],

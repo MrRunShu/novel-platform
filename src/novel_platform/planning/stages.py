@@ -22,7 +22,8 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.context import joined, section
 from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import NonEmptyStr, read_reply
-from novel_platform.storage import changes, ids, lines, novels, route, route_drafts
+from novel_platform.storage import changes, ids, lines, novels, page_edits, route, route_drafts
+from novel_platform.storage.changelog import ByHand
 from novel_platform.storage.mdsections import bare
 from novel_platform.storage.models import Stage
 from novel_platform.storage.route import AI, USER, Route
@@ -42,14 +43,15 @@ def adjust(service: "Service", novel_id: str, card_id: str, summary: str, act: C
     """act 是 route 里的 group、split、merge、set_range 之一，马上生效；名称和介绍随后由 AI 重写。
     返回 {change_id, job}：job 是重写的那件小活，没有要写的、模型没连上是 None。"""
     service.ensure_card_free(novel_id, card_id)
-    with _editing(service, novel_id, card_id, summary) as (s, change):
+    by_hand = page_edits.direct(f"card:{card_id}#stages")
+    with _editing(service, novel_id, card_id, summary, by_hand) as (s, change):
         act(s)
     return {"change_id": change.id, "job": _describe_later(service, novel_id, card_id, change.id)}
 
 
-def _editing(service: "Service", novel_id: str, card_id: str, summary: str):
+def _editing(service: "Service", novel_id: str, card_id: str, summary: str, by_hand: ByHand | None = None):
     target = ids.make_ref("card", card_id)
-    return changes.editing(service.root, novel_id, by_author=True, summary=summary, target=target)
+    return changes.editing(service.root, novel_id, by_author=True, summary=summary, target=target, by_hand=by_hand)
 
 
 def names_owner(card_id: str) -> str:
@@ -93,10 +95,10 @@ def _describe_later(service: "Service", novel_id: str, card_id: str, change_id: 
 # ---- 改字、两个阶段之间的事 ----
 
 
-def edit(service: "Service", novel_id: str, stage_id: str, cells: dict) -> str:
+def edit(service: "Service", novel_id: str, stage_id: str, cells: dict, *, by_hand: ByHand | None = None) -> str:
     """作者改名称、介绍、中间的事、预计章数、梗概，草稿的也行；返回改动的 id。
     中间写的事先在步里找，找得到就记下是哪一步；找不到的等他说怎么办（见 questions）。"""
-    with _of(service, novel_id, stage_id, "改了阶段卡") as (s, change):
+    with _of(service, novel_id, stage_id, "改了阶段卡", by_hand) as (s, change):
         route.edit_stage(s, stage_id, cells, USER)
         if "lead_in" in cells and not s.get_one(Stage, stage_id).draft_of:
             _look_for(s, stage_id)
@@ -110,10 +112,10 @@ def confirm(service: "Service", novel_id: str, stage_id: str) -> str:
     return change.id
 
 
-def _of(service: "Service", novel_id: str, stage_id: str, summary: str):
+def _of(service: "Service", novel_id: str, stage_id: str, summary: str, by_hand: ByHand | None = None):
     with novels.session(service.root, novel_id) as s:
         card_id = route.stage_card(s, stage_id)
-    return _editing(service, novel_id, card_id, summary)
+    return _editing(service, novel_id, card_id, summary, by_hand)
 
 
 def _look_for(s: Session, stage_id: str) -> None:
@@ -292,8 +294,10 @@ def save_premise(service: "Service", novel_id: str, card_id: str, premise: str) 
     """只存下这段梗概，不展开。"""
     if not premise.strip():
         raise InvalidInput("还没有写梗概")
-    with _editing(service, novel_id, card_id, "加了一段梗概") as (s, change):
+    by_hand = page_edits.told()
+    with _editing(service, novel_id, card_id, "加了一段梗概", by_hand) as (s, change):
         stage_id = route.add_stage(s, card_id, {"premise": premise}, USER)
+        by_hand.about = f"stage:{stage_id}"
     return {"id": stage_id, "change_id": change.id}
 
 
@@ -306,6 +310,6 @@ def drop_draft(service: "Service", novel_id: str, stage_id: str) -> str:
 
 def remove(service: "Service", novel_id: str, stage_id: str) -> str:
     """删一张还没有步的阶段卡（只写了梗概的），它的草稿一起删。"""
-    with _of(service, novel_id, stage_id, "删了一张阶段卡") as (s, change):
+    with _of(service, novel_id, stage_id, "删了一张阶段卡", page_edits.told(f"stage:{stage_id}")) as (s, change):
         route.delete_stage(s, stage_id)
     return change.id

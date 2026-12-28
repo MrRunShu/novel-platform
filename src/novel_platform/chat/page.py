@@ -145,7 +145,7 @@ def material(service: "Service", novel_id: str, page: Page, waiting: list[dict])
     """{哪一块: 全文}。空着的块也在，这样删空了说得出来。waiting 是待处理清单（inbox.listing）。"""
     root = service.root
     with novels.session(root, novel_id) as s:
-        settings = setting_view.read(s, setting_view.PLAN, timeline.so_far(s), items_of=[]).roster()
+        settings = setting_view.read(s, setting_view.TALK, timeline.so_far(s), items_of=[]).roster()
         wishes = _wishes(s)
     blocks = {
         "book": context.titled(

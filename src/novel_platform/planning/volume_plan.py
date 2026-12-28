@@ -16,6 +16,7 @@ from novel_platform.jobs import Job
 from novel_platform.llm.models import Task
 from novel_platform.planning import volume_ai, volume_text
 from novel_platform.storage import changes, forms, ids, novels, shelf, volumes, volumestore
+from novel_platform.storage.changelog import ByHand
 from novel_platform.storage.models import Form, Volume
 from novel_platform.storage.timeline import Timeline
 
@@ -38,25 +39,43 @@ _SLOTS = (
 
 
 def create(
-    service: "Service", novel_id: str, cells: dict, *, name: str = "", before_id: str | None = None, mode: str = ASK
+    service: "Service",
+    novel_id: str,
+    cells: dict,
+    *,
+    name: str = "",
+    before_id: str | None = None,
+    mode: str = ASK,
+    by_hand: ByHand | None = None,
 ) -> dict:
-    """建一卷，接着问作者那三件里他还没说的（或全由 AI 写）。cells 是他已经说了的几格，要有 premise。返回 {id, change_id} 加 look 的样子。"""
+    """建一卷，接着问作者那三件里他还没说的（或全由 AI 写）。cells 是他已经说了的几格，要有 premise。返回 {id, change_id} 加 look 的样子。by_hand 是作者在页面上建的（见 changes.recording），哪一卷由这里填。"""
     if not cells.get("premise", "").strip():
         raise InvalidInput("本卷梗概不能空着")
     root = service.root
-    record = changes.recording(root, novel_id, who="user", summary="新建了一卷")
+    record = changes.recording(root, novel_id, who="user", summary="新建了一卷", by_hand=by_hand)
     with record as change, novels.session_with_files(root, novel_id) as (s, _):
         volume_id = shelf.create_volume(root, novel_id, name, before_id=before_id)
         change.target = _scope(volume_id)
+        if by_hand:
+            by_hand.about = change.target
         volumes.write_cells(s, volume_id, cells, volumes.USER)
     return {"id": volume_id, "change_id": change.id, **begin(service, novel_id, volume_id, mode)}
 
 
-def edit(service: "Service", novel_id: str, volume_id: str, cells: dict, by: str = volumes.USER) -> str:
+def edit(
+    service: "Service",
+    novel_id: str,
+    volume_id: str,
+    cells: dict,
+    by: str = volumes.USER,
+    *,
+    by_hand: ByHand | None = None,
+) -> str:
     """改卷名（name）和卷纲的几格，返回改动的 id。by 是 AI 时作者写过的格子不动，起过的卷名不许换。"""
     root, texts = service.root, dict(cells)
     who = "user" if by == volumes.USER else "ai"
-    record = changes.recording(root, novel_id, who=who, summary="改了卷纲", target=_scope(volume_id))
+    target = _scope(volume_id)
+    record = changes.recording(root, novel_id, who=who, summary="改了卷纲", target=target, by_hand=by_hand)
     with record as change, novels.session_with_files(root, novel_id) as (s, _):
         if "name" in texts:
             if by == volumes.AI and volumestore.volume_row(s, volume_id).name:

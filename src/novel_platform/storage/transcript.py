@@ -70,6 +70,11 @@ def shown_text(message: BaseMessage) -> str:
     return message.text if stopped is None else stopped
 
 
+def notice_of(message: BaseMessage) -> dict | None:
+    """不是作者说的话、是程序为他刚做的事请 AI 回一次的那一行：页面上写的 {why, count, text, review_id}。别的是 None。"""
+    return message.additional_kwargs.get("chat", {}).get("notice") if isinstance(message, HumanMessage) else None
+
+
 def path(root: Path, novel_id: str, session_id: str) -> Path:
     """这个对话的会话文件。"""
     ids.check_id(session_id, "对话")
@@ -287,5 +292,5 @@ def search(root: Path, novel_id: str, query: str, session_ids: Iterable[str]) ->
         }
         for session_id in session_ids
         for message in branch(root, novel_id, session_id).messages
-        if wanted in shown_text(message).casefold()
+        if not notice_of(message) and wanted in shown_text(message).casefold()
     ]

@@ -48,10 +48,13 @@ def read(s: Session, draft_id: str) -> dict:
 
 
 def drop_outdated(s: Session) -> None:
-    """阶段写完没写完变了（删章、撤销）以后，丢掉已经轮不到定的：阶段又没写完，下一张阶段卡就不该摆着；阶段写完了，就不再定下一章。"""
+    """阶段写完没写完变了（删章、撤销）以后，丢掉已经轮不到定的：阶段又没写完，下一张阶段卡就不该摆着；阶段写完了，就不再定下一章。
+    照着起草的那个阶段没了，这一章写什么、转折点也跟着没；一个阶段都没有时，能定的只有阶段卡。"""
     for row in s.scalars(select(Draft)).all():
         stages = route.look(s, row.card_id).stages
-        if stages and not (row.kind == STAGE and row.stage_id) and stages[-1]["ended"] != (row.kind == STAGE):
+        if row.kind == STAGE and (row.stage_id or not stages):
+            continue
+        if not stages or stages[-1]["ended"] != (row.kind == STAGE) or row.stage_id not in (None, stages[-1]["id"]):
             s.delete(row)
     s.flush()
 

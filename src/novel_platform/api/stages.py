@@ -10,7 +10,7 @@ from novel_platform import deduce
 from novel_platform.api.common import Body, Mode, NonBlank, Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.planning import stages
-from novel_platform.storage import changes, ids, novels, route
+from novel_platform.storage import changes, ids, novels, page_edits, route
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _STAGE = "/stages/{stage_id}"
@@ -102,7 +102,8 @@ def drop_draft(novel_id: str, stage_id: str, svc: Svc):
 @router.put(_STAGE)
 def edit(novel_id: str, stage_id: str, body: StageIn, svc: Svc):
     """正式的、草稿的都行。lead_in 改过以后，步里找不到这件事，待处理里会多一问。"""
-    return {"change_id": stages.edit(svc, novel_id, stage_id, body.model_dump(exclude_unset=True))}
+    by_hand = page_edits.told(f"stage:{stage_id}")
+    return {"change_id": stages.edit(svc, novel_id, stage_id, body.model_dump(exclude_unset=True), by_hand=by_hand)}
 
 
 @router.post(_STAGE + "/confirm")

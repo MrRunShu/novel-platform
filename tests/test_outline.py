@@ -273,7 +273,7 @@ def test_undoing_brings_no_settled_draft_back(b):
     with changes.recording(b.root, b.nid, who="user") as change:
         b.stage()
         b.do(drafts.drop, settled)
-    newer = b.do(drafts.put, b.card, drafts.TURN, {})
+    newer = b.do(drafts.put, b.card, drafts.STAGE, {})  # 阶段一撤，转折点、这一章写什么就轮不到定了，跟着丢掉
     assert changes.undo(b.root, b.nid, change.id) == CLEAN
     assert (b.draft()["id"], b.read().stages) == (newer, [])
 

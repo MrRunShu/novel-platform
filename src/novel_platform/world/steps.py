@@ -10,12 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.asking import Option, Slot
 from novel_platform.llm.models import Task
-from novel_platform.storage import author_notes, book_style, kinds, novels, setting_edit
+from novel_platform.storage import author_notes, book_style, kinds, novels, opening_steps, setting_edit
 from novel_platform.storage.book_style import Style
+from novel_platform.storage.models import FormSlot
 from novel_platform.world import build, check, hero, library, sheet, twist
 from novel_platform.world.sheet import Sheet
 
@@ -414,6 +416,7 @@ def _settle(s: Session, novel_id: str, settled: list[tuple[dict, dict]], found: 
 
 YES = Option("采纳", "AI 写的和改的全部确认", "yes")
 LATER = Option("逐条确认", "先往下走，稍后在世界观页一条一条看", "later")
+ONE_BY_ONE = "one_by_one"  # 他说要逐条确认时，还等着他的是哪几样（id），记在那一步的结果里
 
 
 def _confirm(key: str, title: str) -> list[Slot]:
@@ -481,6 +484,8 @@ def _accept_world(book: Book) -> Save:
 
 
 def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
+    if slot and slot["choice"] == LATER.id:
+        return lambda s: {ONE_BY_ONE: sheet.waiting_ids(s, what)}
     if not slot or slot["choice"] != YES.id:
         return _nothing
 
@@ -574,8 +579,7 @@ def _accept_hero(book: Book) -> Save:
             setting_edit.edit(s, book.done["hero"]["hero"], {"last_resort": slot["value"]})
         elif slot:
             hero.set_last_resort(s, book.done["hero"]["hero"], slot["value"], book.done["hero"]["last_resorts"])
-        accept(s)
-        return {}
+        return accept(s)
 
     return save
 
@@ -669,6 +673,16 @@ WORKS = {
     "titles": Work("想书名", "", _titles),
     "name_book": Work("定书名", "定了书名", _name_book),
 }
+
+
+def to_go_through(s: Session) -> set[str]:
+    """他说过要逐条确认的那几样（id），处理过的也在内。以前选的没记是哪几样，就是那一类里现在还等着的全部。"""
+    done, out = opening_steps.read(s), set()
+    for ask, work, what in (("world_ok", "accept_world", sheet.WORLD), ("hero_ok", "accept_hero", sheet.PEOPLE)):
+        form = FormSlot.form_id == done.get(ask, {}).get("form_id", "")
+        if work in done and s.scalar(select(FormSlot.key).where(form, FormSlot.choice == LATER.id)):
+            out |= set(done[work].get(ONE_BY_ONE) or sheet.waiting_ids(s, what))
+    return out
 
 
 # ---- 交代 ----

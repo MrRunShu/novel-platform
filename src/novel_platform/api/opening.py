@@ -15,7 +15,7 @@ from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.asking.ledger import MODES
 from novel_platform.errors import InvalidInput
 from novel_platform.service import Service
-from novel_platform.storage import author_notes, changes, kinds, novels
+from novel_platform.storage import author_notes, changes, kinds, novels, page_edits
 from novel_platform.world import build, library
 
 router = APIRouter()
@@ -254,8 +254,10 @@ def check_again(novel_id: str, svc: Svc):
 
 @router.post(_BOOK + "/requirements")
 def add_requirement(novel_id: str, body: RequirementIn, svc: Svc):
-    with changes.editing(svc.root, novel_id, by_author=True, summary="加了一条要求") as (s, change):
+    by_hand = page_edits.told()
+    with changes.editing(svc.root, novel_id, by_author=True, summary="加了一条要求", by_hand=by_hand) as (s, change):
         note = author_notes.add(s, _SIDES[body.side], body.text)
+        by_hand.about = f"requirement:{note.id}"
         shown = shapes.requirement(note)
     return {**shown, "change_id": change.id}
 
@@ -263,14 +265,16 @@ def add_requirement(novel_id: str, body: RequirementIn, svc: Svc):
 @router.put(_BOOK + "/requirements/{note_id}")
 def rewrite_requirement(novel_id: str, note_id: str, body: RewriteIn, svc: Svc):
     """改一条要求；聊天里「我记成：……」那一行的修改也走这里，拿掉用下面的 DELETE。"""
-    with changes.editing(svc.root, novel_id, by_author=True, summary="改了一条要求") as (s, change):
+    by_hand = page_edits.told(f"requirement:{note_id}")
+    with changes.editing(svc.root, novel_id, by_author=True, summary="改了一条要求", by_hand=by_hand) as (s, change):
         shown = shapes.requirement(author_notes.rewrite(s, note_id, body.text))
     return {**shown, "change_id": change.id}
 
 
 @router.delete(_BOOK + "/requirements/{note_id}")
 def remove_requirement(novel_id: str, note_id: str, svc: Svc):
-    with changes.editing(svc.root, novel_id, by_author=True, summary="拿掉了一条要求") as (s, change):
+    by_hand = page_edits.told(f"requirement:{note_id}")
+    with changes.editing(svc.root, novel_id, by_author=True, summary="拿掉了一条要求", by_hand=by_hand) as (s, change):
         author_notes.drop(s, note_id)
     return {"change_id": change.id}
 

@@ -11,8 +11,9 @@ from sqlalchemy import select
 
 from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import changes, lines, mdsections, novels, pending, route, seeds
-from novel_platform.storage.models import Card, Line
+from novel_platform.storage import changes, ids, lines, mdsections, novels, page_edits, pending, route, seeds
+from novel_platform.storage.changelog import ByHand
+from novel_platform.storage.models import Card, Line, Seed
 from novel_platform.storage.timeline import Timeline
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
@@ -74,8 +75,8 @@ class CloseIn(Body):
     text: str = ""
 
 
-def _editing(svc, novel_id: str, summary: str):
-    return changes.editing(svc.root, novel_id, by_author=True, summary=summary)
+def _editing(svc, novel_id: str, summary: str, by_hand: ByHand):
+    return changes.editing(svc.root, novel_id, by_author=True, summary=summary, by_hand=by_hand)
 
 
 # ---- 看 ----
@@ -153,9 +154,10 @@ def _progress(written: set[int]) -> dict:
 
 @router.post("/lines")
 def create_line(novel_id: str, body: LineIn, svc: Svc):
-    with _editing(svc, novel_id, f"新建了故事线「{body.name}」") as (s, change):
+    by_hand = page_edits.told()
+    with _editing(svc, novel_id, f"新建了故事线「{body.name}」", by_hand) as (s, change):
         row = lines.new_line(s, novel_id, body.name, body.intro, color=body.color)
-        change.target = f"line:{row.id}"
+        change.target = by_hand.about = f"line:{row.id}"
         route.assign_line(s, body.step_ids, row.id)
         if body.spawn_from:
             lines.relate(s, body.spawn_from, row.id, "spawn")
@@ -165,7 +167,9 @@ def create_line(novel_id: str, body: LineIn, svc: Svc):
 
 @router.put("/lines/{line_id}")
 def edit_line(novel_id: str, line_id: str, body: LineEditIn, svc: Svc):
-    with _editing(svc, novel_id, "改了一条故事线") as (s, change):
+    recolored = body.name is None and body.intro is None
+    by_hand = page_edits.direct(f"line:{line_id}#color") if recolored else page_edits.told(f"line:{line_id}")
+    with _editing(svc, novel_id, "改了一条故事线", by_hand) as (s, change):
         lines.edit(s, line_id, name=body.name, role=body.intro, color=body.color)
     return {"change_id": change.id}
 
@@ -173,7 +177,7 @@ def edit_line(novel_id: str, line_id: str, body: LineEditIn, svc: Svc):
 @router.delete("/lines/{line_id}")
 def delete_line(novel_id: str, line_id: str, svc: Svc):
     """线没了，它的步和伏笔留着。"""
-    with _editing(svc, novel_id, "删了一条故事线") as (s, change):
+    with _editing(svc, novel_id, "删了一条故事线", page_edits.told(f"line:{line_id}")) as (s, change):
         change.summary = f"删了故事线「{lines.line_row(s, line_id).name}」"
         lines.remove(s, line_id)
     return {"change_id": change.id}
@@ -182,21 +186,21 @@ def delete_line(novel_id: str, line_id: str, svc: Svc):
 @router.post("/lines/{line_id}/merge")
 def merge_line(novel_id: str, line_id: str, body: MergeIn, svc: Svc):
     """并进另一条：步和伏笔都跟过去，这条消失。"""
-    with _editing(svc, novel_id, "合并了两条故事线") as (s, change):
+    with _editing(svc, novel_id, "合并了两条故事线", page_edits.told(f"line:{line_id}")) as (s, change):
         lines.merge(s, line_id, body.into)
     return {"change_id": change.id}
 
 
 @router.post("/lines/{line_id}/end")
 def end_line(novel_id: str, line_id: str, body: EndIn, svc: Svc):
-    with _editing(svc, novel_id, "标了一条故事线完结") as (s, change):
+    with _editing(svc, novel_id, "标了一条故事线完结", page_edits.told(f"line:{line_id}")) as (s, change):
         lines.end(s, line_id, body.step_id)
     return {"change_id": change.id}
 
 
 @router.delete("/lines/{line_id}/end")
 def reopen_line(novel_id: str, line_id: str, svc: Svc):
-    with _editing(svc, novel_id, "故事线改回进行中") as (s, change):
+    with _editing(svc, novel_id, "故事线改回进行中", page_edits.told(f"line:{line_id}")) as (s, change):
         lines.reopen(s, line_id)
     return {"change_id": change.id}
 
@@ -204,14 +208,15 @@ def reopen_line(novel_id: str, line_id: str, svc: Svc):
 @router.post("/lines/{line_id}/use")
 def use_line(novel_id: str, line_id: str, body: UseIn, svc: Svc):
     """用这条候选，记下用在哪里。"""
-    with _editing(svc, novel_id, "用了一条故事线候选") as (s, change):
+    with _editing(svc, novel_id, "用了一条故事线候选", page_edits.told(f"line:{line_id}")) as (s, change):
         lines.use(s, line_id, body.where)
     return {"change_id": change.id}
 
 
 @router.post("/steps/line")
 def assign_line(novel_id: str, body: AssignIn, svc: Svc):
-    with _editing(svc, novel_id, "改了几步归哪条故事线") as (s, change):
+    by_hand = page_edits.direct(f"step:{next(iter(body.step_ids), '')}#line")
+    with _editing(svc, novel_id, "改了几步归哪条故事线", by_hand) as (s, change):
         if body.line_id is not None:
             lines.line_row(s, body.line_id)
         route.assign_line(s, body.step_ids, body.line_id)
@@ -221,14 +226,14 @@ def assign_line(novel_id: str, body: AssignIn, svc: Svc):
 @router.put("/steps/{step_id}/lines")
 def relate(novel_id: str, step_id: str, body: RelationIn, svc: Svc):
     """这一步还撞上、加入、引出了哪条线。"""
-    with _editing(svc, novel_id, "加了一处故事线的关联") as (s, change):
+    with _editing(svc, novel_id, "加了一处故事线的关联", page_edits.told(f"step:{step_id}")) as (s, change):
         lines.relate(s, step_id, body.line_id, body.kind)
     return {"change_id": change.id}
 
 
 @router.delete("/steps/{step_id}/lines/{line_id}")
 def unrelate(novel_id: str, step_id: str, line_id: str, svc: Svc):
-    with _editing(svc, novel_id, "去掉了一处故事线的关联") as (s, change):
+    with _editing(svc, novel_id, "去掉了一处故事线的关联", page_edits.told(f"step:{step_id}")) as (s, change):
         lines.unrelate(s, step_id, line_id)
     return {"change_id": change.id}
 
@@ -245,38 +250,44 @@ def _chapter_at(s, chapter_no: int) -> str:
 
 @router.post("/seeds")
 def create_seed(novel_id: str, body: SeedIn, svc: Svc):
-    with _editing(svc, novel_id, "记了一笔伏笔") as (s, change):
+    by_hand = page_edits.told()
+    with _editing(svc, novel_id, "记了一笔伏笔", by_hand) as (s, change):
         seed_id = seeds.add(s, body.text, _chapter_at(s, body.chapter_no), body.line_id)
+        by_hand.about = f"seed:{seed_id}"
     return {"id": seed_id, "change_id": change.id}
 
 
 @router.put("/seeds/{seed_id}")
 def edit_seed(novel_id: str, seed_id: str, body: SeedEditIn, svc: Svc):
-    with _editing(svc, novel_id, "改了一笔伏笔") as (s, change):
+    by_hand = page_edits.told(f"seed:{seed_id}")
+    with _editing(svc, novel_id, "改了一笔伏笔", by_hand) as (s, change):
         cells = {"line_id": body.line_id} if "line_id" in body.model_fields_set else {}
         cells |= {"what": body.text} if body.text else {}
         cells |= {"chapter_id": _chapter_at(s, body.chapter_no)} if body.chapter_no is not None else {}
+        now = s.get(Seed, seed_id)
+        if now and {k for k, v in cells.items() if getattr(now, k) != v} == {"line_id"}:  # 页面总是几格一起带来
+            by_hand.kind, by_hand.about = page_edits.DIRECT, f"seed:{seed_id}#line"
         seeds.edit(s, seed_id, **cells)
     return {"change_id": change.id}
 
 
 @router.delete("/seeds/{seed_id}")
 def delete_seed(novel_id: str, seed_id: str, svc: Svc):
-    with _editing(svc, novel_id, "删了一笔伏笔") as (s, change):
+    with _editing(svc, novel_id, "删了一笔伏笔", page_edits.told(f"seed:{seed_id}")) as (s, change):
         seeds.remove(s, seed_id)
     return {"change_id": change.id}
 
 
 @router.post("/seeds/{seed_id}/close")
 def close_seed(novel_id: str, seed_id: str, body: CloseIn, svc: Svc):
-    with _editing(svc, novel_id, "记下伏笔收在哪里") as (s, change):
+    with _editing(svc, novel_id, "记下伏笔收在哪里", page_edits.told(f"seed:{seed_id}")) as (s, change):
         seeds.close(s, seed_id, _chapter_at(s, body.chapter_no), body.text)
     return {"change_id": change.id}
 
 
 @router.delete("/seeds/{seed_id}/close")
 def reopen_seed(novel_id: str, seed_id: str, svc: Svc):
-    with _editing(svc, novel_id, "伏笔改回没收") as (s, change):
+    with _editing(svc, novel_id, "伏笔改回没收", page_edits.told(f"seed:{seed_id}")) as (s, change):
         seeds.reopen(s, seed_id)
     return {"change_id": change.id}
 
@@ -286,13 +297,15 @@ def reopen_seed(novel_id: str, seed_id: str, svc: Svc):
 
 @router.post("/pending/{obj_id}/accept")
 def accept_pending(novel_id: str, obj_id: str, svc: Svc):
-    with changes.recording(svc.root, novel_id, who="user", summary="确认了 AI 写的 1 处") as change:
+    by_hand = page_edits.decided(page_edits.SETTINGS)
+    with changes.recording(svc.root, novel_id, who="user", summary="确认了 AI 写的 1 处", by_hand=by_hand) as change:
         pending.accept(svc.root, novel_id, obj_id)
     return {"id": obj_id, "change_id": change.id}
 
 
 @router.post("/pending/{obj_id}/reject")
 def reject_pending(novel_id: str, obj_id: str, svc: Svc):
-    with changes.recording(svc.root, novel_id, who="user", summary="忽略了 AI 写的 1 处") as change:
+    by_hand = page_edits.told(ids.make_ref(page_edits.REFUSED, obj_id))
+    with changes.recording(svc.root, novel_id, who="user", summary="忽略了 AI 写的 1 处", by_hand=by_hand) as change:
         pending.reject(svc.root, novel_id, obj_id)
     return {"change_id": change.id}

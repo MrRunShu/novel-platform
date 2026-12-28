@@ -1,4 +1,4 @@
-"""B13：第 32 版的书（没有审核的表）打开、接着写、撤升级前的改动。32 版的库就是现在的库去掉 reviews 那张表。"""
+"""B13：第 32 版的书（没有审核的表）打开、接着写、撤升级前的改动。32 版的库就是现在的库去掉后来加的两张表。"""
 
 import sqlite3
 
@@ -17,6 +17,7 @@ def _back_to_32(b) -> None:
     """关掉软件，把库变回第 32 版的样子。"""
     db.dispose(b.root, b.nid)
     conn = sqlite3.connect(b.root / b.nid / "book.db")
+    conn.execute("DROP TABLE page_edits")
     conn.execute("DROP TABLE reviews")
     conn.execute("UPDATE schema_info SET version = 32")
     conn.commit()
@@ -48,7 +49,7 @@ def test_a_book_from_before_opens_and_its_old_changes_can_still_be_undone(tmp_pa
     b = Book(tmp_path)
     chapter = _settled(b)
     _back_to_32(b)
-    assert b.chapter(chapter["chapter_id"])["status"] == "done" and _version(b) == 33
+    assert b.chapter(chapter["chapter_id"])["status"] == "done" and _version(b) == 34
     with novels.session(tmp_path, b.nid) as s:
         assert s.connection().exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     assert (tmp_path / b.nid / "book.v32.db").is_file()

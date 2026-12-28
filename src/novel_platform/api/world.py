@@ -3,6 +3,7 @@
 每个写接口都算作者的一次改动，返回里都有 change_id，撤销靠它。
 """
 
+from contextlib import suppress
 from typing import Literal
 
 from fastapi import APIRouter
@@ -12,9 +13,10 @@ from sqlalchemy.orm import Session
 from novel_platform.api import world_shapes as shapes
 from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.api.opening import read_blueprint
-from novel_platform.errors import InvalidInput
+from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import (
     abilities,
+    changelog,
     changes,
     characters,
     entries,
@@ -22,6 +24,7 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    page_edits,
     pending,
     setting_changes,
     setting_edit,
@@ -31,7 +34,8 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Character, EntryRule, SettingChange
+from novel_platform.storage.changelog import ByHand
+from novel_platform.storage.models import Character, EntryRule, PersonItem, SettingChange
 
 router = APIRouter(prefix="/api/novels/{novel_id}/world")
 
@@ -144,8 +148,8 @@ class DecideIn(_Body):
     refs: list[str] = Field(min_length=1)
 
 
-def _edit(svc, novel_id: str, summary: str, target: str = ""):
-    return changes.editing(svc.root, novel_id, by_author=True, summary=summary, target=target)
+def _edit(svc, novel_id: str, summary: str, by_hand: ByHand, target: str = ""):
+    return changes.editing(svc.root, novel_id, by_author=True, summary=summary, target=target, by_hand=by_hand)
 
 
 def _name(s: Session, ref: str) -> str:
@@ -201,21 +205,23 @@ def get_changes(novel_id: str, target: str, svc: Svc):
 
 @router.put("/tags")
 def put_tags(novel_id: str, body: TagsIn, svc: Svc):
-    with _edit(svc, novel_id, "修改了流派和基调") as (s, change):
+    with _edit(svc, novel_id, "修改了流派和基调", page_edits.told("book:#tags")) as (s, change):
         novels.set_tags(s, body.tags)
     return {"change_id": change.id}
 
 
 @router.post("/kinds")
 def create_kind(novel_id: str, body: KindIn, svc: Svc):
-    with _edit(svc, novel_id, f"新建了种类「{body.name}」") as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, f"新建了种类「{body.name}」", by_hand) as (s, change):
         kind_id = kinds.create(s, body.name, body.lead, body.look)
+        by_hand.about = f"kind:{kind_id}"
     return {"id": kind_id, "change_id": change.id}
 
 
 @router.put("/kinds/{kind_id}")
 def put_kind(novel_id: str, kind_id: str, body: KindIn, svc: Svc):
-    with _edit(svc, novel_id, f"修改了种类「{body.name}」") as (s, change):
+    with _edit(svc, novel_id, f"修改了种类「{body.name}」", page_edits.told(f"kind:{kind_id}")) as (s, change):
         kinds.edit(s, kind_id, body.name, body.lead)
     return {"change_id": change.id}
 
@@ -223,7 +229,7 @@ def put_kind(novel_id: str, kind_id: str, body: KindIn, svc: Svc):
 @router.delete("/kinds/{kind_id}")
 def delete_kind(novel_id: str, kind_id: str, svc: Svc):
     """连里面的设定一起删。"""
-    with _edit(svc, novel_id, "删除了一个种类") as (s, change):
+    with _edit(svc, novel_id, "删除了一个种类", page_edits.told(f"kind:{kind_id}")) as (s, change):
         change.summary = f"删除了种类「{kinds.row(s, kind_id).name}」"
         kinds.delete(s, kind_id, with_entries=True)
     return {"change_id": change.id}
@@ -242,18 +248,19 @@ def _rules(body: EntryIn) -> list[dict] | None:
 def create_entry(novel_id: str, body: EntryIn, svc: Svc):
     if not body.kind_id or not body.name:
         raise InvalidInput("要写明种类和名字")
-    with _edit(svc, novel_id, f"新建了「{body.name}」") as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, f"新建了「{body.name}」", by_hand) as (s, change):
         cells = shapes.entry_cells(body.given())
         texts = [r["text"] for r in _rules(body) or []]
         entry_id = entries.create(s, body.kind_id, cells.pop("name"), rules=texts, **cells)
-        change.target = ids.make_ref(fields.ENTRY, entry_id)
+        change.target = by_hand.about = ids.make_ref(fields.ENTRY, entry_id)
     return {"id": entry_id, "change_id": change.id}
 
 
 @router.put("/entries/{entry_id}")
 def put_entry(novel_id: str, entry_id: str, body: EntryIn, svc: Svc):
     ref = ids.make_ref(fields.ENTRY, entry_id)
-    with _edit(svc, novel_id, "", ref) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.told(ref), ref) as (s, change):
         setting_edit.edit(s, ref, shapes.entry_cells(body.given()))
         if (rules := _rules(body)) is not None:
             entries.save_rules(s, entry_id, rules, body.rules_seen)
@@ -269,7 +276,7 @@ def delete_entry(novel_id: str, entry_id: str, svc: Svc):
 @router.put("/entries/{entry_id}/spare")
 def put_spare(novel_id: str, entry_id: str, body: SpareIn, svc: Svc):
     ref = ids.make_ref(fields.ENTRY, entry_id)
-    with _edit(svc, novel_id, "", ref) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.told(ref), ref) as (s, change):
         setting_edit.edit(s, ref, {"spare": body.spare})
         change.summary = f"「{_name(s, ref)}」{'收进了备用' if body.spare else '放回了在用'}"
     return {"change_id": change.id}
@@ -279,14 +286,14 @@ def put_spare(novel_id: str, entry_id: str, body: SpareIn, svc: Svc):
 def move_entry(novel_id: str, entry_id: str, body: MoveIn, svc: Svc):
     """和同一类里前一条、后一条在用的换个先后。"""
     ref = ids.make_ref(fields.ENTRY, entry_id)
-    with _edit(svc, novel_id, "", ref) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.direct(f"{ref}#place"), ref) as (s, change):
         entries.step(s, entry_id, body.d)
         change.summary = f"挪动了「{_name(s, ref)}」"
     return {"change_id": change.id}
 
 
 def _delete(svc, novel_id: str, ref: str) -> dict:
-    with _edit(svc, novel_id, "", ref) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.told(ref), ref) as (s, change):
         change.summary = f"删除了「{_name(s, ref)}」"
         setting_edit.throw_away(s, ref)
     return {"change_id": change.id}
@@ -299,11 +306,12 @@ def _delete(svc, novel_id: str, ref: str) -> dict:
 def create_person(novel_id: str, body: PersonIn, svc: Svc):
     if not body.name:
         raise InvalidInput("要写明名字")
-    with _edit(svc, novel_id, f"新建了人物「{body.name}」") as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, f"新建了人物「{body.name}」", by_hand) as (s, change):
         cells = shapes.person_cells(body.given())
         person_id = characters.create(s, cells.pop("name"), **cells)
         characters.save_items(s, person_id, _items(body) or [])
-        change.target = ids.make_ref(fields.PERSON, person_id)
+        change.target = by_hand.about = ids.make_ref(fields.PERSON, person_id)
     return {"id": person_id, "change_id": change.id}
 
 
@@ -314,7 +322,7 @@ def _items(body: PersonIn) -> list[dict] | None:
 @router.put("/people/{person_id}")
 def put_person(novel_id: str, person_id: str, body: PersonIn, svc: Svc):
     ref = ids.make_ref(fields.PERSON, person_id)
-    with _edit(svc, novel_id, "", ref) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.told(ref), ref) as (s, change):
         setting_edit.edit(s, ref, shapes.person_cells(body.given()))
         if (items := _items(body)) is not None:
             characters.save_items(s, person_id, items, body.items_seen)
@@ -330,7 +338,7 @@ def delete_person(novel_id: str, person_id: str, svc: Svc):
 @router.post("/relations")
 def create_relation(novel_id: str, body: RelationIn, svc: Svc):
     ref = ids.make_ref(fields.PERSON, body.person_id)
-    with _edit(svc, novel_id, "", ref) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.told(ref), ref) as (s, change):
         relation_id = characters.add_relation(s, body.person_id, body.to, body.now, setting_changes.OPENING)
         change.summary = f"加了「{_name(s, ref)}」的一条关系"
     return {"id": relation_id, "change_id": change.id}
@@ -338,8 +346,10 @@ def create_relation(novel_id: str, body: RelationIn, svc: Svc):
 
 @router.put("/relations/{relation_id}")
 def put_relation(novel_id: str, relation_id: str, body: NowIn, svc: Svc):
-    with _edit(svc, novel_id, "修改了一条关系", ids.make_ref(fields.ITEM, relation_id)) as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, "修改了一条关系", by_hand, ids.make_ref(fields.ITEM, relation_id)) as (s, change):
         item = fields.target(s, ids.make_ref(fields.ITEM, relation_id))
+        by_hand.about = ids.make_ref(fields.PERSON, item.person_id)
         characters.overwrite(s, item, value=body.now)
     return {"change_id": change.id}
 
@@ -347,7 +357,9 @@ def put_relation(novel_id: str, relation_id: str, body: NowIn, svc: Svc):
 @router.delete("/relations/{relation_id}")
 def delete_relation(novel_id: str, relation_id: str, svc: Svc):
     ref = ids.make_ref(fields.ITEM, relation_id)
-    with _edit(svc, novel_id, "删除了一条关系", ref) as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, "删除了一条关系", by_hand, ref) as (s, change):
+        by_hand.about = ids.make_ref(fields.PERSON, fields.target(s, ref).person_id)
         setting_edit.delete(s, ref)
     return {"change_id": change.id}
 
@@ -367,7 +379,7 @@ def _said(body: ChangeIn) -> dict:
 def create_change(novel_id: str, body: NewChangeIn, svc: Svc):
     """记一次变化。返回里的 track 是真的那一样：写 new:、with: 的，这里先把它建出来。"""
     what, rest = shapes.read_track(body.track)
-    with _edit(svc, novel_id, "", body.target) as (s, change):
+    with _edit(svc, novel_id, "", page_edits.told(body.target), body.target) as (s, change):
         if what == "cell":
             change_id = setting_changes.add(s, body.target, rest, body.chapter_id, value=body.to or "", **_said(body))
         elif what == "rule":
@@ -407,8 +419,10 @@ def _record_item(s: Session, body: NewChangeIn, what: str, rest: str) -> str:
 
 @router.put("/changes/{change_id}")
 def put_change(novel_id: str, change_id: str, body: ChangeIn, svc: Svc):
-    with _edit(svc, novel_id, "修改了一次变化") as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, "修改了一次变化", by_hand) as (s, change):
         change.target = ref = setting_changes.owner_of(s, change_id)
+        by_hand.about = _whose(s, ref)
         kind = fields.parse(ref)[0]
         became = {}
         if kind == fields.RULE:
@@ -424,10 +438,20 @@ def put_change(novel_id: str, change_id: str, body: ChangeIn, svc: Svc):
     return {"change_id": change.id}
 
 
+def _whose(s: Session, ref: str) -> str:
+    """小规则、人物的一项，说的是哪条设定、哪个人。"""
+    row = fields.target(s, ref)
+    if isinstance(row, EntryRule):
+        return ids.make_ref(fields.ENTRY, row.entry_id)
+    return ids.make_ref(fields.PERSON, row.person_id) if isinstance(row, PersonItem) else ref
+
+
 @router.delete("/changes/{change_id}")
 def delete_change(novel_id: str, change_id: str, svc: Svc):
-    with _edit(svc, novel_id, "删除了一次变化") as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, "删除了一次变化", by_hand) as (s, change):
         change.target = setting_changes.owner_of(s, change_id)
+        by_hand.about = _whose(s, change.target)
         setting_changes.delete(s, change_id)
     return {"change_id": change.id}
 
@@ -437,28 +461,59 @@ def delete_change(novel_id: str, change_id: str, svc: Svc):
 
 @router.post("/decide")
 def decide(novel_id: str, body: DecideIn, svc: Svc):
-    """收下或忽略 AI 写的，能一次好几样；refs 是 entry:、person:、rule:、change:、item:，力量体系的改动是 proposal:。"""
-    summary = f"{'确认' if body.verb == 'accept' else '忽略'}了 AI 写的 {len(body.refs)} 处"
-    with changes.recording(svc.root, novel_id, who="user", summary=summary) as change:
-        pending.decide(svc.root, novel_id, body.verb, [ids.id_of(ref) for ref in body.refs])
-    return {"change_id": change.id}
+    """收下或忽略 AI 写的，能一次好几样；refs 是 entry:、person:、rule:、change:、item:，力量体系的改动是 proposal:。
+    忽略几样是几次改动（change_ids），能一样一样撤；这时 change_id 是空的。"""
+    obj_ids = [ids.id_of(ref) for ref in body.refs]
+    if body.verb == "reject":
+        made = _refuse_each(svc, novel_id, obj_ids)
+        return {"change_id": made[0] if len(made) == 1 else "", "change_ids": made}
+    by_hand, summary = page_edits.decided(page_edits.SETTINGS), f"确认了 AI 写的 {len(obj_ids)} 处"
+    with changes.recording(svc.root, novel_id, who="user", summary=summary, by_hand=by_hand) as change:
+        pending.decide(svc.root, novel_id, body.verb, obj_ids)
+    return {"change_id": change.id, "change_ids": [change.id]}
+
+
+def _refuse_each(svc, novel_id: str, obj_ids: list[str]) -> list[str]:
+    """一样算一次改动，才能只恢复其中一样；同一个人、同一条上的几格算一样。要么都不要，要么一样也不动。"""
+    things: dict[str, list[str]] = {}
+    for obj_id in obj_ids:
+        things.setdefault(obj_id.partition(".")[0], []).append(obj_id)
+    made = []
+    with novels.session_with_files(svc.root, novel_id):
+        with suppress(_JustLooking), changelog.scope(None), novels.session_with_files(svc.root, novel_id):
+            pending.decide(svc.root, novel_id, "reject", obj_ids)  # 有一样不对，当场报错
+            raise _JustLooking
+        for whole, mine in things.items():
+            by_hand = page_edits.told(ids.make_ref(page_edits.REFUSED, whole))
+            summary = "忽略了 AI 写的 1 处"
+            with suppress(NotFound, InvalidInput):  # 跟着前面的一样已经没了
+                with changes.recording(svc.root, novel_id, who="user", summary=summary, by_hand=by_hand) as change:
+                    pending.decide(svc.root, novel_id, "reject", mine)
+                made.append(change.id)
+    return made
+
+
+class _JustLooking(Exception):
+    """只是试一遍，整个退回。"""
 
 
 @router.put("/systems")
 def put_system(novel_id: str, body: dict, svc: Svc):
     """存一套力量体系，没有 id 就是新建；返回补好 id 的这一套。"""
-    with _edit(svc, novel_id, f"修改了力量体系「{body.get('name', '')}」") as (s, change):
+    by_hand = page_edits.told()
+    with _edit(svc, novel_id, f"修改了力量体系「{body.get('name', '')}」", by_hand) as (s, change):
         stored = next((x for x in abilities.read(s)["systems"] if x["id"] == body.get("id")), None)
         try:
             system = shapes.system_cells(body, stored)
         except (KeyError, TypeError, IndexError) as exc:
             raise InvalidInput("力量体系的格式不对") from exc
         saved = abilities.put_system(s, system)
+        by_hand.about = ids.make_ref(fields.SYSTEM, saved["id"])
     return {**shapes.system(saved), "change_id": change.id}
 
 
 @router.delete("/systems/{system_id}")
 def delete_system(novel_id: str, system_id: str, svc: Svc):
-    with _edit(svc, novel_id, "删除了一套力量体系") as (s, change):
+    with _edit(svc, novel_id, "删除了一套力量体系", page_edits.told(f"system:{system_id}")) as (s, change):
         abilities.delete_system(s, system_id)
     return {"change_id": change.id}

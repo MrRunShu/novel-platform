@@ -88,7 +88,7 @@ def read_ref(root: Path, novel_id: str, ref: str) -> str:
     r = parse_ref(ref)
     if r.kind in SETTINGS:
         with novels.session(root, novel_id) as s:
-            text = setting_view.read(s, setting_view.PLAN, timeline.so_far(s)).text([ref])
+            text = setting_view.read(s, setting_view.TALK, timeline.so_far(s)).text([ref])
         if not text:
             raise NotFound("找不到这条设定")
         return text

@@ -293,7 +293,7 @@ def test_with_automatic_compression_off_it_waits_until_nearly_full(tmp_path):
     used = [0]
     while "context_summarized" not in talk.say():
         used.append(chat_history(talk.svc, talk.nid)["used_tokens"])
-    assert used[-1] >= 95_000 - 100 > used[-2]
+    assert used[-1] >= 95_000 - 200 > used[-2]  # 差的这一点是下一句话连它带的材料
 
 
 def test_old_turns_are_summarized_once_and_cached():

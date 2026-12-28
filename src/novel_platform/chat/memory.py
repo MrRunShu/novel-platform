@@ -167,7 +167,9 @@ def history_items(messages: list, records: dict[str, list[dict]], event_names: t
 
     yield from after("")
     for message in messages:
-        if isinstance(message, HumanMessage):
+        if notice := transcript.notice_of(message):
+            yield {"role": "notice", "uuid": message.id, **notice}
+        elif isinstance(message, HumanMessage):
             yield {"role": "user", "uuid": message.id, **message.additional_kwargs["chat"]}
         elif isinstance(message, AIMessage):
             text = transcript.shown_text(message)

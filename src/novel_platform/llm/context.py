@@ -148,11 +148,12 @@ def chat_input(
     quote: Optional[tuple[str, str]] = None,
     notes: Sequence[tuple[str, str]] = (),
     since: Sequence[str] = (),
-    text: str,
+    edits: str = "",
+    text: str = "",
     todo: str = "",
 ) -> str:
     """聊天里作者这一轮的消息。where 他在哪、正在发生什么；blocks 这一轮要带的材料，各自带标题；picked 选中的对象、quote 引用的一段，
-    都是 (ref, 内容)；notes 补充说明 [(标签, 说明)]；since 他上一句话以后，他点了什么、程序做完了什么；todo 这一轮要做的事，自带标题。没有的段不出现。"""
+    都是 (ref, 内容)；notes 补充说明 [(标签, 说明)]；since 他上一句话以后，他点了什么、程序做完了什么；edits 他在页面上改了什么、定了什么；text 他说的话，这一轮不是他说话引出来的就没有；todo 这一轮要做的事，自带标题。没有的段不出现。"""
     parts = [_MATERIAL_NOTE, f"## 现在\n{where}", *blocks]
     if since:
         parts.append(titled("他上一句话以后的事", "\n".join(f"- {x}" for x in since)))
@@ -161,7 +162,7 @@ def chat_input(
     if quote:
         parts.append(titled(f"作者引用的一段：来自 {quote[0]}", quote[1]))
     parts += [titled(f"作者的补充说明：{label}", note) for label, note in notes]
-    parts.append(titled("作者说的话", text))
+    parts += [section("他刚才在页面上做的", edits), section("作者说的话", text)]
     return "\n\n".join(filter(None, [*parts, todo]))
 
 

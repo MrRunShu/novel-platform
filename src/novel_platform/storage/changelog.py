@@ -25,6 +25,7 @@ from novel_platform.storage.models import (
     Draft,
     FileToken,
     Job,
+    PageEdit,
     Review,
     SchemaInfo,
     SettledDraft,
@@ -46,12 +47,25 @@ _NOT_RECORDED = {
         Draft,
         SettledDraft,
         Review,
+        PageEdit,
     )
 }
 UNDONE = "这次改动已经撤销了，不能再接着改"
 
 TURN = "turn"  # 聊天一句话里没有单独开改动的那些写入：只跟着整句退回，不单列出来
 UNDO = "undo"  # 撤销本身
+
+
+@dataclass
+class ByHand:
+    """作者在页面上直接动手的一次。kind 是 TOLD 要告诉 AI 的、DIRECT 改完就完了的、DECIDED 他定了 AI 摆出来的一批。
+    about 是动的哪样东西，写法见 page_edits；新建的要建完才知道，在里面再填。"""
+
+    kind: str
+    about: str = ""
+
+
+TOLD, DIRECT, DECIDED = "told", "direct", "decided"
 
 
 @dataclass
@@ -66,9 +80,10 @@ class Change:
     turn_id: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     created: str = field(default_factory=stamp)
+    by_hand: ByHand | None = None  # 不在 changes 表里，另记在 page_edits；None 是不算
 
 
-_FIELDS = tuple(Change.__dataclass_fields__)
+_FIELDS = tuple(x for x in Change.__dataclass_fields__ if x != "by_hand")
 _INSERT = (
     f"INSERT INTO {_CHANGES} ({', '.join(_FIELDS)}, undone_by) "
     f"SELECT {', '.join(f'''change_field('{name}')''' for name in _FIELDS)}, '' "
@@ -221,3 +236,4 @@ def forget(conn: sqlite3.Connection, change_ids: Iterable[str]) -> None:
     given = (json.dumps(list(change_ids)),)
     conn.execute(f"DELETE FROM {_LOG} WHERE change_id {_GIVEN}", given)
     conn.execute(f"DELETE FROM {_CHANGES} WHERE id {_GIVEN}", given)
+    conn.execute(f"DELETE FROM {PageEdit.__tablename__} WHERE change_id {_GIVEN}", given)

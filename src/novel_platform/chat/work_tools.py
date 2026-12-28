@@ -6,6 +6,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import wraps
+from inspect import signature
 from typing import TYPE_CHECKING, Literal
 
 from langchain_core.tools import BaseTool, tool
@@ -30,6 +31,9 @@ if TYPE_CHECKING:
 # 所有"没做成"的回话都用这个开头：模型一眼认得出失败了、库里没变，不会对作者说成已保存
 NOT_DONE = "失败，库里什么都没改："
 _STOPPED = f"{NOT_DONE}作者点了停止，这一步没有执行。"
+_ONLY_PROPOSE = (
+    f"{NOT_DONE}他没有叫你做这件事。想改设定、人物、故事线，用带 idea 的工具提成等他点头的；别的先用话说给他听。"
+)
 _KINDS = {
     "想要": (author_notes.WANT, author_notes.ON),
     "不要": (author_notes.NO, author_notes.ON),
@@ -52,16 +56,24 @@ class ToolContext:
     seen: frozenset[str] | None = None  # 他发话时摆着的几份草稿的 id，None 是不知道、不查
     offer: Offer | None = None  # 这一轮带着的 Skill，None 是不带
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
+    only_propose: bool = False  # 这一轮不是作者说话引出来的：要改什么只能提成等他点头的，也不能开始干活
 
-    def tool(self, not_done: str) -> Callable[[Callable], BaseTool]:
+    def tool(self, not_done: str, *, looks: bool = False) -> Callable[[Callable], BaseTool]:
         """把一个函数做成工具。函数里直接抛我们自己的错：这里换成一句「没做成」说给模型听，让它自己改，整轮聊天不断。
-        not_done 是没做成时怎么说，里面可以有参数名，如「读不了 {ref}」。作者点了停止以后什么都不做。"""
+        not_done 是没做成时怎么说，里面可以有参数名，如「读不了 {ref}」。作者点了停止以后什么都不做。
+        looks：只看、只问，不动书。"""
 
         def make(func: Callable) -> BaseTool:
+            can_propose = "idea" in signature(func).parameters
+
             @wraps(func)  # 保住签名：langchain 靠它写参数表、认出要注入的参数
             def run(*args, **kwargs):
                 if not self.may_act():
                     return _STOPPED, []
+                if self.only_propose and not looks:
+                    if not can_propose:
+                        return _ONLY_PROPOSE, []
+                    kwargs["idea"] = True
                 try:
                     return func(*args, **kwargs)
                 except NovelPlatformError as exc:

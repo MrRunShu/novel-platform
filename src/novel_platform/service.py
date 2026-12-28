@@ -13,6 +13,7 @@ from novel_platform.chat.agent import ChatManager
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
+from novel_platform.llm.seen import ReadHandler
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
@@ -24,6 +25,7 @@ from novel_platform.storage import (
     chat_sessions,
     drafts,
     novels,
+    page_edits,
     refs,
     route,
     shelf,
@@ -70,9 +72,12 @@ class Service:
     def callbacks_for(
         self, novel_id: str, model: BaseChatModel, job: trace.Job | None = None, task: Task = Task.CHAT
     ) -> list:
-        """这本书的模型回调：用量记录（型号名取自 model，算在 task 名下）和排查轨迹。job 不给的只有聊天回复本身（记进对话的轨迹）。"""
+        """这本书的模型回调：用量记录（型号名取自 model，算在 task 名下）、排查轨迹、读到了哪些最近的改动。job 不给的只有聊天回复本身（记进对话的轨迹）。"""
         name = getattr(model, "model_name", None) or getattr(model, "model", None) or ""
-        return [UsageHandler(self.root, novel_id, str(name), task.value), trace.TraceHandler(self.root, novel_id, job)]
+        found = [UsageHandler(self.root, novel_id, str(name), task.value), trace.TraceHandler(self.root, novel_id, job)]
+        if job is not None:  # 聊天回复带去的由 chat/agent.py 自己记
+            found.append(ReadHandler(self.root, novel_id, lambda: self.jobs.feed(novel_id).publish("edits", {})))
+        return found
 
     def model_for(self, novel_id: str, task: Task, job: str | trace.Job) -> BaseChatModel:
         """这项任务用的模型，挂上这本书的用量和轨迹回调。job 说这些调用是在干什么：一个动作取一次模型、全程用它，
@@ -174,17 +179,47 @@ class Service:
         return write_chapter.resume_writing(self, novel_id, job["id"])
 
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
-        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝。
-        碰到正在审的那几章，才先停下审核，撤完自己接着审；还要先问他的，等他点了确认才停。"""
-        for card_id in changes.touched_cards(self.root, novel_id, change_id):
-            self.ensure_card_free(novel_id, card_id)
-        chapter_ids = changes.touched_chapters(self.root, novel_id, change_id)
-        reviewed = not confirm and reviewing.under_way(self, novel_id, chapter_ids)
-        if reviewed and (asked := changes.would_ask(self.root, novel_id, change_id, back=back)):
-            return asked
+        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。规矩见 _reverse。"""
         act = changes.redo if back else changes.undo
+        return self._reverse(
+            novel_id,
+            [change_id],
+            confirm,
+            would_ask=lambda: changes.would_ask(self.root, novel_id, change_id, back=back),
+            act=lambda: act(self.root, novel_id, change_id, confirm=confirm),
+        )
+
+    def undo_edit(self, novel_id: str, edit_id: str, *, confirm: bool = False) -> dict:
+        """撤销「最近的改动」里的一处：合着的几次一起撤，要么都撤、要么一格不动。返回值同 undo_change。"""
+        change_ids = page_edits.changes_of(self.root, novel_id, edit_id)
+        if not change_ids:
+            raise errors.NotFound("这一处已经不在了，可能撤过了，或那样东西已经删了")
+        return self._reverse(
+            novel_id,
+            change_ids,
+            confirm,
+            would_ask=lambda: changes.undo_together(self.root, novel_id, change_ids, look=True),
+            act=lambda: changes.undo_together(self.root, novel_id, change_ids, confirm=confirm),
+        )
+
+    def _reverse(
+        self,
+        novel_id: str,
+        change_ids: list[str],
+        confirm: bool,
+        *,
+        would_ask: Callable[[], dict | None],
+        act: Callable[[], dict],
+    ) -> dict:
+        """撤或恢复这几次改动。它们碰过的卡上正有大活时拒绝。
+        碰到正在审的那几章，才先停下审核，撤完自己接着审；还要先问他的，等他点了确认才停。"""
+        for card_id in {x for i in change_ids for x in changes.touched_cards(self.root, novel_id, i)}:
+            self.ensure_card_free(novel_id, card_id)
+        chapter_ids = {x for i in change_ids for x in changes.touched_chapters(self.root, novel_id, i)}
+        if not confirm and reviewing.under_way(self, novel_id, chapter_ids) and (asked := would_ask()):
+            return asked
         with reviewing.paused(self, novel_id, chapter_ids):
-            done = act(self.root, novel_id, change_id, confirm=confirm)
+            done = act()
         for card_id in done.pop("draft_left", ()):
             body = "这张故事卡上已经摆着一份新的建议，原来那一份没有放回来。"
             told = {"kind": "undo", "title": "撤销了", "body": body, "link": refs.card_ref(card_id)}

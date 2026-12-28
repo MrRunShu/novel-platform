@@ -162,6 +162,7 @@ class _TitleSplitter:
         return [("token", self._head)]
 
 
+_NUMBER = re.compile(r"\s*第\s*[0-9０-９零〇一二两三四五六七八九十百千]+\s*章[ \t\u3000:：·、—-]*")
 _TITLE_LINE = re.compile(r"\s*#{1,6}[ \t][^\n]*(\n\s*|$)")
 _ONLY_TITLE = re.compile(r"\s*(#[^\n]*)?\s*")  # 到现在只出了标题那一行，还没到正文
 _SENTENCE_ENDS = tuple("。！？…”」』")
@@ -191,7 +192,7 @@ class _Draft:
         if self._order.mode == "continue":  # 直接接在已写的正文后面。说了不用写章名，还是写了的去掉
             return old["title"], old["body"] + _went_on(old["body"], self.raw)
         title, body = mdsections.parse_chapter_text(self.raw)
-        return old["title"] or title.strip(), body
+        return old["title"] or _no_number(title), body
 
     def save(self) -> None:
         """自动存盘，停止、出错时补存。"""
@@ -318,6 +319,11 @@ def _add_people(desk: Desk, body: str) -> list[str]:
 # ---- 章名 ----
 
 
+def _no_number(title: str) -> str:
+    """去掉 AI 写在章名前面的「第三章」：第几章由软件写，跟着先后变。只写了这几个字的就是没起名。"""
+    return _NUMBER.sub("", title, count=1).strip() if _NUMBER.match(title) else title.strip()
+
+
 def _new_title(desk: Desk, order: Order, body: str) -> str:
     """没有章名、模型也没写时补一个；起不成、被叫停就用“第 N 章”。失败只记日志，不能让写好的章变成“写章出错”。"""
     title = ""
@@ -338,6 +344,7 @@ def _ask_title(model: BaseChatModel, story: str, body: str) -> str:
     def parse(reply: str) -> str:
         lines = reply.strip().splitlines()
         title = lines[0].strip().lstrip("#").strip(" \t\"'“”‘’《》「」『』。.") if lines else ""
+        title = _no_number(title)
         return title if len(title) <= _TITLE_MAX else ""
 
     return ask(model, "chapter_title", user, parse, block=BLOCK)

@@ -29,7 +29,7 @@ from novel_platform.storage import (
     setting_view,
     timeline,
 )
-from novel_platform.storage.models import Chapter, Character, Entry, EntryRule, PersonItem
+from novel_platform.storage.models import Chapter, Character, Entry, EntryRule, PersonItem, SettingChange
 from novel_platform.storage.setting_fields import PENDING, REJECTED, Name
 from novel_platform.world import library
 
@@ -352,6 +352,15 @@ def refuse_if_written(s: Session) -> None:
     """开始写正文以后，世界的底子就锁住了。"""
     if s.scalar(select(Chapter.id).where(Chapter.status != chapterstore.PLANNED).limit(1)):
         raise Locked("已经开始写正文，不能再换模板或融合。可以直接改各类里的条目。")
+
+
+def waiting_ids(s: Session, what: tuple[type, ...]) -> list[str]:
+    """what 里等作者点头的每一样，和它们没点头的变化。"""
+    rows = [i for model in what for i in s.scalars(select(model.id).where(model.state == PENDING))]
+    owner = SettingChange.person_id if Character in what else SettingChange.entry_id
+    part = SettingChange.item_id if Character in what else SettingChange.rule_id
+    mine = owner.is_not(None) | part.is_not(None)
+    return [*rows, *s.scalars(select(SettingChange.id).where(SettingChange.state == PENDING, mine))]
 
 
 def waiting(s: Session, what: tuple[type, ...]) -> bool:

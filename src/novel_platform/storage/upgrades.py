@@ -34,5 +34,13 @@ def _add_reviews(conn: sqlite3.Connection) -> None:
     )
 
 
+def _add_page_edits(conn: sqlite3.Connection) -> None:
+    """33 → 34：多一张「作者在页面上改过什么、AI 读了没有」的表。只建新表，以前的改动不补，也照样能撤。"""
+    conn.execute(
+        "CREATE TABLE page_edits (change_id TEXT NOT NULL, kind TEXT NOT NULL, about TEXT NOT NULL, "
+        "read_at TEXT NOT NULL, batch TEXT NOT NULL, PRIMARY KEY (change_id))"
+    )
+
+
 # STEPS[n] 从 db.BASE_VERSION + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记
-STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews]
+STEPS: list[Callable[[sqlite3.Connection], None]] = [_add_reviews, _add_page_edits]

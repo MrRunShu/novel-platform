@@ -26,13 +26,14 @@ from novel_platform.storage import (
     changelog,
     drafts,
     novels,
+    page_edits,
     refs,
     restore,
     route,
     timeline,
     transcript,
 )
-from novel_platform.storage.changelog import TURN, UNDO, Change
+from novel_platform.storage.changelog import TURN, UNDO, ByHand, Change
 from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import ChangeRecord, ChatSession
 
@@ -56,33 +57,44 @@ def recording(
     summary: str = "",
     target: str = "",
     detached: bool = False,
+    by_hand: ByHand | None = None,
 ) -> Iterator[Change]:
     """里面的写入算一次改动。给出 Change：id 是以后撤它用的编号；summary、target 可以在里面再填。
     里面什么都没写就不留记录。里面抛异常时已经写进去的照样记着，能撤。
 
     外面已经开着一次改动时并进那一次（给出的 id 就是外面那次的，summary、target 归外面定）；在聊天的一句话里，这次改动算在那句话头上，退回那句话就一起退。
-    detached：不并进去，也不算在任何一句话头上，聊天退回不动它。推演用这个。"""
+    detached：不并进去，也不算在任何一句话头上，聊天退回不动它。推演用这个。
+    by_hand：作者在页面上直接动手的，写明哪一种，记进「最近的改动」（见 page_edits）；不给就是不算。
+    只有页面的写入口给它，聊天的工具一律不给：页面上点的「删除」也可能记在某个对话头上（trace.AI_ROUTES），不能拿有没有句子来分。"""
     authors.check_who(who)
     outer = changelog.current()
     if outer is not None and outer.kind != TURN and not detached:
-        yield replace(outer)  # 给一份抄本：里面填的 summary、target 不算数
+        yield replace(outer, by_hand=by_hand)  # 给一份抄本：里面填的 summary、target 不算数，算不算页面上改的也归外面定
         return
     session_id = turn_id = ""
     if outer is not None and not detached:
         session_id, turn_id = outer.session_id, outer.turn_id
     change = Change(kind=kind, who=who, summary=summary, target=target, session_id=session_id, turn_id=turn_id)
+    change.by_hand = by_hand
     with _writing(root, novel_id, change):
         yield change
 
 
 @contextmanager
 def editing(
-    root: Path, novel_id: str, *, by_author: bool, summary: str = "", target: str = ""
+    root: Path,
+    novel_id: str,
+    *,
+    by_author: bool,
+    summary: str = "",
+    target: str = "",
+    by_hand: ByHand | None = None,
 ) -> Iterator[tuple[Session, Change]]:
     """改设定、改书名流派的写入口，页面和聊天都走它：给出一个事务和这次改动。
-    by_author：作者在页面上改的、在聊天里让 AI 改的都算他改的；只有 AI 自己的主意不是。"""
+    by_author：作者在页面上改的、在聊天里让 AI 改的都算他改的；只有 AI 自己的主意不是。by_hand 见 recording。"""
+    who = "user" if by_author else "ai"
     with (
-        recording(root, novel_id, who="user" if by_author else "ai", summary=summary, target=target) as change,
+        recording(root, novel_id, who=who, summary=summary, target=target, by_hand=by_hand) as change,
         novels.session(root, novel_id) as s,
     ):
         changelog.ensure_row(novels.raw_connection(s))  # 写的和原来一样时也留一行：给出去的 id 总要找得到
@@ -119,9 +131,14 @@ def _writing(root: Path, novel_id: str, change: Change) -> Iterator[None]:
             with suppress(NotFound), novels.session(root, novel_id) as s:  # 书在这期间被删了，没有可记的地方
                 values = {"summary": change.summary, "target": change.target}
                 s.execute(update(ChangeRecord).where(ChangeRecord.id == change.id).values(values))
+        if change.by_hand:
+            with suppress(NotFound), novels.session(root, novel_id) as s:
+                page_edits.add(s, change.id, change.by_hand)
 
 
-def apply_write(root: Path, novel_id: str, ref: str, new_text: str, who: str, *, summary: str = "") -> str:
+def apply_write(
+    root: Path, novel_id: str, ref: str, new_text: str, who: str, *, summary: str = "", by_hand: ByHand | None = None
+) -> str:
     """把一样东西的全文换成 new_text，算一次改动，返回它的 id。ref 和 who 先校验，非法时一个字也不写。"""
     refs.parse_ref(ref)
     authors.check_who(who)
@@ -129,7 +146,7 @@ def apply_write(root: Path, novel_id: str, ref: str, new_text: str, who: str, *,
         exists = refs.ref_exists(root, novel_id, ref)
         old = refs.read_ref(root, novel_id, ref) if exists else ""
         summary = summary or f"{'修改' if exists else '新建'}了 {ref}"
-        with recording(root, novel_id, who=who, summary=summary, target=ref) as change:
+        with recording(root, novel_id, who=who, summary=summary, target=ref, by_hand=by_hand) as change:
             refs.write_ref(root, novel_id, ref, new_text, by_author=who == "user")
             # 写入会规整文本（卡正文去首尾空白等），标作者要按实际存下的内容
             written = refs.read_ref(root, novel_id, ref)
@@ -161,6 +178,36 @@ def undo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) ->
     路线图上的步要从后往前撤：这次加的步后来被另一次改动拿掉了，先撤那一次；恢复反过来。
     撤不了的（主要改的那样东西已经删了、还被别处用着、放不回去）报 InvalidInput，说清原因。"""
     return _reverse(root, novel_id, change_id, confirm, back=False)
+
+
+def undo_together(
+    root: Path, novel_id: str, change_ids: list[str], *, confirm: bool = False, look: bool = False
+) -> dict | None:
+    """几次改动一起撤，要么都撤、要么一格不动；change_ids 新的在前，返回值同 undo。
+    要先问的，问的是全部几次的。look 是只看看会不会问：同 would_ask，不用问、撤不了都是 None，什么都不动。"""
+    lost, kept, left = [], [], []
+    try:
+        with novels.session_with_files(root, novel_id):
+            for change_id in change_ids:
+                made = _reverse(root, novel_id, change_id, confirm, back=False)
+                lost, kept = [*lost, *made["lost"]], [*kept, *made["kept"]]
+                if not made["done"]:  # 接着往前撤，才知道还有没有别的要问；最后整个退回
+                    made = _reverse(root, novel_id, change_id, True, back=False)
+                left += made.get("draft_left", [])
+            if look or (not confirm and (lost or kept)):
+                raise _Fine
+    except _Fine:
+        return {"done": False, "lost": _once(lost), "kept": _once(kept)} if lost or kept else None
+    except InvalidInput:
+        if look:
+            return None
+        raise
+    return {"done": True, "lost": [], "kept": _once(kept), **({"draft_left": left} if left else {})}
+
+
+def _once(items: list[dict]) -> list[dict]:
+    """几次都碰到的同一处只说一遍。"""
+    return [x for n, x in enumerate(items) if x not in items[:n]]
 
 
 def would_ask(root: Path, novel_id: str, change_id: str, *, back: bool = False) -> dict | None:

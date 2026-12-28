@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from novel_platform.storage import (
     issues,
     mdsections,
     novels,
+    page_edits,
     paragraphs,
     pending,
     refs,
@@ -39,11 +41,12 @@ from novel_platform.storage import (
     tiers,
 )
 from novel_platform.storage import jobs as job_store
+from novel_platform.storage.changelog import ByHand
 from novel_platform.storage.models import Card, Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
 from novel_platform.world.blend import READY
-from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH
+from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH, to_go_through
 from novel_platform.writing import ending, mismatch, reviewing, rework, route_ideas, write_chapter
 from novel_platform.writing.draft import GO_ON, UNFINISHED
 
@@ -110,6 +113,9 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
         raise Conflict(_GONE) from exc  # 另一个窗口刚抢先答了
     if reply.key == REVISE:  # 这一件还没定，不留「已处理」
         return done
+    if item.get("review") and kind != "job":
+        with now.session() as s:
+            page_edits.decide(s, uuid.uuid4().hex, ids.make_ref(page_edits.REVIEW, item["review"]))
     after, said = done.pop("after", None), done.pop("said", None) or _said(item, reply)
     told = {"title": _recorded(now, item), "answer": said, "link": item.get("link"), **done}
     told["declined"] = reply.key == "no"
@@ -215,9 +221,9 @@ class _Now:
     def session(self):
         return novels.session(self.service.root, self.novel_id)
 
-    def deciding(self, summary: str):
+    def deciding(self, summary: str, by_hand: ByHand | None = None):
         """作者点头或不要，算他的一次改动。"""
-        return changes.recording(self.service.root, self.novel_id, who="user", summary=summary)
+        return changes.recording(self.service.root, self.novel_id, who="user", summary=summary, by_hand=by_hand)
 
 
 def _item(item_id: str, kind: str, card_type: str, label: str, title: str, *, card_id: str = "", **more) -> dict:
@@ -580,6 +586,7 @@ def _waiting(now: _Now) -> Iterator[dict]:
     with now.session() as s:
         in_push = {x for run_id in now.pushing.values() for x in deduction.row(s, run_id).progress.get("lines", [])}
         found = [x for x in pending.waiting(s) if x["card_id"] not in now.pushing and x["id"] not in in_push]
+        slowly = to_go_through(s) if found else set()
     if _opening_goes_on(now):  # 开书最后会问「整套这样定可以吗」，走到那之前不先一条条摆出来
         found = [x for x in found if x["card_id"]]
     for card_id in dict.fromkeys(x["card_id"] for x in found):
@@ -590,10 +597,17 @@ def _waiting(now: _Now) -> Iterator[dict]:
             "groups": _grouped(mine),
             "yes": "采纳",
             "talk": True,
+            # 有他说过要逐条确认的：别主动摆出来让他一点就全收下
+            "one_by_one": any(i in slowly for x in mine for i in x["id"].partition(".")[0].split("+")),
         }
         mark = _mark([(x["id"], x["text"]) for x in mine])
         what = "改动" if all(x["revised"] for x in mine) else "新内容"
         yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样{what}，采纳吗？", **more)
+
+
+def opening_goes_on(service: "Service", novel_id: str) -> bool:
+    """开书自己会接着往下问、往下做。"""
+    return _opening_goes_on(_Now(service, novel_id))
 
 
 def _opening_goes_on(now: _Now) -> bool:
@@ -614,7 +628,8 @@ def _tell_waiting(now: _Now, item: dict, reply: Reply) -> dict:
         [x for x in listed if x not in [*chosen, *reply.held]] if taken else chosen
     )  # 没勾的就是不要，不再问第二遍
     after = _still_told(pending.written_on(now.service.root, now.novel_id, refused))
-    with now.deciding(f"{'采纳了' if taken else '没要'} {len(chosen)} 样新内容") as change:
+    by_hand = page_edits.decided(page_edits.SETTINGS)
+    with now.deciding(f"{'采纳了' if taken else '没要'} {len(chosen)} 样新内容", by_hand) as change:
         if taken:
             pending.decide(now.service.root, now.novel_id, "accept", chosen)
         pending.decide(now.service.root, now.novel_id, "reject", refused)

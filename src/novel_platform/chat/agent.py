@@ -9,6 +9,7 @@
 聊天内容不进写作输入：写章、起草的输入从库里拼，不读这里的消息；要起草时他那句话由程序带过去（见 work_tools）。
 
 事件 {'event': 名, 'data': {...}}：
+  notice {uuid, why, count, text, review_id}（不是作者说的话，是程序为他刚做的事请 AI 回一次，只在最前面）；
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；
   proposed {points}（提了要作者点头的东西：刷新待处理）；
   started {job_id, kind, label}（一件大活开始了，进度从后台活的事件流看）；
@@ -40,8 +41,9 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import ValidationError
 
 from novel_platform import inbox
-from novel_platform.chat import compress, loop, memory, todo
+from novel_platform.chat import compress, loop, memory, notices, todo
 from novel_platform.chat import page as pages
+from novel_platform.chat.notices import Notice
 from novel_platform.chat.page import Page
 from novel_platform.chat.reports import chapter_row, report_of
 from novel_platform.chat.running import RunningReply
@@ -55,7 +57,18 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.stopping import Stopped, stop_on
-from novel_platform.storage import activity, card_names, changes, chat_sessions, drafts, novels, refs, transcript, turns
+from novel_platform.storage import (
+    activity,
+    card_names,
+    changes,
+    chat_sessions,
+    drafts,
+    novels,
+    page_edits,
+    refs,
+    transcript,
+    turns,
+)
 from novel_platform.userskills import chosen
 from novel_platform.userskills.offer import Offer
 from novel_platform.writing import reviewing
@@ -80,6 +93,7 @@ _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，
 _LET_GO_SECONDS = 2.0  # 审核停下以后，最多再等这么久它放手
 _STALE_CARD = "这张卡已经过时了（在别处答过，或换了新的卡），请看现在的这一张"
 
+_CARRIED = "edits"  # 记在作者那句话（或回答）上：随它带去了哪几处最近的改动
 _log = logging.getLogger(__name__)
 
 
@@ -91,6 +105,7 @@ class _Said:
     picked: Optional[tuple[str, str]] = None  # 选中的对象 (ref, 内容)
     quote: Optional[tuple[str, str]] = None  # 引用的一段 (ref, 原文)
     notes: tuple[tuple[str, str], ...] = ()  # 补充说明 (标签, 说明)
+    notice: Optional[Notice] = None  # 不是他说的话，是程序为他刚做的事请 AI 回一次
 
     @property
     def text(self) -> str:
@@ -269,7 +284,12 @@ class ChatManager:
         """程序先把这句话过一遍，再把这一轮要带的东西拼进去，原地改 said.message（停止时记下的也是改过的这一份）。
         存进记忆后不再变：之后每次请求都是这一次原样在后面接新内容。"""
         last_reply = next((m.text for m in reversed(earlier) if isinstance(m, AIMessage) and m.text.strip()), "")
-        to_do = todo.before_reply(self._service, novel_id, page, said.text, last_reply)
+        if said.notice:  # 他没有说话：不能拿去当他对哪一问的回答
+            to_do = said.notice.todo
+        else:
+            to_do = todo.before_reply(self._service, novel_id, page, said.text, last_reply)
+        edits, carried = self._carried(novel_id)
+        beside = [said.notice.beside] if said.notice else []
         waiting = inbox.listing(self._service, novel_id)
         had = memory.materials(earlier)
         now = pages.material(self._service, novel_id, page, waiting)
@@ -284,12 +304,13 @@ class ChatManager:
             to_do = f"{to_do}\n{question}" if to_do else todo.HEAD + question
         content = context.chat_input(
             where=pages.where(self._service, novel_id, page, waiting),
-            blocks=list(shown.values()),
+            blocks=[*shown.values(), *beside],
             picked=said.picked,
             quote=said.quote,
             notes=said.notes,
             since=list(filter(None, map(_happened, self._named(novel_id, since)))),
-            text=said.text,
+            edits=edits,
+            text="" if said.notice else said.text,
             todo=to_do,
         )
         reply.before_model()  # 期间作者点了停止：不改，停止记下的是原样的这句话
@@ -300,6 +321,7 @@ class ChatManager:
             "material": fresh,
             "changed_only": [k for k in fresh if shown[k] != fresh[k]],
             "told": [x["uuid"] for x in held],
+            _CARRIED: carried,
         }
 
     def _window(
@@ -419,21 +441,34 @@ class ChatManager:
         }
         before = transcript.branch(root, novel_id, session_id)
         earlier = memory.messages_of(before.messages)
+        said = (turn.text, turn.quote[1] if turn.quote else "") if isinstance(turn, _Said) else (turn.message.text, "")
+        notice = turn.notice if isinstance(turn, _Said) else None
         if isinstance(turn, _Answer):
+            edits, carried = self._carried(novel_id)
+            if edits:
+                turn.message.content = f"{turn.message.text}\n\n{edits}"
+                turn.message.additional_kwargs[_CARRIED] = carried
             record(turn.message)
             yield from turn.message.artifact
         elif all(m.id != turn.message.id for m in earlier):  # 重试时那句话已经在记忆里，照原样接着
             with self._his_words_first(novel_id, session_id) as held:
                 self._compose(novel_id, page, turn, earlier, before.records, held, reply)
                 record(turn.message)
+        if notice:
+            yield _event("notice", uuid=turn.message.id, **notice.shown)
+        heard = False  # AI 这一轮回过了没有
 
         def record_reply(message) -> None:
+            nonlocal heard
             if isinstance(message, AIMessage):
                 message.additional_kwargs["spent"] = now.spent()
             record(message)
+            if isinstance(message, AIMessage) and not heard and not reply.dead:
+                heard = True
+                self._read(novel_id, turn.message.id, history())
 
-        said = (turn.text, turn.quote[1] if turn.quote else "") if isinstance(turn, _Said) else (turn.message.text, "")
-        off = off_note(self._service.skills, said[0])
+        words = "" if notice else said[0]
+        off = off_note(self._service.skills, words)
 
         def skills() -> str:
             return context.joined(offer.section(), also_note(self._service.skills), off)
@@ -442,7 +477,17 @@ class ChatManager:
             yield from loop.run(
                 model,
                 build_tools(
-                    ToolContext(self._service, novel_id, page, *said, may_act=reply.start_tool, seen=seen, offer=offer)
+                    ToolContext(
+                        self._service,
+                        novel_id,
+                        page,
+                        words,
+                        said[1],
+                        may_act=reply.start_tool,
+                        seen=seen,
+                        offer=offer,
+                        only_propose=notice is not None,
+                    )
                 ),
                 load_prompt(_PROMPT),
                 history=history,
@@ -452,6 +497,23 @@ class ChatManager:
                 config=config,
             )
         )
+
+    def _carried(self, novel_id: str) -> tuple[str, list[str]]:
+        """见 notices.carried。写不出来就这一次不带，照样回他的话。"""
+        try:
+            return notices.carried(self._service, novel_id)
+        except Exception:
+            _log.warning("没写成他最近改了什么", exc_info=True)
+            return "", []
+
+    def _read(self, novel_id: str, turn_id: str, messages: list) -> None:
+        """AI 真的回了：随这句话（重试时是记过的那一句）带去的改动算读过。记不成就当没读，不连累这次回复。"""
+        try:
+            sent = next(m for m in messages if m.id == turn_id).additional_kwargs.get(_CARRIED, [])
+            if sent and page_edits.mark_read(self._service.root, novel_id, sent, turn_id):
+                self._service.jobs.feed(novel_id).publish("edits", {})
+        except Exception:
+            _log.warning("没记成 AI 读到了哪些改动", exc_info=True)
 
     def _drafts(self, novel_id: str) -> frozenset[str]:
         with novels.session(self._service.root, novel_id) as s:
@@ -565,6 +627,35 @@ class ChatManager:
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         return self._start(novel_id, page, session, said, name_from=None if session["title"] else text)
 
+    def respond(
+        self, novel_id: str, session_id: str, page_scope: str, why: str, review_id: str = ""
+    ) -> Iterator[dict] | None:
+        """作者在页面上做完一件事，AI 主动回他一次（见 notices），事件流同 send，最前面多一个 notice。没有可说的是 None。
+        正在回话、有大活在跑、停着一张问题卡时是 Conflict：不替他把那张卡当成不答。
+        上一次没回成、他又点的，接着原来那一行，不再记一条。"""
+        session, page = self._check_session(novel_id, session_id), self._page(novel_id, page_scope)
+        if why not in notices.WHY:
+            raise InvalidInput("没有这种要回的事")
+        prefix = self._thread_id(novel_id, "")
+        with self._lock:
+            talking = any(x.startswith(prefix) for x in self._busy)
+        if talking or self._service.jobs.running(novel_id):
+            raise Conflict("正在忙别的，等它做完再说")
+        recorded = memory.messages_of(self._recorded(novel_id, session_id))
+        if self._waiting_card(self._recorded(novel_id, session_id)):
+            raise Conflict("正有一件事在问他，等他答了再说")
+        notice = notices.look(self._service, novel_id, why, review_id)
+        if notice is None:
+            return None
+        chat = {"text": notice.text, "quote": None, "modifier": None, "notice": notice.shown}
+        message = HumanMessage(notice.text, additional_kwargs={"chat": chat}, id=str(uuid.uuid4()))
+        last = recorded[-1] if recorded else None
+        again = last is not None and transcript.notice_of(last) == notice.shown  # 同样的话上次说过，没回成
+        if again and set(self._carried(novel_id)[1]) == set(last.additional_kwargs.get(_CARRIED, [])):
+            message.id = last.id
+        chat_sessions.touch(self._service.root, novel_id, session_id)
+        return self._start(novel_id, page, session, _Said(message, notice=notice))
+
     def _said(self, novel_id: str, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]) -> _Said:
         """作者原话、引用、选中的对象记在 additional_kwargs 里给 history 用。"""
         if not isinstance(text, str) or not text.strip():
@@ -651,7 +742,7 @@ class ChatManager:
     def history(self, novel_id: str, session_id: str) -> dict:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要,
         'used_tokens': 大约占着多少 token 的上下文}。
-        消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}。
+        消息四种：{'role': 'user', text, quote, modifier}、{'role': 'notice', uuid, why, count, text, review_id}（程序请 AI 回一次的那一行）、{'role': 'assistant', text}、{'role': 'event', event, data}。
         会话文件有读不出的行时多一项 unreadable_lines: 几行。
         能撤的那一行 data 里有 change_id，撤掉了的带 undone；记录太早、已经清掉的不带 change_id。"""
         self._check_session(novel_id, session_id)
@@ -731,10 +822,16 @@ class ChatManager:
                     session_id,
                     turn_id,
                     shared_with=others,
-                    undo=lambda turn_ids, shared: turns.rewind(root, novel_id, turn_ids, shared),
+                    undo=lambda turn_ids, shared: self._forget(novel_id, turn_ids, shared),
                 )
         finally:
             self._release(thread_id, claim)
+
+    def _forget(self, novel_id: str, turn_ids: set[str], shared: set[str]) -> list[dict]:
+        kept = turns.rewind(self._service.root, novel_id, turn_ids, shared)
+        with novels.session(self._service.root, novel_id) as s:
+            page_edits.forget_reading(s, turn_ids)
+        return kept
 
     @contextmanager
     def _reviews_paused(self, novel_id: str) -> Iterator[None]:

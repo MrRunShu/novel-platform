@@ -53,7 +53,7 @@ from novel_platform.storage import (
 )
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import han_count
-from novel_platform.writing.draft import UNFINISHED
+from novel_platform.writing.draft import UNFINISHED, _no_number
 
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
@@ -219,6 +219,18 @@ def test_input_is_the_chapter_bundle_and_nothing_else(tmp_path):
     assert "两人相遇" not in user and "罗兰离开村子" not in user and "任务2" not in user
     assert "必需项" not in user and "本轮问答" not in user and "## 上一章" not in user  # 全书第一章没有上一章
     assert fake.calls[1][0] == llm.load_prompt("chapter_update")
+
+
+def test_chapter_number_in_title_is_dropped():
+    """第几章由软件写，AI 写在章名里的去掉；章名里正好带「章」字的不动。"""
+    kept = {
+        "第三章 半张饼": "半张饼",
+        "第12章：半张饼": "半张饼",
+        "第三章": "",
+        "半张饼": "半张饼",
+        "第三张饼": "第三张饼",
+    }
+    assert {x: _no_number(x) for x in kept} == kept
 
 
 def test_title_line_split_across_chunks(tmp_path):

@@ -22,6 +22,7 @@ from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.usage import estimate_tokens, head, length_for
 from novel_platform.stopping import Stopped
+from novel_platform.storage import transcript
 
 KEEP_SHARE = 3 / 8  # 压缩后原样留下的最近几轮，占「压完对话该有多长」的多少
 _SUMMARY_SHARE, _SUMMARY_MIN, _SUMMARY_MAX = 10, 2000, 8000  # 摘要最多写原文的几分之一，以及上下限（字）
@@ -42,7 +43,9 @@ def _transcript(messages: list) -> str:
     """给总结模型看的一段文字：作者原话（不带每轮附上的素材）、AI 的话、做过什么。"""
     lines = []
     for m in messages:
-        if isinstance(m, HumanMessage):
+        if notice := transcript.notice_of(m):
+            lines.append(f"（程序记下的）{notice['text']}")
+        elif isinstance(m, HumanMessage):
             lines.append(f"作者：{m.additional_kwargs.get('chat', {}).get('text') or m.text}")
         elif isinstance(m, AIMessage):
             if m.text.strip():

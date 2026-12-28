@@ -2,17 +2,19 @@
 
 谁能看到什么，只在这个文件里定：
 
-| | 页面 AUTHOR | 规划推演 PLAN | 检查 CHECK | 写章 WRITE |
-|---|---|---|---|---|
-| 以后的打算 | 有 | 有 | 没有 | 没有 |
-| 备用的 | 有，标 spare | 没有 | 没有 | 没有 |
-| AI 新写、没点头的条目、人物、小规则 | 有，标 pending | 同左 | 写完的章里出场的才有 | 同左 |
-| AI 改过、没点头的 | 改之后的，标 pending | 同左 | 改之前的 | 改之前的 |
-| 没点头的变化 | 单列在 proposals | 写进了写完的章、或开场就有的，单列在 proposed | 写进了写完的章的，单列在 proposed | 写进了写完的章的，先当真 |
-| 那时还没有的东西、之后的变化 | 没有 | 没有 | 没有 | 没有 |
-| 已经结束的状态、没有了的小规则 | 有，标 ended | 没有 | 没有 | 没有 |
-| 「秘密与留白」一类、人物的「秘密」一栏 | 有 | 有 | 有 | 没有，名单里也没有 |
-| 拒绝过的 | 没有（见 setting_edit.rejected） | 没有 | 没有 | 没有 |
+| | 页面 AUTHOR | 聊天 TALK | 规划推演 PLAN | 检查 CHECK | 写章 WRITE |
+|---|---|---|---|---|---|
+| 以后的打算 | 有 | 有 | 有 | 没有 | 没有 |
+| 备用的 | 有，标 spare | 没有 | 没有 | 没有 | 没有 |
+| AI 新写、没点头的条目、人物、小规则 | 有，标 pending | 同左 | 推演自己带出来的、写完的章里出场的才有 | 写完的章里出场的才有 | 同左 |
+| AI 改过、没点头的 | 改之后的，标 pending | 同左 | 改之前的 | 改之前的 | 改之前的 |
+| 没点头的变化 | 单列在 proposals | 写进了写完的章、或开场就有的，单列在 proposed | 写进了写完的章的、推演自己带出来的，单列在 proposed | 写进了写完的章的，单列在 proposed | 写进了写完的章的，先当真 |
+| 那时还没有的东西、之后的变化 | 没有 | 没有 | 没有 | 没有 | 没有 |
+| 已经结束的状态、没有了的小规则 | 有，标 ended | 没有 | 没有 | 没有 | 没有 |
+| 「秘密与留白」一类、人物的「秘密」一栏 | 有 | 有 | 有 | 有 | 没有，名单里也没有 |
+| 拒绝过的 | 没有（见 setting_edit.rejected） | 没有 | 没有 | 没有 | 没有 |
+
+规划不拿没点头的当真：他要是不要，照着它定的阶段、写的步就都错了。推演自己带出来的例外，后面的步靠着它。
 
 现在的样子只由点过头的变化算出来；只有写章例外：正文已经写出来的，作者还没来得及看，后面几章也得接着它写，
 作者不要了再撤（见 stage_end）。写章要知道的（哪一章揭开什么、什么事不解释），由规划写进那一章的那段话，不从这里给。
@@ -34,10 +36,11 @@ from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Book, Character, Entry, EntryRule, Kind, PersonItem, SettingChange
 from novel_platform.storage.timeline import LATEST, Moment, Timeline, after_chapter
 
-AUTHOR, PLAN, CHECK, WRITE = "author", "plan", "check", "write"
+AUTHOR, TALK, PLAN, CHECK, WRITE = "author", "talk", "plan", "check", "write"
 # 行上的格子，哪几格不给他看。备用的本来就只有页面看得到，所以 spare 这一格也只给页面
 _HIDDEN_CELLS = {
     AUTHOR: set(),
+    TALK: {"spare", "change_note"},
     PLAN: {"spare", "change_note"},
     CHECK: {"spare", "change_note", "later"},
     WRITE: {"spare", "change_note", "later", "hinders", "secret"},
@@ -57,7 +60,7 @@ class Settings:
       关系没有 name、note、unit、link，多一个 to
     systems  力量体系，形状见 abilities.System，另有 ref
     指着别的东西的（links、main、others、to、link）都是 {ref, name}。
-    PLAN、CHECK 看到的条目、人物、小规则、一项，有没点头的变化时多一个 proposed: [{chapter_no, title, said}]：
+    TALK、PLAN、CHECK 看到的条目、人物、小规则、一项，有没点头的变化时多一个 proposed: [{chapter_no, title, said}]：
     第几章（0 是开场）把哪一栏写成了什么。AUTHOR 看到的另有 prev、source、from_step、template_id，和 _for_author 里的几样。
     """
 
@@ -97,7 +100,7 @@ def _columns(model):
 def read(
     s: Session, who: str, moment: Moment, items_of: list[str] | None = None, *, hide: Collection[str] = ()
 ) -> Settings:
-    """who 是 AUTHOR、PLAN、CHECK、WRITE；moment 是 timeline 的 OPENING、before_chapter(章)、after_chapter(章)，
+    """who 是 AUTHOR、TALK、PLAN、CHECK、WRITE；moment 是 timeline 的 OPENING、before_chapter(章)、after_chapter(章)，
     页面另可用 LATEST（不截断）。写第 N 章用 before_chapter：那一章才出场的人和东西看得到，那一章里的变化还没发生。
     items_of 是要看哪几个人物的能力、状态、资源、关系（引用），其余人物的 items 是空的；不给是全部。书写长了，变化大半都在这里，
     只要名单、只要几个人的就别全读。hide 是另外要瞒住的几样（引用），当成没有，别处提到它的名字也去掉。"""
@@ -125,7 +128,13 @@ class _Reading:
     def __init__(self, s: Session, who: str, moment: Moment, order: Timeline, said, items, hide=()) -> None:
         """said、items 是要读哪些变化、人物的哪些项的查询。"""
         self.s, self.who, self.moment, self.order, self.items, self.hide = s, who, moment, order, items, hide
+        self.deduced = self._deduced() if who == PLAN else set()
         self._sort_changes(said)
+
+    def _deduced(self) -> set[str]:
+        """推演自己带出来的条目、人物、人物的一项的 id。"""
+        found = (select(m.id).where(m.from_step != "") for m in (Entry, Character, PersonItem))
+        return {i for rows in found for i in self.s.scalars(rows)}
 
     def _sort_changes(self, said) -> None:
         until = self.order.until(self.moment)
@@ -153,10 +162,10 @@ class _Reading:
                 self.waiting[_owner_id(change)].append(change)
 
     def _told(self, change: SettingChange, at: tuple) -> bool:
-        """没点头的变化要不要告诉规划和检查：正文已经写出来的都要；开场就有的只告诉规划。"""
-        if self.who == PLAN and change.place == setting_changes.OPENING:
-            return True
-        return self.who in (PLAN, CHECK) and at in self.order.written
+        """没点头的变化要不要告诉聊天、规划和检查：正文已经写出来的都要；开场就有的告诉聊天，规划只看推演自己带出来的。"""
+        if change.place == setting_changes.OPENING:
+            return self.who == TALK or _owner_id(change) in self.deduced
+        return self.who in (TALK, PLAN, CHECK) and at in self.order.written
 
     def settings(self) -> Settings:
         self.kinds = {k.id: k for k in self.s.scalars(select(Kind))}
@@ -195,15 +204,15 @@ class _Reading:
         self.systems = [{"ref": ref, "kind": "力量体系", **self._system(x)} for ref, x in stored.items()]
 
     def _visible(self, statement) -> list[tuple[Entry | Character, dict]]:
-        """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，写章和检查看到的是改之前的；
-        AI 新写的他们看不到，除非正文里已经出场了。"""
+        """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，规划、写章和检查看到的是改之前的；
+        AI 新写的他们看不到，除非正文里已经出场了，或（规划）是推演自己带出来的。"""
         out = []
         for row in self.s.scalars(statement):
             cells = {field: getattr(row, field) for field in fields.CELLS[type(row)].model_fields}
             if (
-                self.who in (WRITE, CHECK)
+                self.who in (PLAN, WRITE, CHECK)
                 and row.state == fields.PENDING
-                and not (row.prev is None and row.id in self.arrived)
+                and not (row.prev is None and (row.id in self.arrived or row.id in self.deduced))
             ):
                 cells = row.prev
             hidden = row.state == fields.REJECTED or row.id in self.unborn or cells is None
@@ -221,7 +230,7 @@ class _Reading:
         for field in shape.keys() - _HIDDEN_CELLS[self.who]:
             changes = self.changes[row.id, field]
             out[field] = self._shown(field, changes[-1].value if changes else cells[field])
-        if row.state and self.who in (AUTHOR, PLAN):
+        if row.state and (self.who in (AUTHOR, TALK) or self.who == PLAN and row.prev is None):
             out["pending"] = True
         if self.who == AUTHOR:
             out["revised"] = bool(row.state) and row.prev is not None  # 原来就有、AI 改过的：不要的话退回原样
@@ -255,8 +264,10 @@ class _Reading:
 
     def _entry(self, row: Entry, cells: dict, rules: list[EntryRule]) -> dict:
         texts = {r.id: r.text for r in rules}
-        if self.who in (WRITE, CHECK) and "rules" in cells:  # 改之前的样子里带着那时的小规则
+        if self.who in (PLAN, WRITE, CHECK) and "rules" in cells:  # 改之前的样子里带着那时的小规则
             texts = {r["id"]: r["text"] for r in cells["rules"] if r["state"] == "" and r["id"] not in self.unborn}
+        elif self.who == PLAN and not row.state:  # 他认过的条目上，AI 新加的小规则还没点头；跟着新条目一起来的看条目
+            texts = {r.id: r.text for r in rules if not r.state}
         pending = {r.id for r in rules if r.state}
         shown = [self._rule(rule_id, text, rule_id in pending) for rule_id, text in texts.items()]
         kind = {"kind_id": row.kind_id, "kind": self.kinds[row.kind_id].name}

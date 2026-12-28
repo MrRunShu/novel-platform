@@ -383,6 +383,7 @@ _AUTHOR = {
     ("POST", "/jobs/{job_id}/stop"),
     ("DELETE", "/jobs/{job_id}"),
     ("POST", "/changes/{change_id}/undo"),
+    ("POST", "/edits/{edit_id}/undo"),
     ("POST", "/changes/{change_id}/redo"),
     ("POST", "/lines"),
     ("PUT", "/lines/{line_id}"),
@@ -444,7 +445,7 @@ _AUTHOR = {
     *(("POST", "/stages/{stage_id}/" + x) for x in ("draft/accept", "repush")),
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
-_CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer")}
+_CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer", "/respond")}
 _PROVIDER = "/api/settings/providers/{provider}"
 # 和书的内容无关
 _UNRELATED = {

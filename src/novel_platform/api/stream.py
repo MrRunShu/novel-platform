@@ -1,9 +1,9 @@
 """聊天的流式路由：发话、回答（SSE）、停止和历史。校验都在 ChatManager 里。"""
 
 from collections.abc import Iterator
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, field_validator
 
@@ -94,6 +94,20 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, svc: Svc) -> Itera
     )
 
 
+class RespondIn(_PageIn):
+    """作者在页面上做完了哪件事；review_id 只有 review 要给。"""
+
+    why: Literal["requirements", "review", "settings"]
+    review_id: str = Field("", max_length=_REF_MAX)
+
+
+def _start_respond(novel_id: str, session_id: str, body: RespondIn, svc: Svc) -> Iterator[dict]:
+    events = svc.chat.respond(novel_id, session_id, body.page_scope, body.why, body.review_id)
+    if events is None:
+        raise HTTPException(204)  # 没有可说的：不开流，页面当没事
+    return events
+
+
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, svc: Svc) -> Iterator[dict]:
     return svc.chat.answer(novel_id, session_id, body.page_scope, card_id=body.id, key=body.key, text=body.text)
 
@@ -105,6 +119,12 @@ def send(events: Annotated[Iterator[dict], Depends(_start_chat)]):
 
 @router_chat.post("/answer", response_class=EventSourceResponse)
 def answer(events: Annotated[Iterator[dict], Depends(_start_answer)]):
+    yield from _relay(events)
+
+
+@router_chat.post("/respond", response_class=EventSourceResponse)
+def respond(events: Annotated[Iterator[dict], Depends(_start_respond)]):
+    """AI 就作者刚在页面上做的事主动回一次。没有可说的是 204；正在回话、有大活在跑、停着一张问题卡是 409。"""
     yield from _relay(events)
 
 

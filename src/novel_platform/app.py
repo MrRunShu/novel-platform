@@ -24,6 +24,7 @@ from novel_platform.api import books as api_books
 from novel_platform.api import chapter_plans as api_chapter_plans
 from novel_platform.api import chat_sessions as api_chat_sessions
 from novel_platform.api import deduce as api_deduce
+from novel_platform.api import edits as api_edits
 from novel_platform.api import inbox as api_inbox
 from novel_platform.api import jobs as api_jobs
 from novel_platform.api import lines as api_lines
@@ -163,6 +164,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_world.router)
     app.include_router(api_opening.router)
     app.include_router(api_meta.router)
+    app.include_router(api_edits.router)
     app.include_router(api_settings.router)
     app.include_router(api_storage.router)
     app.include_router(api_skills.router)

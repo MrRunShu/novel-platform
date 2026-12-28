@@ -120,7 +120,7 @@ def test_every_version_before_this_one_is_an_old_book(tmp_path, version):
         volumestore.list_volumes(tmp_path, OLD)
 
 
-def test_a_book_of_version_31_is_only_listed_and_a_new_one_is_version_33(tmp_path, client):
+def test_a_book_of_version_31_is_only_listed_and_a_new_one_is_version_34(tmp_path, client):
     folder = _old_book(tmp_path, 31)
     before = _files(folder)
     [listed] = client.get("/api/novels").json()
@@ -131,7 +131,7 @@ def test_a_book_of_version_31_is_only_listed_and_a_new_one_is_version_33(tmp_pat
 
     made = client.post("/api/novels", json={"title": "新书"}).json()["novel_id"]
     with db.session(tmp_path, made) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 33
+        assert s.scalar(text("SELECT version FROM schema_info")) == 34
 
 
 @pytest.mark.parametrize("content", [b"", b"garbage" * 999], ids=["empty", "broken"])

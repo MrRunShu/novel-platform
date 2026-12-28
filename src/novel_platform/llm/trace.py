@@ -78,6 +78,11 @@ def labels(role: str, tags: list[str]) -> dict:
     return {_ROLE_KEY: role, _BLOCK_KEY: block_of(tags)}
 
 
+def role_of(metadata: dict | None) -> str:
+    """这次调用是哪个角色（提示词名）；没写是空串。"""
+    return (metadata or {}).get(_ROLE_KEY, "")
+
+
 def enabled() -> bool:
     return os.environ.get("NOVEL_TRACE", "1").strip().lower() not in ("0", "false", "off", "no")
 
@@ -290,7 +295,7 @@ def _who(metadata: dict | None) -> dict:
     return {
         "session": metadata.get(SESSION_KEY, "") or current_session(),
         "block": metadata.get(_BLOCK_KEY, ""),
-        "role": metadata.get(_ROLE_KEY, ""),
+        "role": role_of(metadata),
     }
 
 
