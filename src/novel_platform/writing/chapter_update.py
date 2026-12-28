@@ -97,7 +97,7 @@ def update_chapter(desk: Desk, chapter_id: str, dropped: list[str]) -> dict:
     )
     with desk.job.saving(), novels.session_with_files(desk.root, desk.novel_id):
         counts = _store(desk, chapter_id, body, result, names, planned, facts, scenes)
-        done = {"summary": _short(result["summary"]), "update_error": ""}
+        done = {"summary": context.clipped(result["summary"], chapterstore.CHAPTER_SUMMARY_MAX), "update_error": ""}
         chapterstore.update_chapter(*desk.at, chapter_id, done)
     return counts
 
@@ -119,14 +119,6 @@ def clear_if_gone(root: Path, novel_id: str, card_id: str, chapter_id: str) -> b
         s.flush()
         proposals.drop_proposals(s, [chapter_id], redo=True)
     return True
-
-
-def _short(summary: str) -> str:
-    """模型常守不住字数：超过上限就截到最近的句号，没有句号就硬截。"""
-    if len(summary) <= chapterstore.CHAPTER_SUMMARY_MAX:
-        return summary
-    cut = summary[: chapterstore.CHAPTER_SUMMARY_MAX]
-    return cut[: cut.rfind("。") + 1] or cut
 
 
 # ---- 给模型看的 ----

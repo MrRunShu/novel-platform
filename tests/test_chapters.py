@@ -22,6 +22,7 @@ from novel_platform.storage import (
     route,
 )
 from novel_platform.storage.models import Chapter, ChapterPlan
+from novel_platform.story_so_far import Recap
 from novel_platform.writing.bundle import Material
 
 CHAPTER = "# 模型起的名\n\n桥断了，他找到船家。"
@@ -219,7 +220,7 @@ def test_the_outliner_is_told_what_later_steps_lean_on_and_the_rules_of_the_worl
         "- 「枯井」：第 4 步要用，前面的步都没提到",
     ]
     assert "## 这个世界\n- 不能复活：死了就是死了。" in asked
-    got = Material(b.root, b.nid, b.card, b.rows()[0]["id"]).snapshot()
+    got = Material(b.root, b.nid, b.card, b.rows()[0]["id"], so_far=Recap()).snapshot()
     whole = "".join(x["text"] for x in got["sections"] if x["key"] != "roster")
     assert "不能复活" not in whole  # 名单上有它一句话，不给全文
 
@@ -475,7 +476,7 @@ def test_a_name_the_author_writes_into_the_outline_brings_its_setting_to_the_wri
     first = b.rows()[0]["id"]
 
     def text():
-        got = Material(b.root, b.nid, b.card, first)
+        got = Material(b.root, b.nid, b.card, first, so_far=Recap())
         return "\n".join(x["text"] for x in got.sections("settings"))
 
     assert "没有路灯的小镇" not in text()
@@ -600,7 +601,7 @@ def test_a_new_place_stays_hidden_until_the_chapter_that_names_it(tmp_path):
     first, second = (x["id"] for x in b.rows())
 
     def seen(chapter):
-        got = Material(b.root, b.nid, b.card, chapter).snapshot()
+        got = Material(b.root, b.nid, b.card, chapter, so_far=Recap()).snapshot()
         return "地下的河" in "".join(x["text"] for x in got["sections"]), [x["name"] for x in got["withheld"]]
 
     assert seen(first) == (False, ["暗河"]) and seen(second) == (True, [])
@@ -634,7 +635,7 @@ def test_the_writer_sees_things_as_they_were_before_this_chapter(tmp_path):
     chapterstore.write_chapter_partial(b.root, b.nid, b.card, "", "正文", chapter_id=first)
     chapterstore.finish_chapter(b.root, b.nid, b.card, first, "", "正文")
     builders.change(b.root, b.nid, hero.removeprefix("person:"), "资源", "断刀", first, value="拿在手里")
-    got = Material(b.root, b.nid, b.card, first).snapshot()
+    got = Material(b.root, b.nid, b.card, first, so_far=Recap()).snapshot()
     assert "断刀" not in "".join(x["text"] for x in got["sections"])
 
 

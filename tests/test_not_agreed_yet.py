@@ -55,7 +55,7 @@ def test_planning_and_writing_do_not_see_them_and_the_chat_does(tmp_path, nid):
     card = builders.card(tmp_path, nid)
     chapter = builders.planned_chapter(tmp_path, nid, card)
     told = {
-        "阶段卡": material.read(tmp_path, nid, card).text,
+        "阶段卡": material.read(tmp_path, nid, card, None).text,
         "推演": builders.do(tmp_path, nid, lambda s: world(s, timeline.before_card(card), before=[]).text),
         "写章": builders.do(
             tmp_path, nid, lambda s: setting_view.read(s, setting_view.WRITE, timeline.before_chapter(chapter)).text()
@@ -73,7 +73,7 @@ def test_what_he_took_of_a_new_person_is_seen_and_the_rest_is_not(tmp_path, nid)
     offered = {"intro", "identity"}
     builders.do(tmp_path, nid, lambda s: setting_edit.decide_cells(s, who, True, {"intro"}, offered))
     card = builders.card(tmp_path, nid)
-    text = material.read(tmp_path, nid, card).text
+    text = material.read(tmp_path, nid, card, None).text
     assert "撑船的人" in text and "渡口长大" not in text
 
 

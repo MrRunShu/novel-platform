@@ -27,6 +27,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
+from novel_platform.story_so_far import Recap
 from novel_platform.writing.check import HARD_LIMIT, LENGTH
 
 # 分段的标题
@@ -35,6 +36,7 @@ _TITLES = {
     "skill": "写作技巧",
     "settings": "相关设定",
     "roster": "其他设定（每样一句话）",
+    "so_far": "前情",
     "recalled": "前文里相关的原文",
     "previous": "上一章",
     "spec": "这次要写",
@@ -49,7 +51,7 @@ _TITLES = {
     "idea": "作者的要求",
 }
 
-_MOST_RECALLED = 10  # 一章最多攒几块前文，没实测过：给多了，写的人会忙着照应旧事
+_MOST_RECALLED = 14  # 一章最多攒几块前文，没实测过：给多了，写的人会忙着照应旧事
 _RECALLED_ENOUGH = "前文已经够了，不再给你搜。照手上有的想。"
 
 
@@ -65,12 +67,15 @@ class Material:
         thought: str = "",
         looked: list[dict] = (),
         recalled: list[recall.Passage] = (),
+        so_far: Recap | None = None,
     ) -> None:
         """idea 是作者这次的要求；thought、looked 是动笔前想好的打算、
-        那时查过全文的设定 [{ref, name}]；recalled 是那时搜到的前文。"""
+        那时查过全文的设定 [{ref, name}]；recalled 是那时搜到的前文。
+        so_far 是前面的剧情；不给的话只能要别的几段，要到它时报错，不悄悄漏掉。"""
         self._book, self._card_id = (root, novel_id), card_id
         self.idea, self.thought, self.looked = idea, thought, list(looked)
         self.recalled = list(recalled)
+        self._so_far = so_far
         self.chapter = chapterstore.read_card_chapter(root, novel_id, card_id, chapter_id)
         with novels.session(root, novel_id) as s:
             self._route = route.look(s, card_id)
@@ -92,20 +97,28 @@ class Material:
         return setting_view.read(s, setting_view.WRITE, before, self._chosen, hide=self._withheld)
 
     def look_up(self, names: list[str]) -> str:
-        """名单上这几样的全文。查过的，动笔时照样给全文。"""
+        """名单上这几样的全文，和它们怎么变过来的。查过的，动笔时照样给全文。"""
         found = [x for x in self._settings.roster() if x["name"] in names]
         new = ({"ref": x["ref"], "name": x["name"]} for x in found)
         self.looked += [x for x in new if x not in self.looked]
         with novels.session(*self._book) as s:
             self._settings = self._read_settings(s)
         missing = [f"名单上没有「{x}」。" for x in names if x not in {y["name"] for y in found}]
-        return "\n\n".join([*filter(None, [self._settings.text([x["ref"] for x in found])]), *missing])
+        return "\n\n".join([*filter(None, [self._settings.text([x["ref"] for x in found], history=True)]), *missing])
 
-    def look_back(self, queries: list[str]) -> str:
-        """去前文里搜，返回这一回搜到的，给模型看。搜到过的，动笔时照样给；攒满了，先到的留着，后面的不要。"""
+    def look_back(self, queries: list[str], only: int = 0) -> str:
+        """去前文里搜，返回这一回搜到的，给模型看。only 是只翻全书第几章，0 是前面都找。
+        搜到过的，动笔时照样给；攒满了，先到的留着，后面的不要。"""
+        here = self.chapter["id"]
+        if only:
+            last = self._previous_chapter
+            if last and timeline.chapter_place(*self._book, last["id"]).chapter_no == only:
+                return f"第 {only} 章就是上一章，材料里有全文。"
+            if not recall.searchable(*self._book, here, only):
+                return f"没有第 {only} 章，或者还没写到。"
         if len(self.recalled) >= _MOST_RECALLED:
             return _RECALLED_ENOUGH
-        found = recall.find(*self._book, self.chapter["id"], queries)
+        found = recall.find(*self._book, here, queries, only)
         new = [x for x in found if x not in self.recalled]
         kept = new[: _MOST_RECALLED - len(self.recalled)]
         self.recalled = sorted([*self.recalled, *kept], key=recall.place)
@@ -113,13 +126,22 @@ class Material:
         return joined(shown, _RECALLED_ENOUGH if len(kept) < len(new) else "")
 
     def gist(self) -> str:
-        """这一章的大概，想去前文里问什么时看：上一章只说概述，设定每样一句话，给了全文的也在内。"""
-        last = self._previous_chapter
+        """这一章的大概，想去前文里问什么时看：前面的剧情只说大概，上一章也是；设定每样一句话，给了全文的也在内。"""
         return joined(
             section("名单（每样一句话）", "\n".join(_roster_line(x, self._previous) for x in self._settings.roster())),
-            section("上一章", f"{last['title']}：{last['summary']}" if last and last["summary"] else ""),
+            section(_TITLES["so_far"], self._recap().text()),
             self.text("story", "end_state"),
         )
+
+    def so_far(self) -> str:
+        """前面的剧情；上一章另外有全文，不再讲。"""
+        last = self._previous_chapter
+        return self._recap().text(without={last["id"]} if last else ())
+
+    def _recap(self) -> Recap:
+        if self._so_far is None:  # 这是代码写漏了，不是作者能改的
+            raise RuntimeError("这份写章材料没有带前情：拼的时候要给 so_far")
+        return self._so_far
 
     def sections(self, *keys: str) -> list[dict]:
         """[{key, title, text}]，空的不出现；keys 是只要哪几段，不给是全部。"""
@@ -155,6 +177,7 @@ class Material:
             "roster": lambda: "\n".join(
                 _roster_line(x, self._previous) for x in self._settings.roster() if x["ref"] not in self._chosen
             ),
+            "so_far": self.so_far,
             "recalled": lambda: recall.render(self.recalled),
             "previous": lambda: self._previous,
             "spec": lambda: f"{LENGTH}，最多不超过 {HARD_LIMIT}。",

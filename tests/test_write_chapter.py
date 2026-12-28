@@ -51,6 +51,7 @@ from novel_platform.storage import (
     volumes,
     volumestore,
 )
+from novel_platform.story_so_far import Recap
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import han_count
 from novel_platform.writing.draft import UNFINISHED, _no_number
@@ -1409,7 +1410,7 @@ def skill_lib(tmp_path_factory, monkeypatch):
 
 def _preview_user(svc, nid, position):
     chapter = _chapters(svc, nid, statuses=chapterstore.CHAPTER_STATUSES)[position - 1]["id"]
-    got = Material(svc.root, nid, fake_id("abc"), chapter).snapshot()
+    got = Material(svc.root, nid, fake_id("abc"), chapter, so_far=Recap()).snapshot()
     return got, "\n".join(s["text"] for s in got["sections"])
 
 

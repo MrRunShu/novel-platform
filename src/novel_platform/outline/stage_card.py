@@ -95,8 +95,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", edits
     said = opinions(old["said"] if old else [], wish)
     given = _all_turns(old["body"]) if old else []
 
-    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
-        m = material.read(service.root, novel_id, card_id)
+    def think(model: BaseChatModel, m: material.Material, dropped: list[str], offer: Offer) -> dict:
         text = joined(
             m.text,
             section("你上次起草的，作者想重来", shown),
@@ -204,8 +203,7 @@ def another_turn(
     given = list(dict.fromkeys([*(_all_turns(old["body"]) if old else []), *(x["text"] for x in body["turns"])]))
     known = list(dict.fromkeys([*given, *(x["text"] for x in cells["turns"])]))
 
-    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
-        m = material.read(service.root, novel_id, card_id)
+    def think(model: BaseChatModel, m: material.Material, dropped: list[str], offer: Offer) -> dict:
         text = joined(
             m.text,
             section("要提转折点的阶段", shown),

@@ -21,6 +21,7 @@ from novel_platform.storage.files import read_text
 # 实测过（一本书 100 章、30 题，2026-12-28）：几句短问话轮流挑，给 8 块，九成的题至少找到一处；再掺上按原词的一路反而变差
 MAX_FOUND = 8  # 最多给几块
 PER_CHAPTER = 2  # 同一章最多几块
+IN_ONE = 4  # 只翻一章时最多给几块，没实测过
 _log = logging.getLogger(__name__)
 
 
@@ -34,13 +35,15 @@ class Passage(TypedDict):
     text: str
 
 
-def find(root: Path, novel_id: str, chapter_id: str, queries: list[str]) -> list[Passage]:
-    """和 queries 相关的几块前文，按故事的先后。queries 多长都行，长的自己切开，每一块各搜各的。"""
+def find(root: Path, novel_id: str, chapter_id: str, queries: list[str], only: int = 0) -> list[Passage]:
+    """和 queries 相关的几块前文，按故事的先后。queries 多长都行，长的自己切开，每一块各搜各的。
+    only 是只翻全书第几章，0 是前面都找。"""
 
     def search() -> list[Passage]:
         asked = [x for query in queries for x in chunks.split(query)]
-        pool = _pool(root, novel_id, chapter_id) if asked else []
-        return [pool[i] for i in _best(root, novel_id, asked, pool)] if pool else []
+        pool = [x for x in _pool(root, novel_id, chapter_id) if only in (0, x["chapter_no"])] if asked else []
+        most = (IN_ONE, IN_ONE) if only else (MAX_FOUND, PER_CHAPTER)
+        return [pool[i] for i in _best(root, novel_id, asked, pool, *most)] if pool else []
 
     return _or_nothing(search)
 
@@ -63,9 +66,15 @@ def place(passage: Passage) -> tuple[int, int]:
     return passage["chapter_no"], passage["nth"]
 
 
-def searchable(root: Path, novel_id: str, chapter_id: str) -> bool:
-    """这一章前面有没有可搜的章：要花钱准备问话的，先问这个。"""
-    return bool(_or_nothing(lambda: list(islice(timeline.written_before(root, novel_id, chapter_id)[1], 1))))
+def searchable(root: Path, novel_id: str, chapter_id: str, only: int = 0) -> bool:
+    """这一章前面有没有可搜的章：要花钱准备问话的，先问这个。only 是问全书第几章在不在里面，0 是随便哪一章。"""
+
+    def found() -> list[dict]:
+        _, earlier = timeline.written_before(root, novel_id, chapter_id)
+        numbers = timeline.chapter_numbers(root, novel_id) if only else {}
+        return list(islice((x for x in earlier if numbers.get(x["id"], 0) == only), 1))
+
+    return bool(_or_nothing(found))
 
 
 def _or_nothing(act: Callable[[], list]) -> list:
@@ -97,15 +106,15 @@ def _source(chapter: dict, numbers: dict[str, int]) -> dict:
     return {"chapter_id": chapter["id"], "chapter_no": no, "title": chapter["title"]}
 
 
-def _best(root: Path, novel_id: str, asked: list[str], pool: list[Passage]) -> list[int]:
+def _best(root: Path, novel_id: str, asked: list[str], pool: list[Passage], most: int, per_chapter: int) -> list[int]:
     """挑中的是 pool 里的第几块，从前到后。几句话轮流，各拿自己最像的、还能拿的下一块：一句话占不满全部，要紧的几件事都找得到。"""
     waiting = [_ranked(row) for row in _scores(root, novel_id, asked, [x["text"] for x in pool])]
     chosen, taken = [], Counter()
     while waiting:
         for mine in list(waiting):
-            if len(chosen) == MAX_FOUND:
+            if len(chosen) == most:
                 return sorted(chosen)
-            free = (i for i in mine if i not in chosen and taken[pool[i]["chapter_id"]] < PER_CHAPTER)
+            free = (i for i in mine if i not in chosen and taken[pool[i]["chapter_id"]] < per_chapter)
             if (i := next(free, None)) is None:
                 waiting.remove(mine)
                 continue

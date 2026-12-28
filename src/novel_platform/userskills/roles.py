@@ -72,6 +72,7 @@ PLAIN = {
     "stage_split": "给定好的步归组",
     "stage_describe": "照定好的步写标题和介绍",
     "opinion_places": "找作者的意见说的是哪几段",
+    "story_so_far": "把写过的剧情缩短，不添新的",
     "recall_ask": "只列出要去前文里找什么",
     "recall_check": "只列出正文里哪些说法要去前文对",
     "chapter_title": "正文写完了没写章名，补一个",

@@ -770,7 +770,8 @@ def test_what_the_last_chapter_changed_is_in_the_material(d):
 def test_the_material_has_the_card_the_stage_and_what_it_refers_to(d):
     place = builders.entry(d.root, d.nid, kinds.PLACE, "渡口", intro="一处渡口。水下有东西。")
     earlier = d.card
-    d.written("前情", summary="他丢了船。")
+    d.written("丢船", summary="他丢了船。")
+    d.written("前情")
     d.card = builders.card(d.root, d.nid, body="# 过江记\n\n一个人过江")
     d.do(lambda s: setattr(s.get(Card, d.card), "scenes", [{"text": "雪夜对饮", "used_in": None}]))
     d.do(lambda s: deduction.add_wish(s, d.card, "少写打斗"))
@@ -784,7 +785,7 @@ def test_the_material_has_the_card_the_stage_and_what_it_refers_to(d):
         "处境：桥断了",
         "引用内容：渡口",
         "水下有东西",
-        "- 卡：他丢了船。",
+        "## 前情\n第 1 章：他丢了船。",
     ):
         assert told in sent, told
     assert "前情的正文。" in sent  # 这张卡还没有章：接着前一张卡停下的地方

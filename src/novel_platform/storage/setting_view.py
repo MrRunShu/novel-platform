@@ -18,6 +18,7 @@
 
 现在的样子只由点过头的变化算出来；只有写章例外：正文已经写出来的，作者还没来得及看，后面几章也得接着它写，
 作者不要了再撤（见 stage_end）。写章要知道的（哪一章揭开什么、什么事不解释），由规划写进那一章的那段话，不从这里给。
+怎么一路变过来的（Settings.history）只列他看得到的变化、看得到的格子，规矩同上表；已经结束的状态也在里面，不然看不出它好了。
 看不到的在这里就去掉了，返回的东西里没有这些键，调用方不用、也不该再过滤。没填位置的变化不算进任何人看到的样子，
 只在 AUTHOR 那里数出有几条（unplaced）。
 """
@@ -67,6 +68,9 @@ class Settings:
     entries: list[dict]
     people: list[dict]
     systems: list[dict]
+    # 条目、人物怎么一路变过来的 {引用: [{chapter_id 那一章删了是 None, chapter_no 全书第几章, title 哪一栏或哪一样, said 变成什么,
+    # pending 还没点头}]}，按先后，开场就有的不算，没变过的不在里面；后来没有了的那一样也在。给页面的是空的，它按变化另外读
+    history: dict[str, list[dict]]
 
     def roster(self) -> list[dict]:
         """名单，每样一句话：[{ref, kind, name, line, pending}]，pending 是还没点头。"""
@@ -86,10 +90,11 @@ class Settings:
         found = {x["ref"]: x for x in [*self.entries, *self.people, *self.systems]}
         return [found[ref] for ref in dict.fromkeys(refs) if ref in found]
 
-    def text(self, refs: list[str] | None = None) -> str:
-        """点名的那几样写成给模型看的一段段文字；不给是全部。"""
+    def text(self, refs: list[str] | None = None, *, history: bool = False) -> str:
+        """点名的那几样写成给模型看的一段段文字；不给是全部。history：后面附上怎么变过来的。"""
         chosen = [*self.entries, *self.people, *self.systems] if refs is None else self.full(refs)
-        return "\n\n".join(setting_text.whole(x) for x in chosen)
+        came = {x["ref"]: setting_text.came_about(self.history.get(x["ref"], [])) if history else "" for x in chosen}
+        return "\n\n".join("\n".join(filter(None, [setting_text.whole(x), came[x["ref"]]])) for x in chosen)
 
 
 def _columns(model):
@@ -180,6 +185,7 @@ class _Reading:
             [self._entry(row, cells, rules[row.id]) for row, cells in entries],
             [{**self._thing(row, cells), "kind": "人物", "items": items[row.id]} for row, cells in people],
             self.systems,
+            {} if self.who == AUTHOR else self._history([*entries, *people], rules),
         )
 
     def in_hand(self) -> dict[str, list[dict]]:
@@ -297,7 +303,8 @@ class _Reading:
 
     def _items(self) -> dict[str, list[dict]]:
         out = defaultdict(list)
-        for row in self.s.execute(self.items.order_by(PersonItem.created)):
+        self.item_rows = self.s.execute(self.items.order_by(PersonItem.created)).all()
+        for row in self.item_rows:
             if shown := self._item(row):
                 out[row.person_id].append(shown)
         return out
@@ -341,6 +348,40 @@ class _Reading:
         if isinstance(node, dict):
             return {k: self._system(v) for k, v in node.items() if k not in _HIDDEN_CELLS[self.who]}
         return [self._system(x) for x in node] if isinstance(node, list) else self._plain(node)
+
+    # ---- 怎么变过来的 ----
+
+    def _history(self, visible: list[tuple[Entry | Character, dict]], rules: dict) -> dict[str, list[dict]]:
+        """见 Settings.history。只从他看得到的变化、看得到的格子里取。"""
+        told = []  # (谁的引用, 变化, 哪一栏或哪一样, 变成什么)
+        waiting = {fields.ref_of(row) for row, _ in visible if row.state}
+        for row, _ in visible:
+            ref, shape = fields.ref_of(row), fields.CELLS[type(row)].model_fields
+            for cell in fields.CHANGING[type(row)] - _HIDDEN_CELLS[self.who]:
+                told += [(ref, c, shape[cell].title, self._said(c)) for c in self.changes[row.id, cell]]
+            for rule in rules.get(row.id, ()) if isinstance(row, Entry) else ():
+                title = f"规矩「{setting_text.short(self._plain(rule.text))}」"
+                told += [(ref, c, title, self._item_said(c, "")) for c in self.changes[rule.id, setting_changes.NOW]]
+        for item in self.item_rows:
+            ref = ids.make_ref(fields.PERSON, item.person_id)
+            if ref not in self.names:
+                continue
+            title = f"{item.column}「{item.name}」"
+            if item.column == fields.RELATION:
+                to = self.names.get(ids.make_ref(fields.PERSON, item.to_person_id))
+                if to is None:
+                    continue
+                title = f"和{to}的关系"
+            told += [(ref, c, title, self._item_said(c, item.unit)) for c in self.changes[item.id, setting_changes.NOW]]
+        out = defaultdict(list)
+        for ref, change, title, said in sorted(
+            told, key=lambda x: (setting_changes.happened_at(self.order, x[1]), x[1].created, x[2])
+        ):
+            if change.place == setting_changes.OPENING:
+                continue
+            where = {"chapter_id": change.chapter_id, "chapter_no": self.order.place_of(change).chapter_no}
+            out[ref].append({**where, "title": title, "said": said, "pending": bool(change.state) or ref in waiting})
+        return dict(out)
 
     # ---- 引用 ----
 

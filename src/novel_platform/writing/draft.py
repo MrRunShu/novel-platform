@@ -108,22 +108,24 @@ def _think(desk: Desk, order: Order) -> tuple[Material, Offer]:
     # 停下的这段时间里，他可能挪了卡、删了章
     given["recalled"] = recall.still_before(desk.root, desk.novel_id, order.chapter_id, given["recalled"])
     offer = desk.offer(taken=order.skills_taken if order.thought else work["skills_taken"])
-    material = desk.material(order.chapter_id, idea=order.idea or work["idea"], **given)
+    if not given["thought"]:
+        desk.job.progress("thinking")
+    material = desk.material(order.chapter_id, so_far=True, idea=order.idea or work["idea"], **given)
     if material.thought:
         return material, offer
 
     @tool
     def look_up(names: list[str]) -> str:
-        """看几样设定的全文。names 照抄「其他设定」名单上的名字，一次可以看几样。"""
+        """看几样设定现在的全文，和怎么变过来的。names 照抄「相关设定」「其他设定」里的名字，一次可以看几样。"""
         return material.look_up(names)
 
     @tool
-    def look_back(words: list[str]) -> str:
-        """去更早的章里搜原文。words 每项写一件想知道的事，用当时正文里会写到的词，一次可以搜几件。"""
-        return material.look_back(words)
+    def look_back(words: list[str], chapter: int | None = None) -> str:
+        """去更早的章里搜原文。words 每项写一件想知道的事，用当时正文里会写到的词，一次可以搜几件。
+        chapter 是只翻全书第几章，材料里说的章号都能填；不填就前面的章都找。"""
+        return material.look_back(words, chapter or 0)
 
     look_up.handle_validation_error = look_back.handle_validation_error = True
-    desk.job.progress("thinking")
     material.look_back(recall_ask.questions(desk, material))
     model = desk.model(Task.WRITING)
     given = {"block": BLOCK, "tools": [look_up, look_back], "offer": offer}

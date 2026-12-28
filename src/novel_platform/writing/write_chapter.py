@@ -9,7 +9,7 @@
 活的 detail：
   todo 是还要做的 [{mode, chapter_id, idea}]，头一项是正在做的；rest 是做完它们还接不接着写剩下的；auto 是完全不问；relay 是写完接不接着往下做
   chapter_id、position、mode、target_words 是正在写的那一章；thought、looked、recalled、skills、skills_taken 是它动笔前想好的、搜到的前文、用上的 Skill；
-  scope、round 是在查哪一层、改过几轮
+  so_far 是正在缩前情的第几段 {nth, total}，见 Desk.so_far；scope、round 是在查哪一层、改过几轮
   wrote / total 是写完几章、一共几章；notes 是要告诉作者的话
   done 是写完的每一章 [{chapter_id, position, title, chars, change_id, proposed, summary, over_limit}]
   停止、出错时另有 chars（这一章已写的字数）、change_id（记过改动才有）
@@ -30,7 +30,7 @@ from novel_platform.stopping import Stopped
 from novel_platform.storage import cardstore, changelog, changes, chapterstore, mdsections, novels, refs, stage_end
 from novel_platform.storage import jobs as store
 from novel_platform.storage.models import Chapter
-from novel_platform.storage.timeline import Timeline
+from novel_platform.storage.timeline import Timeline, after_chapter
 from novel_platform.userskills import chosen
 from novel_platform.writing import polish, reviewing, unrecorded
 from novel_platform.writing.chapter_update import update_chapter
@@ -175,8 +175,10 @@ def start_update(service: "Service", novel_id: str, card_id: str, chapter_id: st
 
     def work(job: Job) -> None:
         with same_change(service.root, novel_id, chapter_id):
-            job.progress(result=after_landing(Desk(job, service, card_id, call), chapter_id))
+            desk = Desk(job, service, card_id, call)
+            job.progress(result=after_landing(desk, chapter_id))
         reviewing.start_due(service, novel_id, card_id)
+        _ready_for_next(desk, chapter_id)
 
     detail = {"chapter_id": chapter_id, "position": position, "result": None}
     return service.jobs.start(novel_id, card_id, UPDATE, f"更新第 {position} 章的记录", work, detail)
@@ -291,6 +293,7 @@ def _work_through(
     detail = service.jobs.read(job.novel_id, job.id)["detail"]  # 接着上一件的，已经带着那一件写完的几章
     done, notes = detail["done"], detail["notes"]
     at = service.root, job.novel_id, card_id
+    desk, unshrunk = None, set()
     while True:
         job.check()
         if not todo and rest:
@@ -298,6 +301,8 @@ def _work_through(
             left = chapterstore.next_to_write(chapters)
             todo = [{"mode": "new", "chapter_id": left["id"]}] if left else []
         if not todo:
+            if desk:
+                _ready_for_next(desk, done[-1]["chapter_id"])
             return
         item, *later = todo
         job.progress(todo=todo)
@@ -305,7 +310,7 @@ def _work_through(
         if done and done[-1]["chapter_id"] == order.chapter_id:  # 刚写完的章还算没写完：再写只会重复
             raise RuntimeError("章表没有更新，先停在这里")
         name = f"{_VERBS[order.mode]}_第{order.chapter['position']}章"
-        desk = Desk(job, service, card_id, trace.Job(name, chapter=order.chapter_id), auto)
+        desk = Desk(job, service, card_id, trace.Job(name, chapter=order.chapter_id), auto, unshrunk)
         result = _write_one(desk, order, pace)
         notes = service.jobs.read(job.novel_id, job.id)["detail"]["notes"] + result.pop("notes")  # 写的途中也会记
         done.append(result)
@@ -315,6 +320,15 @@ def _work_through(
         job.progress(wrote=len(done), done=done, notes=notes, todo=todo, round=0)
         with chosen.scope([]):  # 作者指定的是写那几章用的，审核只给名单
             reviewing.start_due(service, job.novel_id, card_id, auto=auto)
+
+
+def _ready_for_next(desk: Desk, chapter_id: str) -> None:
+    """趁现在把前情缩好，下次写下一章时不用等；接着就写的，动笔前自己会缩。要在这一章的事都记好以后再叫：
+    这时被叫停，只是不缩了，写完的照样算写完、照样交代，只是不再往下接力。"""
+    try:
+        desk.so_far(after_chapter(chapter_id))
+    except Stopped:
+        desk.job.progress(relay="")
 
 
 def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:

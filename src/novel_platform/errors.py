@@ -32,6 +32,10 @@ class LLMError(NovelPlatformError):
     """调用模型失败（网络、鉴权、空响应）。"""
 
 
+class ServiceDown(LLMError):
+    """模型服务这会儿用不了：连不上、超时、限流、额度用完、密钥不对。换一段话去问也一样不成。"""
+
+
 class InputTooLong(LLMError):
     """这次要发给模型的东西太长，它收不下。"""
 

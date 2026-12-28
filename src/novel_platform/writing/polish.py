@@ -32,13 +32,12 @@ _log = logging.getLogger(__name__)
 
 def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
     """刚写好的一章。返回要写进交代的话。"""
-    material = desk.material(chapter_id)
-    seen = material.text("settings", "roster", "recalled", "previous", "story", "thought", "idea")
+    material = desk.material(chapter_id, so_far=True)
+    seen = material.text("settings", "roster", "so_far", "recalled", "previous", "story", "thought", "idea")
     before = bundle.previous(desk.root, desk.novel_id, chapter_id)
     written = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
     asked = recall_ask.questions(desk, material, written)
     recalled = recall.find(desk.root, desk.novel_id, chapter_id, asked)  # 改几轮都用这一份：改的只是几句话
-    earlier = chapterstore.read_card_chapters(*desk.at, before_id=chapter_id)
 
     rounds = [x for x in chapterstore.read_work(*desk.at, chapter_id)["rounds"] if x["scope"] == CHAPTER]
     seen_so_far, looked = [y for x in rounds for y in x["problems"]], bool(rounds)
@@ -52,7 +51,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
             body,
             recalled=recalled,
             previous=before,
-            earlier=[x["summary"] for x in earlier if x["summary"]],
+            so_far=material.so_far(),
             end_state=material.end_state,
             seen=seen,
             offer=offer,

@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
+from novel_platform.llm import trace
 from novel_platform.llm.client import ask
 from novel_platform.llm.models import Task
-from novel_platform.outline.material import BACK, Material
+from novel_platform.outline.material import BACK, Material, read
 from novel_platform.storage import cardstore, chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
@@ -83,21 +84,26 @@ def start(
     card_id: str,
     kind: str,
     label: str,
-    think: Callable[[BaseChatModel, list[str], Offer], dict],
+    think: Callable[[BaseChatModel, Material, list[str], Offer], dict],
     *,
     said: list[str],
     stage_id: str | None,
     again: dict,
 ) -> dict:
-    """在后台起草，马上返回这件活。think 问模型、返回草稿的 body，模型写得不对、没留下的几样加进给它的那个清单；
-    它的第三样原样交给 question，用上了哪几个 Skill 由这里记进 body.skills，没用就没有这一格；
+    """在后台起草，马上返回这件活。think 收 (模型, 材料, 清单, Skill)，返回草稿的 body：模型写得不对、没留下的几样加进清单；
+    第四样原样交给 question，用上了哪几个 Skill 由这里记进 body.skills，没用就没有这一格；
     存好以后 detail.draft_id 是草稿的 id，detail.dropped 是那几样，由对话里的交代告诉作者（chat/reports.py）。
     again 是 {act 是哪一种起草, given 它的参数}：停了、出错了照它再来一次，见 run.resume。"""
-    model = service.model_for(novel_id, Task.PLOT, label)
+    call = trace.Job(label)
+    model, after = (service.model_for(novel_id, x, call) for x in (Task.PLOT, Task.AFTER))
 
     def work(job: Job) -> None:
         dropped, offer = [], service.book_skills.offer(novel_id)
-        body = think(model, dropped, offer)
+
+        def tell(nth: int, total: int) -> None:
+            job.progress(so_far={"nth": nth, "total": total})  # 正在缩前情的第几段
+
+        body = think(model, read(service.root, novel_id, card_id, after, tell), dropped, offer)
         if used := list(dict.fromkeys([*body.get(SKILLS, []), *offer.used])):  # 只换一格的，别的格子用过的还算
             body = {**body, SKILLS: used}
         if picked := {x["id"]: x for x in [*body.get(CHOSEN, []), *chosen.current()]}:
@@ -123,7 +129,7 @@ def question(
 
     @tool
     def look_up(names: list[str]) -> str:
-        """看几样设定、人物的全文。names 照抄名单上的名字；只能点一次，要看的一次写全。"""
+        """看几样设定、人物现在的全文，和怎么变过来的。names 照抄材料里的名字，给了全文的也能查；只能点一次，要看的一次写全。"""
         return m.look_up(names)
 
     look_up.handle_validation_error = True

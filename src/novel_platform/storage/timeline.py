@@ -261,17 +261,26 @@ def chapter_numbers(root: Path, novel_id: str) -> dict[str, int]:
 def written_before(root: Path, novel_id: str, chapter_id: str) -> tuple[dict | None, Iterable[dict]]:
     """故事里排在这一章前面、写完了的章：(上一章, 更早的，从近到远)，不管在不在卷里；形状同 chapterstore.read_card_chapters。
     没有上一章是 None。别的卡只算已认可的。更早的用到哪一章才读到哪张卡：只要上一章的，不用读整本书。"""
-    chapters = _back_from(root, novel_id, chapter_id)
+    chapters = written_until(root, novel_id, before_chapter(chapter_id))
     return next(chapters, None), chapters
 
 
-def _back_from(root: Path, novel_id: str, chapter_id: str) -> Iterator[dict]:
-    card_id = chapterstore.read_chapter(root, novel_id, chapter_id)["card_id"]
-    near = chapterstore.read_card_chapters(root, novel_id, card_id, before_id=chapter_id)
-    yield from (x for x in reversed(near) if x["status"] == chapterstore.DONE)
+def written_until(root: Path, novel_id: str, moment: Moment) -> Iterator[dict]:
+    """到 before_chapter、after_chapter、before_card 说的那时候为止写完了的章，从近到远；每项多一格 card_id，别的见 written_before。"""
+
+    def written(card_id: str, before_id: str | None = None) -> Iterator[dict]:
+        chapters = chapterstore.read_card_chapters(root, novel_id, card_id, before_id=before_id)
+        return ({**x, "card_id": card_id} for x in reversed(chapters) if x["status"] == chapterstore.DONE)
+
+    card_id = moment.card_id
+    if moment.chapter_id:
+        here = chapterstore.read_chapter(root, novel_id, moment.chapter_id)
+        card_id = here["card_id"]
+        if moment.kind == "after" and here["status"] == chapterstore.DONE:
+            yield here
+        yield from written(card_id, moment.chapter_id)
     for card in reversed(approved_cards_before(root, novel_id, card_id)):
-        chapters = chapterstore.read_card_chapters(root, novel_id, card["id"])
-        yield from (x for x in reversed(chapters) if x["status"] == chapterstore.DONE)
+        yield from written(card["id"])
 
 
 def approved_cards_before(root: Path, novel_id: str, card_id: str) -> list[dict]:

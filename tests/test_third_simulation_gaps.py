@@ -7,6 +7,7 @@ from fake_models import FakeModels
 
 from novel_platform.service import Service
 from novel_platform.storage import cardstore, chapterstore, shelf
+from novel_platform.story_so_far import Recap
 from novel_platform.writing.bundle import Material
 
 
@@ -31,7 +32,7 @@ def write_done(svc, nid, card, title, body, summary):
 
 
 def previous(svc, nid, card, chapter):
-    sections = Material(svc.root, nid, card, chapter).sections()
+    sections = Material(svc.root, nid, card, chapter, so_far=Recap()).sections()
     return next((s["text"] for s in sections if s["key"] == "previous"), "")
 
 

@@ -15,6 +15,7 @@ MARK = "【测试补充，不属于这本书】"
 # 想看写章的提示词，写完用 GET .../requests?chapter=<章id> 看真发出去的那一份。
 NO_DRY_RUN_ROLES = frozenset(
     {
+        "story_so_far",
         "recall_ask",
         "recall_check",
         "chapter_think",
@@ -64,6 +65,11 @@ def remove(role: str) -> None:
 
 def all_texts() -> dict[str, str]:
     return dict(_texts)
+
+
+def adds_to(role: str) -> bool:
+    """问这个角色时会不会加上补充的文字：加了的回复不能当成平常的存下来。"""
+    return enabled() and bool(_texts.get(role))
 
 
 def set_dry_run(on: bool) -> None:

@@ -337,7 +337,7 @@ def test_what_the_checker_is_given(tmp_path):
     first, second = b.model.asked("chapter_check")
     assert "船家认得这把刀" in first.split("## 这一章里会发生的变化")[1] and "## 谁知道什么" not in first
     assert "## 谁知道什么\n- 罗兰知道：船家认得这把刀" in second
-    assert "## 前面几章讲了什么\n- 概述" in second and "## 上一章\n章1\n\n他推开门。" in second
+    assert "## 前情" not in second and "## 上一章\n章1\n\n他推开门。" in second
     assert "罗兰的状态「中毒」" in second and "身份和经历：商人" in second
 
 

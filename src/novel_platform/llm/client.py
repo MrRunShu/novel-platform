@@ -13,7 +13,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform import stopping
 from novel_platform.config import PROMPTS_DIR
-from novel_platform.errors import AgentOutputError, InputTooLong, LLMError
+from novel_platform.errors import AgentOutputError, InputTooLong, LLMError, ServiceDown
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.context import joined
 from novel_platform.llm.usage import block_tag
@@ -92,7 +92,8 @@ def call_failed(exc: Exception) -> LLMError:
     )
     if hint is None:
         return LLMError(f"调用模型失败：{full or (f'服务商返回 {code}，没有说原因' if code else type(exc).__name__)}")
-    return LLMError(f"{hint}（{original}）" if original else hint)
+    kind = LLMError if hint == EMPTY_REPLY else ServiceDown
+    return kind(f"{hint}（{original}）" if original else hint)
 
 
 def _config(tags: list[str], role: str) -> dict:

@@ -12,6 +12,9 @@ from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange
 
 _BRIEF_MAX = 60
+# 这两个数没实测过
+_CHANGES_TOLD = 8  # 怎么变过来的，最多讲最近几次
+_CHANGE_MAX = 100  # 每次变成什么最多写多少字：身份、立场一变就是一整段，现在的那一份全文里有
 _SENTENCE = re.compile(r"[^。！？!?\n]*[。！？!?]?")
 
 
@@ -25,8 +28,11 @@ def brief(x: dict) -> str:
 
 
 def _first_sentence(text: str) -> str:
-    sentence = _SENTENCE.match(text.strip())[0].strip()
-    return sentence if len(sentence) <= _BRIEF_MAX else sentence[:_BRIEF_MAX] + "…"
+    return short(_SENTENCE.match(text.strip())[0].strip())
+
+
+def short(text: str, most: int = _BRIEF_MAX) -> str:
+    return text if len(text) <= most else text[:most] + "…"
 
 
 def grade(systems: list[dict], power: list | None) -> str:
@@ -55,6 +61,20 @@ def whole(x: dict) -> str:
     if x.get("later"):
         lines.append("以后的打算：" + x["later"])
     return "\n".join(lines)
+
+
+def came_about(changes: list[dict]) -> str:
+    """怎么变过来的，一行一次。changes 是 setting_view.Settings.history 里的一份；没变过是空串。"""
+    if not changes:
+        return ""
+    more = [f"- （更早还变过 {len(changes) - _CHANGES_TOLD} 次）"] if len(changes) > _CHANGES_TOLD else []
+    return "\n".join(["怎么变过来的：", *more, *map(_came, changes[-_CHANGES_TOLD:])])
+
+
+def _came(x: dict) -> str:
+    # 章删了的，记着的是它前面那一章的号
+    where = f"第 {x['chapter_no']} 章{'起' if x['chapter_id'] else '以后'}" if x["chapter_no"] else "开头"
+    return f"- {where}，{x['title']}：{short(' '.join(x['said'].split()), _CHANGE_MAX)}"
 
 
 def _head(x: dict, notes: list[str], about: str) -> str:

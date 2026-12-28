@@ -7,10 +7,12 @@ from typing import TYPE_CHECKING
 
 from langchain_core.language_models import BaseChatModel
 
+from novel_platform import story_so_far
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.llm.models import Task
 from novel_platform.storage import chapterstore
+from novel_platform.storage.timeline import Moment, before_chapter
 from novel_platform.userskills.offer import Offer
 from novel_platform.writing.bundle import Material
 
@@ -27,6 +29,7 @@ class Desk:
     card_id: str
     call: trace.Job
     auto: bool = False
+    unshrunk: set[str] = field(default_factory=set)  # 这件活里没缩成过的前情，见 story_so_far.read；一件活写几章时共用
     _models: dict[Task, BaseChatModel] = field(default_factory=dict)
 
     @property
@@ -51,9 +54,19 @@ class Desk:
         """这一次提问带着的 Skill。taken 见 Offer。"""
         return self.service.book_skills.offer(self.novel_id, taken)
 
-    def material(self, chapter_id: str, **thinking) -> Material:
-        """这一章的写章材料；不给 thinking（idea、thought、looked、recalled）就用章上存着的那份。"""
+    def so_far(self, moment: Moment) -> story_so_far.Recap:
+        """到那时候为止的前情。还没缩过的当场缩，缩到第几段记在活的 so_far 上。"""
+
+        def tell(nth: int, total: int) -> None:
+            self.job.progress(so_far={"nth": nth, "total": total})
+
+        return story_so_far.read(self.root, self.novel_id, moment, self.model(Task.AFTER), tell, self.unshrunk)
+
+    def material(self, chapter_id: str, *, so_far: bool = False, **thinking) -> Material:
+        """这一章的写章材料；不给 thinking（idea、thought、looked、recalled）就用章上存着的那份。
+        so_far 是要不要带前情：只用其中几段的（改稿、合章）不要，拼它可能要问模型；没带又去要整份的会报错。"""
         if not thinking:
             work = chapterstore.read_work(*self.at, chapter_id)
             thinking = {key: work[key] for key in ("idea", "thought", "looked", "recalled")}
-        return Material(*self.at, chapter_id, **thinking)
+        told = self.so_far(before_chapter(chapter_id)) if so_far else None
+        return Material(*self.at, chapter_id, so_far=told, **thinking)

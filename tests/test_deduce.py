@@ -34,6 +34,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_changes as sc
 from novel_platform.storage.models import Card, ChangeRecord
+from novel_platform.story_so_far import Recap
 from novel_platform.writing.bundle import Material
 
 # ---- 从空卡推完 ----
@@ -1122,7 +1123,7 @@ def test_what_he_asked_for_midway_holds_for_every_later_push_and_the_text(tale):
     assert "- 以前说：多让他俩斗嘴" in t.teller.heard("deduce_think", 3)
     assert t.account["unread"] == []
     chapter = builders.chapter(t.root, t.nid, t.card)
-    assert "- 多让他俩斗嘴" in Material(t.root, t.nid, t.card, chapter).for_writing()
+    assert "- 多让他俩斗嘴" in Material(t.root, t.nid, t.card, chapter, so_far=Recap()).for_writing()
 
     note = chat_tools(t.svc, t.nid, f"card:{t.card}", said="斗嘴那条不要了")["note_author"].func
     assert "多让他俩斗嘴" in page.material(t.svc, t.nid, page.parse(f"card:{t.card}"), [])[f"card:{t.card}"]
@@ -1130,7 +1131,7 @@ def test_what_he_asked_for_midway_holds_for_every_later_push_and_the_text(tale):
     assert "没有对这张故事卡说过" in note(kind="不算了", words="多让他俩斗嘴")[0]
     t.reroute(3, 5, why="还是没劲")
     assert "斗嘴" not in t.teller.heard("deduce_think", 3)
-    assert "斗嘴" not in Material(t.root, t.nid, t.card, chapter).for_writing()
+    assert "斗嘴" not in Material(t.root, t.nid, t.card, chapter, so_far=Recap()).for_writing()
 
 
 def test_what_he_refused_for_one_step_is_not_repeated_in_later_pushes(tale):

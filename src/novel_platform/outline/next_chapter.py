@@ -94,8 +94,7 @@ def draft(
     given = [*(old["body"]["given"] if old else []), *(x["text"] for n, x in enumerate(batch, 1) if n not in kept)]
     said, turn = opinions(old["said"] if old else [], wish), drafting.next_turn(stage)
 
-    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
-        m = material.read(service.root, novel_id, card_id)
+    def think(model: BaseChatModel, m: material.Material, dropped: list[str], offer: Offer) -> dict:
         new = iter(_ask(model, m, list(kept.values()), given, said, dropped, offer, _shown(his, changed, batch)))
         placed = [(n, x) for n in range(1, _COUNT + 1) if (x := kept.get(n) or next(new, None))]
         still = {n: i for i, (n, _) in enumerate(placed, 1) if n in kept}  # 有几条没补上时，后面的往前挪

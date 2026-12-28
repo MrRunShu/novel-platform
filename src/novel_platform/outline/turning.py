@@ -103,8 +103,7 @@ def draft(
         x.options = x.options[:_MOST]
         return x.model_dump()
 
-    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
-        m = material.read(service.root, novel_id, card_id)
+    def think(model: BaseChatModel, m: material.Material, dropped: list[str], offer: Offer) -> dict:
         text = joined(
             m.text,
             section("这次写到的转折点", turn),

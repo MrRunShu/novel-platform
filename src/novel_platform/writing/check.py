@@ -176,19 +176,19 @@ def chapter_problems(
     *,
     recalled: list[recall.Passage],
     previous: dict | None,
-    earlier: list[str],
+    so_far: str,
     end_state: str,
     seen: str,
     offer: Offer,
 ) -> list[dict]:
-    """刚写好的一章里的毛病，要紧的在前。recalled 是为了对这一章的说法去前文里搜到的；previous 是上一章；earlier 是这张卡前面各章的概述；
+    """刚写好的一章里的毛病，要紧的在前。recalled 是为了对这一章的说法去前文里搜到的；previous 是上一章；so_far 是再往前的前情；
     seen 是写章的人看得到的全部文字：交出去的毛病里不会有他没看过的秘密。"""
     chapter_id = facts.chapter["id"]
     user = joined(
         section("这一章要写的", facts.chapter["story"].strip()),
         section("停在", end_state),
         section("这一章里会发生的变化", bulleted(facts.planned())),
-        section("前面几章讲了什么", bulleted(earlier)),
+        section("前情", so_far),
         section("前文里相关的原文", recall.render(recalled)),
         section("上一章", f"{previous['title']}\n\n{previous['body']}".strip() if previous else ""),
         section("人物和设定（这一章开始前的样子）", facts.settings),

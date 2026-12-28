@@ -18,7 +18,9 @@ from test_write_by_chapter import NOTES, SONG, TEXT, WANT, Book
 
 from novel_platform import outline
 from novel_platform.errors import InvalidInput
+from novel_platform.llm.models import Task
 from novel_platform.outline import material
+from novel_platform.planning.world_text import world
 from novel_platform.storage import (
     changes,
     chapterstore,
@@ -297,7 +299,7 @@ def test_someone_with_a_one_word_name_is_there_when_he_wants_something(b):
     text = "# 上岸\n\n燕来了。"
     chapter = b.written(update=update_reply(想要=[{"谁": "燕", "想要什么": "回家"}]), text=text)
     assert b.cells(Chapter, chapter, "people") == [f"person:{swallow}"]
-    assert "好久没出场的人" not in material.read(b.root, b.nid, b.card).text
+    assert "好久没出场的人" not in material.read(b.root, b.nid, b.card, None).text
 
 
 # ---- 材料的上限 ----
@@ -324,14 +326,17 @@ def test_the_material_does_not_grow_without_end_and_says_what_it_left_out(d):
     told = _seeds_in(sent)
     assert told[0] == "（还有 15 个更早的没列在这里）" and len(told) == 1 + 2 + 30
     assert any("他手记的" in x for x in told) and any("记的1之0" in x for x in told) and "记的22之1" in told[-1]
-    assert "（更早的 3 章只列章名）" in sent
-    assert "第 3 章「第2回」\n" in sent and "第 4 章「第3回」：他走了3里。" in sent
+    assert "（更早的 10 章只列章名，讲了什么看「前情」）" in sent
+    assert "第 10 章「第9回」\n" in sent and "第 11 章「第10回」：他走了10里。" in sent
+    assert "## 前情\n第 1～10 章：他们一路走到了这里，" in sent  # 单独讲的几章在下面，不重复
 
-    d.card = builders.card(d.root, d.nid)
+    old, d.card = d.card, builders.card(d.root, d.nid)
     d.begin()
     d.ask("chapter")
     sent = d.model.asked("chapter_ideas")[-1]
-    assert "- 卡：（只列最后 3 章，前面还有 20 章）他走了20里。他走了21里。他走了22里。" in sent
+    assert "前面的故事卡" not in sent and "## 前情\n第 1～10 章：" in sent and "第 22 章：他走了21里。\n\n" in sent
+    base = d.do(lambda s: world(s, timeline.before_card(d.card), before=[old]).text)  # 推演、卷纲还是一张卡一条
+    assert "- 卡：（只列最后 3 章，前面还有 20 章）他走了20里。他走了21里。他走了22里。" in base
 
 
 def test_the_update_lists_old_seeds_only_when_this_chapter_may_touch_them(b):
@@ -504,11 +509,11 @@ def test_what_the_hero_wants_now_is_told_when_asking_for_the_next_chapter(d):
     assert "没有记下来，从最近写完的一章里看" in _hero_now(d)
     d.wants(hero, "找到过江的船", chapter)
     assert "- 沈砚最想办成的：找到过江的船" in _hero_now(d)
-    assert "好久没出场的人" not in material.read(d.root, d.nid, d.card).text  # 主角不算没出场的人
+    assert "好久没出场的人" not in material.read(d.root, d.nid, d.card, None).text  # 主角不算没出场的人
 
 
 def _hero_now(d) -> str:
-    return material.read(d.root, d.nid, d.card).text.partition("## 主角眼下\n")[2].partition("\n\n")[0]
+    return material.read(d.root, d.nid, d.card, None).text.partition("## 主角眼下\n")[2].partition("\n\n")[0]
 
 
 def test_what_the_hero_wants_is_noted_after_a_chapter(b):
@@ -524,3 +529,14 @@ def test_a_long_idea_is_sent_back_once_to_be_shortened(d):
     assert [x["text"] for x in d.ask("chapter")["ideas"]] == ["甲", "乙", "丙"]
     d.model.sides["chapter_ideas"] = ideas_reply(long + "一", long + "二", long + "三")  # 一直改不短的也收下，不白问
     assert len(d.ask("chapter")["ideas"]) == 3
+
+
+def test_shrinking_the_story_uses_the_model_for_after_a_chapter(d, monkeypatch):
+    """不拿想剧情的那个去缩：它贵，也慢。"""
+    for n in range(25):
+        d.written(f"第{n}回", summary=f"他走了{n}里，" + "又遇见了要找的人。" * 3)
+    d.begin()
+    small = FakeChat(responses=[])
+    monkeypatch.setattr(d.svc.models, "get", lambda task: small if task == Task.AFTER else d.model)
+    d.ask("chapter")
+    assert len(small.asked("story_so_far")) == 1 and d.model.asked("story_so_far") == []

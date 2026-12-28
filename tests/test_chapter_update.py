@@ -38,6 +38,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Chapter, Character, Line, PersonItem, Seed, SettingChange
+from novel_platform.story_so_far import Recap
 from novel_platform.writing import write_chapter
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
@@ -81,7 +82,7 @@ def world(svc, nid):
 
 
 def _material(svc, nid, chapter, card=CA) -> Material:
-    return Material(svc.root, nid, card, chapter)
+    return Material(svc.root, nid, card, chapter, so_far=Recap())
 
 
 def _sections(svc, nid, chapter, card=CA) -> dict[str, str]:

@@ -23,6 +23,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.timeline import Timeline
+from novel_platform.story_so_far import Recap
 from novel_platform.writing.bundle import Material
 
 
@@ -189,7 +190,7 @@ def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_h
     later = builders.planned_chapter(tmp_path, nid, in_volume, story="进卷")
 
     def switches(card_id, chapter_id):
-        made = Material(tmp_path, nid, card_id, chapter_id).snapshot()
+        made = Material(tmp_path, nid, card_id, chapter_id, so_far=Recap()).snapshot()
         return made["derived_switches"]
 
     assert "全书第一章" in switches(loose, first)

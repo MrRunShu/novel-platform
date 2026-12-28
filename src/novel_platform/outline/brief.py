@@ -142,8 +142,7 @@ def draft(
     wanted = _his_words(his) if his else [Said(x, n) for n, p in enumerate(points) for x in _words(p)]
     said = opinions(old["said"] if old else [], wish)
 
-    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
-        m = material.read(service.root, novel_id, card_id)
+    def think(model: BaseChatModel, m: material.Material, dropped: list[str], offer: Offer) -> dict:
         with novels.session(service.root, novel_id) as s:
             uses = material.names_of(s, list(dict.fromkeys(ref for x in points for ref in x["uses"])))
             known = {

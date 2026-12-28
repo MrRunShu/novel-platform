@@ -98,6 +98,7 @@ SIDES = {
     "chapter_brief": brief_reply,
     "newcomers": '{"新的": []}',
 } | dict.fromkeys(("chapter_check", "card_check"), NO_PROBLEMS)
+SIDES["story_so_far"] = "他们一路走到了这里，路上丢了船，又得了一盏灯，和船家说定了过江的价钱，欠下的那一条命还没有还上，谁也没有再提起。"
 SIDES |= dict.fromkeys(("recall_ask", "recall_check"), '{"问话": []}')  # 不用去前文里找
 
 

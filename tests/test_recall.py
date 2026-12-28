@@ -139,6 +139,23 @@ def test_words_do_not_count_while_the_vector_service_works(tmp_path):
     assert b.texts(4, SCAR) == [LAMP]
 
 
+def test_one_chapter_can_be_opened_by_its_number(tmp_path):
+    """只翻一章时不受同一章两块的限制，最多四块。"""
+    long = "\n\n".join(f"铜灯{n}。" + "风" * 380 for n in range(6))
+    b = Story(tmp_path, "铜灯，一。", long, "铜灯，三。", "上一章。", "这里。")
+    got = recall.find(tmp_path, b.nid, b.ids[4], ["铜灯"], only=2)
+    assert [x["chapter_no"] for x in got] == [2, 2, 2, 2]
+    assert [x["chapter_no"] for x in b.find(5, "铜灯")] == [1, 2, 2, 3]  # 不说哪一章，和原来一样
+
+
+def test_only_earlier_finished_chapters_can_be_opened(tmp_path):
+    b = Story(tmp_path, *(f"铜灯，{n}。" for n in "一二三四五"))
+    for no in (2, 3, 4, 5, 9):  # 上一章、自己、后面的、没有的
+        assert recall.find(tmp_path, b.nid, b.ids[2], ["铜灯"], only=no) == []
+        assert not recall.searchable(tmp_path, b.nid, b.ids[2], only=no)
+    assert recall.searchable(tmp_path, b.nid, b.ids[2], only=1) and recall.searchable(tmp_path, b.nid, b.ids[2])
+
+
 # ---- 切块 ----
 
 
@@ -400,7 +417,7 @@ def test_the_model_searches_in_its_own_words_and_the_writer_gets_that_too(tmp_pa
     b = _book(tmp_path, LAMP, SCAR, "上一章。", model=ToolThinker(responses=[], script=script))
     b.write()
     first, then = b.model.asked("chapter_think")
-    assert LAMP not in first and SCAR in first
+    assert LAMP not in _section(first) and SCAR in _section(first)
     assert LAMP in then and "前文里没有搜到。" in then
     assert _section(b.model.calls[0][1]) == f"### 第 1 章 旧1\n{LAMP}\n\n### 第 2 章 旧2\n{SCAR}"
 
@@ -409,7 +426,7 @@ def test_the_model_searches_in_its_own_words_and_the_writer_gets_that_too(tmp_pa
 
 
 def test_it_asks_first_and_searches_with_the_questions(tmp_path, fake_embedder):
-    """给它看的是大概：上一章只有概述，设定每样一句话。"""
+    """给它看的是大概：前面的剧情只有大概，上一章也是，设定每样一句话。"""
     b = _book(
         tmp_path, LAMP, SCAR, "上一章的正文。", recall_ask=asks("铜灯藏在哪里"), recall_check=asks("刀疤哪来的", "灯呢")
     )
@@ -417,7 +434,7 @@ def test_it_asks_first_and_searches_with_the_questions(tmp_path, fake_embedder):
     builders.entry(tmp_path, b.nid, kinds.PLACE, "灰河渡", intro="两岸只有这一个渡口。", rules=["天黑不摆渡"])
     b.write()
     [before], [after] = b.model.asked("recall_ask"), b.model.asked("recall_check")
-    assert "## 这一章要写的\n柳三娘露出刀疤" in before and "## 上一章\n旧3：他们到了渡口" in before
+    assert "## 这一章要写的\n柳三娘露出刀疤" in before and "\n第 3 章：他们到了渡口" in before
     assert "- 灰河渡（" in before and "天黑不摆渡" not in before and "上一章的正文" not in before
     assert "左手接住了刀。" in after and "要看的正文" not in before
     assert fake_embedder.queries == ["铜灯藏在哪里", "刀疤哪来的", "灯呢"]
@@ -425,10 +442,9 @@ def test_it_asks_first_and_searches_with_the_questions(tmp_path, fake_embedder):
     assert SCAR in _section(b.model.asked("chapter_check")[0])
 
 
-def test_no_summary_no_previous_chapter_and_at_most_four_questions(tmp_path, fake_embedder):
+def test_at_most_four_questions(tmp_path, fake_embedder):
     b = _book(tmp_path, SCAR, "上一章。", recall_ask=asks(*"甲乙丙丁戊"), recall_check=asks())
     b.write()
-    assert "## 上一章" not in b.model.asked("recall_ask")[0]
     assert fake_embedder.queries == list("甲乙丙丁")
 
 
@@ -544,9 +560,9 @@ def test_going_on_leaves_out_what_no_longer_comes_before(tmp_path, fake_embedder
     assert _section(b.model.calls[-2][1]) == f"### 第 1 章 旧2\n{SCAR}"
 
 
-def test_passages_pile_up_to_ten_and_the_first_ones_stay(tmp_path):
+def test_passages_pile_up_to_fourteen_and_the_first_ones_stay(tmp_path):
     index.clear_embedder()
-    names = "甲乙丙丁戊己庚辛壬癸子丑寅卯"
+    names = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳"
     bodies = [f"{x}号铜灯。" for x in names]
     b = _book(tmp_path, *bodies, "上一章。", story="去渡口")
     material = Material(*b.at, b.ids[-1])
@@ -555,21 +571,42 @@ def test_passages_pile_up_to_ten_and_the_first_ones_stay(tmp_path):
     assert kept == bodies[9:14] and "已经够了" not in first
     material.look_back([f"{x}号" for x in names[:3]])
     now = [x["text"] for x in material.recalled]
-    assert set(kept) < set(now) and len(now) <= 10
-    while len(material.recalled) < 10:
+    assert set(kept) < set(now) and len(now) <= 14
+    while len(material.recalled) < 14:
         last = material.look_back([f"{x}号" for x in names if f"{x}号铜灯。" not in _found(material)][:5])
-    assert len(material.recalled) == 10 and set(kept) < set(_found(material))
+    assert len(material.recalled) == 14 and set(kept) < set(_found(material))
     assert material.look_back(["甲号"]) == "前文已经够了，不再给你搜。照手上有的想。"
-    assert last and len(material.recalled) == 10
+    assert last and len(material.recalled) == 14
+
+
+def test_opening_a_chapter_by_number_says_why_when_it_cannot(tmp_path):
+    b = _book(tmp_path, LAMP, SCAR, "上一章。", story="去渡口")
+    material = Material(*b.at, b.ids[-1])
+    assert material.look_back(["铜灯"], 1) == f"### 第 1 章 旧1\n{LAMP}"
+    assert material.look_back(["铜灯"], 3) == "第 3 章就是上一章，材料里有全文。"
+    for no in (4, 7, -1):
+        assert material.look_back(["铜灯"], no) == f"没有第 {no} 章，或者还没写到。"
+    assert [x["chapter_no"] for x in material.recalled] == [1]
+
+
+def test_the_model_opens_a_chapter_by_number(tmp_path):
+    index.clear_embedder()
+    script = [ai_message("", ("look_back", {"words": ["铜灯"], "chapter": 1})), ai_message("去井边。")]
+    script[0].tool_calls.append(
+        {"name": "look_back", "args": {"words": ["铜灯"], "chapter": "哪一章"}, "id": "x", "type": "tool_call"}
+    )
+    b = _book(tmp_path, LAMP, "铜灯又亮了。", "上一章。", model=ToolThinker(responses=[], script=script))
+    assert b.write().state == "done"
+    assert _section(b.model.calls[0][1]) == f"### 第 1 章 旧1\n{LAMP}"
 
 
 def test_when_only_some_fit_the_model_is_told_and_sees_only_those(tmp_path):
     index.clear_embedder()
     b = _book(tmp_path, *(f"{x}号铜灯。" for x in "甲乙丙"), "上一章。", story="去渡口")
-    old = [{"chapter_id": b.ids[0], "chapter_no": 1, "title": "旧1", "nth": n, "text": f"以前的{n}"} for n in range(9)]
+    old = [{"chapter_id": b.ids[0], "chapter_no": 1, "title": "旧1", "nth": n, "text": f"以前的{n}"} for n in range(13)]
     material = Material(*b.at, b.ids[-1], recalled=old)
     said = material.look_back(["乙号", "丙号"])
-    assert len(material.recalled) == 10 and said.count("### ") == 1 and "前文已经够了" in said
+    assert len(material.recalled) == 14 and said.count("### ") == 1 and "前文已经够了" in said
 
 
 def test_pieces_of_one_chapter_stay_in_the_order_they_were_written(tmp_path):

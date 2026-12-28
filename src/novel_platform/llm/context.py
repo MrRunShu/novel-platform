@@ -20,6 +20,12 @@ def joined(*parts: str) -> str:
     return "\n\n".join(filter(None, parts))
 
 
+def clipped(text: str, most: int) -> str:
+    """模型常守不住字数：超过 most 个字就截到最近的句号，没有句号就硬截。"""
+    cut = text[:most]
+    return text if len(text) <= most else cut[: cut.rfind("。") + 1] or cut
+
+
 def bulleted(rows: list[str], none: str = "") -> str:
     """一条一行；一条都没有时写 none。"""
     return "\n".join(f"- {x}" for x in rows) or none

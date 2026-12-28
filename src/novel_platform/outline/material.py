@@ -6,12 +6,15 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from langchain_core.language_models import BaseChatModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from novel_platform import story_so_far
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.context import joined, section, unlisted
 from novel_platform.llm.loose import tell
@@ -45,7 +48,6 @@ BACK = "back"  # 退回上一步时照它摆回来的那一份 {kind, body, said
 MADE_FROM = "made_from"  # 草稿里记着它是照什么写的，形状见 _marks；不摆出去
 _AWAY = 5  # 最近这么多章里没有他，算好久没出场
 _AWAY_TOLD = 8
-_CHAPTERS_TOLD = 20  # 这张卡最近的这么多章讲写了什么，更早的只列章名
 
 
 @dataclass
@@ -74,22 +76,30 @@ class Material:
         return {x["name"]: x["ref"] for x in self._settings.entries if x["kind_id"] == kinds.FACTION}
 
     def look_up(self, names: list[str]) -> str:
-        """名单上这几样的全文，只给一轮；再点名，给的还是那一轮的。"""
+        """名单上这几样的全文，和它们怎么变过来的，只给一轮；再点名，给的还是那一轮的。"""
         if self._looked:
             return f"{self._looked}\n\n只能点一次名，照手上有的写。"
         found = [x for x in self._settings.roster() if x["name"] in names]
         missing = [f"名单上没有「{x}」。" for x in names if x not in {y["name"] for y in found}]
-        self._looked = joined(self._settings.text([x["ref"] for x in found]), *missing)
+        self._looked = joined(self._settings.text([x["ref"] for x in found], history=True), *missing)
         for x in found:  # 查过全文的，那份全文也是材料
             self.marks[x["ref"]] = [x["name"], _FULL, _mark(self._settings.text([x["ref"]]))]
         return self._looked
 
 
-def read(root: Path, novel_id: str, card_id: str) -> Material:
+def read(
+    root: Path, novel_id: str, card_id: str, model: BaseChatModel, tell: Callable[[int, int], None] | None = None
+) -> Material:
+    """前情还没缩过的当场让 model 缩，tell 见 story_so_far.read。"""
     written = chapterstore.read_card_chapters(root, novel_id, card_id, statuses=(chapterstore.DONE,))
     last = written[-1] if written else _last_before(root, novel_id, card_id)
+    so_far = story_so_far.read(root, novel_id, _until(card_id, written), model, tell)
     with novels.session(root, novel_id) as s:
-        return _read(s, card_id, written, last)
+        return _read(s, card_id, written, last, so_far)
+
+
+def _until(card_id: str, written: list[dict]) -> timeline.Moment:
+    return timeline.after_chapter(written[-1]["id"]) if written else timeline.before_card(card_id)
 
 
 def _last_before(root: Path, novel_id: str, card_id: str) -> dict | None:
@@ -100,10 +110,14 @@ def _last_before(root: Path, novel_id: str, card_id: str) -> dict | None:
     return None
 
 
-def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> Material:
+def _read(s: Session, card_id: str, written: list[dict], last: dict | None, so_far: story_so_far.Recap) -> Material:
     order = Timeline(s)
-    moment = timeline.after_chapter(written[-1]["id"]) if written else timeline.before_card(card_id)
-    base = world(s, moment, before=order.approved_before(card_id), when="眼下")
+    moment = _until(card_id, written)
+    before = order.approved_before(card_id)
+    if so_far.segments:  # 写过的卡在前情里
+        begun = set(s.scalars(select(Chapter.card_id).where(Chapter.status == chapterstore.DONE)))
+        before = [x for x in before if x not in begun]
+    base = world(s, moment, before=before, when="眼下")
     settings, card = base.settings, cardstore.card_row(s, card_id)
     stages = route.look(s, card_id).stages
     stage = stages[-1] if stages else None
@@ -122,15 +136,19 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
     def coded(ref: str, text: str) -> str:
         return f"- {code_of[ref]} {text}"
 
+    # 前情没拼成时，最近的几章照旧讲
+    near = so_far.one_by_one or {x["id"] for x in written[-story_so_far.RECENT :]}
     told = [
         coded(
             ids.make_ref(CHAPTER, x["id"]),
-            f"第 {order.shown(x)} 章「{x['title']}」" + ("" if older else f"：{x['summary'] or x['story']}"),
+            f"第 {order.shown(x)} 章「{x['title']}」" + (f"：{x['summary'] or x['story']}" if x["id"] in near else ""),
         )
-        for older, x in ((n < len(written) - _CHAPTERS_TOLD, x) for n, x in enumerate(written))
+        for x in written
     ]
-    if len(written) > _CHAPTERS_TOLD:
-        told.insert(0, f"（更早的 {len(written) - _CHAPTERS_TOLD} 章只列章名）")
+    if older := sum(x["id"] not in near for x in written):
+        where = "，讲了什么看「前情」" if so_far.segments else ""
+        told.insert(0, f"（更早的 {older} 章只列章名{where}）")
+    elsewhere = {x["id"] for x in written} | ({last["id"]} if last else set())  # 「写过的章」和全文里有
     text = joined(
         base.text,
         section("作者不要的东西，别再提", "、".join(x["name"] for x in setting_edit.rejected(s))),
@@ -138,6 +156,7 @@ def _read(s: Session, card_id: str, written: list[dict], last: dict | None) -> M
         section("这张故事卡", card.body),
         section("作者对这张故事卡的要求", "\n".join(f"- {x}" for x in deduction.wishes(s, card_id))),
         section("想看的场景（还没写过的，每个只写一次）", "\n".join(f"- {x}" for x in _unseen(s, card))),
+        section("前情", so_far.text(without=elsewhere)),
         section("这张卡写过的章", "\n".join(told)),
         section(
             "最近写完的一章，全文",
