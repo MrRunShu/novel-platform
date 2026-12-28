@@ -30,7 +30,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
@@ -95,18 +95,18 @@ class _Said:
         return self.message.additional_kwargs["chat"]["text"]
 
     @property
-    def skill(self) -> dict | None:
-        """他这句话指定用哪个 Skill {id, name}。"""
-        return self.message.additional_kwargs["chat"].get(chosen.KEY)
+    def skills(self) -> list[dict]:
+        """他这句话指定用哪几个 Skill [{id, name}]。"""
+        return self.message.additional_kwargs["chat"].get(chosen.KEY, [])
 
 
 @dataclass(frozen=True)
 class _Answer:
     """作者对停着的那张卡的回答。message 是记下来的 ask_user 的结果；它的 id 就是回答那一行：回答之后 AI 写的东西
-    记在它头上（分叉后两边共有提问那句，记在那句上就退不掉）。skill 是引出这张卡的那句话指定的。"""
+    记在它头上（分叉后两边共有提问那句，记在那句上就退不掉）。skills 是引出这张卡的那句话指定的。"""
 
     message: ToolMessage
-    skill: dict | None = None
+    skills: tuple[dict, ...] = ()
 
 
 def _event(name: str, **data) -> dict:
@@ -355,7 +355,7 @@ class ChatManager:
                 turn_id = turn.message.id
             else:
                 turn_id = self._turn_id(novel_id, session["id"], turn.message, reply)
-            with activity.working(novel_id), turns.during(session["id"], turn_id), chosen.scope(turn.skill):
+            with activity.working(novel_id), turns.during(session["id"], turn_id), chosen.scope(turn.skills):
                 try:
                     pending, produced = yield from self._turn(novel_id, page, session, turn, reply)
                     if not (produced or pending or reply.stopped):
@@ -535,25 +535,29 @@ class ChatManager:
         notes: Optional[list[tuple[str, str]]] = None,
         *,
         retry: bool = False,
-        skill: str = "",
+        skills: Sequence[str] = (),
     ) -> Iterator[dict]:
         """作者在 page_scope 这个页面上、对 session_id 这个对话说一句话。入口校验和占位在调用时就做完
         （路由因此能在开流前返回 400/404/409），之后才开始迭代。
         quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。
         对话里还停着一张问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
         retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。
-        skill 是他打「/」指定的那个 Skill 的 id，只管这一句和它引出的活；停用、删掉的抛 InvalidInput。重试时照记下的那句话，不看它。"""
+        skills 是他打「/」指定的几个 Skill 的 id，只管这一句和它引出的活；停用、删掉的抛 InvalidInput。重试时照记下的那句话，不看它。"""
         session, page = self._check_session(novel_id, session_id), self._page(novel_id, page_scope)
         said = self._said(novel_id, text, quote, modifier, notes or [])
-        picked = {"id": skill} if skill else None
+        picked = [{"id": x} for x in dict.fromkeys(skills)]
+        if len(picked) > chosen.MOST:
+            raise InvalidInput(f"一句话最多指定 {chosen.MOST} 个 Skill（现在 {len(picked)} 个），请删掉几个再发")
         if retry:
             recorded = memory.messages_of(self._recorded(novel_id, session_id))
             if (known := memory.retried_message_id(recorded, said.text)) is not None:
                 said.message.id = known  # 记过的那一句：接着它跑，不再记一条
-                picked = memory.skill_of(recorded)
+                picked = memory.skills_of(recorded)
         if picked:
-            said.message.additional_kwargs["chat"][chosen.KEY] = found = self._service.skills.pick(**picked)
-            self._service.skills.touch(found["id"])
+            found = [self._service.skills.pick(**x) for x in picked]
+            said.message.additional_kwargs["chat"][chosen.KEY] = found
+            for x in found:
+                self._service.skills.touch(x["id"])
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         return self._start(novel_id, page, session, said, name_from=None if session["title"] else text)
 
@@ -586,11 +590,14 @@ class ChatManager:
             raise Conflict(_STALE_CARD)
         call_id, card = waiting  # 和 history 给页面的是同一张
         words = _answer_words(card, key, text.strip())  # 先校验再记：坏值不能进记忆
-        skill, events = memory.skill_of(recorded), []
+        skills, events = [], []
         told = f"作者的回答：{words}" if words else "作者没有选，让你定。"
-        if skill and (why := self._service.skills.why_not(skill["id"])):  # 不挡着他答：当没指定，说一声
-            told += f"\n（他前面指定的 Skill「{skill['name']}」{why}，这次没有用上，跟他说一声。）"
-            events, skill = [_event("skill_off", names=[skill["name"]], why=why)], None
+        for x in memory.skills_of(recorded):
+            if why := self._service.skills.why_not(x["id"]):  # 不挡着他答：当没指定，说一声
+                told += f"\n（他前面指定的 Skill「{x['name']}」{why}，这次没有用上，跟他说一声。）"
+                events.append(_event("skill_off", names=[x["name"]], why=why))
+            else:
+                skills.append(x)
         note = ToolMessage(
             told,
             tool_call_id=call_id,
@@ -598,7 +605,7 @@ class ChatManager:
             artifact=[_event("asked", title=card["title"], answer=words or inbox.SKIPPED), *events],
             id=str(uuid.uuid4()),
         )
-        turn = _Answer(note, skill)
+        turn = _Answer(note, tuple(skills))
         return self._start(novel_id, page, session, turn, answered=(card_id, note))
 
     def stop(self, novel_id: str, session_id: str) -> dict:

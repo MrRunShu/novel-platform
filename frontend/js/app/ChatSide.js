@@ -11,6 +11,7 @@ import { nextBox } from "./nextBox.js";
 import { say } from "./notice.js";
 import { ownModel } from "../settings/modelOptions.js";
 import { settings, settingsEvents } from "./settings.js";
+import { skills } from "./skills.js";
 import { undoChange } from "./undo.js";
 
 // 右边的聊天栏，各页共用一个：换页时它不重开，回到一半的话、打到一半的字都在。
@@ -21,6 +22,7 @@ export default {
   setup() {
     const { book, chat, desk, place, ready, goTo, show, wish, shelf } = useBook();
     const openSettings = inject("openSettings");
+    use(() => skills);
     const next = use(() => (ready.value ? book.next(place.value.kind === "card" ? place.value.id : "") : null));
 
     const conversation = computed(() => ({ id: chat.state.id, state: chat.state.state, error: chat.state.error, rows: chat.rows.filter((r) => r.kind !== "card") }));
@@ -107,7 +109,7 @@ export default {
     }, { immediate: true });
     const onChat = (choice) => settingsEvents.assign({ task: "chat", ...choice });
     return {
-      groups, picking, book, chat, desk, shelf, show, next, conversation, status, running, step, going, goNext, composer, actions, request, openSession, stopJob, soft, openSettings,
+      groups, picking, skills, book, chat, desk, shelf, show, next, conversation, status, running, step, going, goNext, composer, actions, request, openSession, stopJob, soft, openSettings,
       setModel: (picked) => onChat({ ...picked, effort: "" }),
       setEffort: (effort) => onChat({ ...ownModel(settings.data, "chat"), effort }), // 没单独选模型的，不能因此写死成现在这个
       toInbox: () => goTo(place.value.kind === "card" ? "inbox:" : place.value.kind === "volume" ? `volume:${place.value.id}` : "page:world"),
@@ -115,7 +117,7 @@ export default {
   },
   template: `
     <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :step="step" :next="next?.data" :step-busy="going || !!running?.stopping" :status="status" :request="request"
-               :shelf="shelf" :ref-groups="groups" :closable="closable" :actions="actions" @close="$emit('close')" @need-refs="picking = true" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
+               :shelf="shelf" :skills="skills" :ref-groups="groups" :closable="closable" :actions="actions" @close="$emit('close')" @need-refs="picking = true" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
                @next="goNext" @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
                @model="setModel" @effort="setEffort" @more="openSettings('providers')" @fill-context="openSettings('providers', status.settings.tasks.chat.using.provider)" @compact="soft(chat.compact())" />`,
 };

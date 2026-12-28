@@ -102,13 +102,15 @@ function toDraft(inbox) {
 
 // ---- 看一章 ----
 
-// 动笔前的打算、查出的毛病、改了哪几处、用到的技巧；作者手写的章没有
-function toProcess({ thought = "", rounds = [] }, skills = [], phase = null) {
-  if (!phase && !thought && !rounds.length) return null;
+// 动笔前的打算、查出的毛病、改了哪几处、用到的技巧（skills）、用上了作者装的哪几个 Skill（own：写、查、改的时候都算）；作者手写的章没有
+function toProcess({ thought = "", rounds = [], skills: writing = [], check_skills: checking = {} }, skills = [], phase = null) {
+  const own = [...new Set([...writing, ...Object.values(checking).flat(), ...rounds.flatMap((r) => r.user_skills || [])])];
+  if (!phase && !thought && !rounds.length && !own.length) return null;
   const said = ({ quote, text }) => (quote ? `「${quote}」${text}` : text);
   return {
     phase,
     skills,
+    own,
     thought: thought.split(/\n+/).filter(Boolean),
     found: rounds.flatMap((r) => r.problems.map(said)),
     changed: rounds.flatMap((r) => r.edits.map(({ before, after }) => ({ before, after }))),
@@ -123,7 +125,7 @@ export function toChapterDetail(chapter, material, job, live) {
   return {
     chapterId: chapter.id,
     text: streaming ? live.text : chapter.body,
-    process: writing ? toProcess({ thought: job.detail.thought }, [], DOING[job.step] || "thinking") : toProcess(material.work, material.techniques),
+    process: writing ? toProcess({ thought: job.detail.thought, skills: job.detail.skills }, [], DOING[job.step] || "thinking") : toProcess(material.work, material.techniques),
   };
 }
 

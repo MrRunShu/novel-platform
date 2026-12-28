@@ -14,7 +14,7 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 
 from novel_platform.api.common import Body, Svc
-from novel_platform.errors import InvalidInput
+from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.userskills import links, reading, store
 from novel_platform.userskills.offer import Offer
 from novel_platform.userskills.reading import Found
@@ -83,6 +83,21 @@ def get_skill(skill_id: str, svc: Svc):
     """清单里的一项，另有 body 全文、files 参考文件名、programs 不运行的程序名、
     license 开头写的许可（没写是空串）。"""
     return svc.skills.get(skill_id)
+
+
+@router.get("/{skill_id}/file")
+def get_file(skill_id: str, path: str, svc: Svc):
+    """一份参考文件的全文。"""
+    return {"text": svc.skills.text(skill_id, path)}
+
+
+@router.get("/look/{token}/{n}/file")
+def look_at_file(token: str, n: int, path: str):
+    """看过、还没装的第 n 个，它带的一份参考文件的全文。"""
+    found, _ = _looked.take(token, n)
+    if path not in found.files:
+        raise NotFound(f"「{found.name}」没有「{path}」这份参考文件")
+    return {"text": found.files[path]}
 
 
 # ---- 装 ----

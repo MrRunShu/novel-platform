@@ -1,6 +1,7 @@
 import { computed, onMounted, ref } from "vue";
 import { COMMON } from "../labels/base.js";
 import { SETTINGS } from "../labels/settings.js";
+import SkillsPane from "../skills/SkillsPane.js";
 import { Glyph, Segmented, StateBlock } from "../ui/index.js";
 import ProviderList from "./ProviderList.js";
 import ProviderPane from "./ProviderPane.js";
@@ -10,19 +11,22 @@ import TaskModels from "./TaskModels.js";
 // 左边的分类，各有哪几页；第一页是点分类时开的。加一类：这里加一行，下面加它的内容。
 const GROUPS = [
   { id: "ai", pages: ["tasks", "providers"] },
+  { id: "skills", pages: ["skills"] },
   { id: "storage", pages: ["storage"] },
 ];
 
 // 设置窗口：左边是分类，右边是内容。哪一页都能开（挂在外壳上）。
 // settings 就是 GET /api/settings 的返回，还没到是空，窗口照样先开；这里不发请求，改了什么往外抛，外面存好以后把新的 settings 传回来。
 export default {
-  components: { Glyph, ProviderList, ProviderPane, Segmented, StateBlock, StoragePane, TaskModels },
+  components: { Glyph, ProviderList, ProviderPane, Segmented, SkillsPane, StateBlock, StoragePane, TaskModels },
   props: {
     settings: { type: Object, default: null },
     storage: { type: Object, default: null }, // 书籍保存位置；change 是换到哪一步了。都见 app/storage.js
     change: { type: Object, required: true },
+    skills: { type: Object, required: true }, // 装着的 Skill 和能对它做的事，见 app/skills.js；那一页自己写在读、没读出来
+    skillActions: { type: Object, required: true },
     failed: { type: String, default: "" }, // 没读出来的原因
-    startPage: { type: String, default: "" }, // tasks | providers | storage；空是看连没连过服务商
+    startPage: { type: String, default: "" }, // tasks | providers | skills | storage；空是看连没连过服务商
     startProvider: { type: String, default: "" }, // 直接开哪一家
     busy: { type: Object, default: null }, // { where: "connect" | "model", provider }
     outcome: { type: Object, default: null }, // { where, provider, ok, text }：上一个动作的结果，见 ProviderPane
@@ -52,7 +56,8 @@ export default {
       <nav class="st-nav" :aria-label="SETTINGS.title"><b>{{ SETTINGS.title }}</b>
         <button v-for="g in GROUPS" :key="g.id" type="button" class="st-nav__item" :class="{ 'st-nav__item--on': g === group }" :aria-current="g === group ? 'page' : null"
                 @click="g !== group && open(g.pages[0])">{{ SETTINGS.groups[g.id] }}</button></nav>
-      <div class="st-main">
+      <SkillsPane v-if="page === 'skills'" :shelf="skills" :actions="skillActions" @close="$emit('close')" />
+      <div v-else class="st-main">
         <div class="st-head">
           <button v-if="provider" type="button" class="st-back" @click="open('providers')">{{ SETTINGS.allProviders }}</button>
           <Segmented v-else-if="tabs.length > 1 && ready" :model-value="page" :options="tabs" :label="SETTINGS.groups[group.id]" @update:model-value="open" />

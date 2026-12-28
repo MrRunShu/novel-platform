@@ -345,7 +345,7 @@ def _work_through(
         job.progress(todo=todo)
         if item["mode"] in _SCOPES:
             desk = Desk(job, service, card_id, trace.Job(f"连读{_SCOPES[item['mode']]}"), auto)
-            with chosen.scope(None):  # 作者指定的是写那几章用的，连读只给名单
+            with chosen.scope([]):  # 作者指定的是写那几章用的，连读只给名单
                 notes += _review(desk, item)
         else:
             order = _order(service, job.novel_id, card_id, item)

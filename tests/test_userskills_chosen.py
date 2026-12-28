@@ -50,10 +50,10 @@ class Room(Desk):
         self.page = f"card:{self.card}"
         self.skill = install(self.svc)
 
-    def say(self, text: str, *lines, skill: str | None = None, **kw) -> list[dict]:
+    def say(self, text: str, *lines, skills=(), **kw) -> list[dict]:
         """在故事卡页说一句，等引出来的活都做完。lines 是聊天 AI 依次的回复，最后补一句「好」。"""
         self.model.lines += [*(x if isinstance(x, Exception) else ai_message("", x) for x in lines), ai_message("好")]
-        events = list(chat_send(self.svc, self.nid, self.page, text, skill=skill or "", **kw))
+        events = list(chat_send(self.svc, self.nid, self.page, text, skills=skills, **kw))
         self.wait()
         return events
 
@@ -73,13 +73,13 @@ def b(tmp_path):
 
 
 def test_what_he_picked_goes_with_that_sentence_only(b):
-    b.say("怎么写打斗", skill=b.skill["id"])
+    b.say("怎么写打斗", skills=[b.skill["id"]])
     assert WHOLE in b.heard()[0] and "作者指定这一次用它" in b.heard()[0]
     said = chat_history(b.svc, b.nid, b.page)["messages"][0]
-    assert said["skill"] == {"id": b.skill["id"], "name": "听雪"}
+    assert said["chosen_skills"] == [{"id": b.skill["id"], "name": "听雪"}]
     b.say("那对话呢")
     assert WHOLE not in b.heard()[-1] and "- 听雪：" in b.heard()[-1]
-    assert "skill" not in chat_history(b.svc, b.nid, b.page)["messages"][-2]
+    assert "chosen_skills" not in chat_history(b.svc, b.nid, b.page)["messages"][-2]
     assert all(WHOLE not in str(m.content) for m in chat_memory(b.svc, b.nid, b.page))
     assert WHOLE not in str(chat_history(b.svc, b.nid, b.page))
 
@@ -88,20 +88,20 @@ def test_what_he_picked_goes_with_that_sentence_only(b):
 def test_one_that_cannot_be_used_is_refused_at_once(b, how, why):
     b.svc.skills.turn(b.skill["id"], False) if how == "off" else b.svc.skills.remove(b.skill["id"])
     session = chat_session(b.svc, b.nid, b.page)
-    body = {"page_scope": b.page, "text": "换一份", "skill": b.skill["id"]}
+    body = {"page_scope": b.page, "text": "换一份", "skills": [b.skill["id"]]}
     assert why in b.call("POST", f"/chat/{session}", body, status=400)["detail"]
     assert chat_history(b.svc, b.nid, b.page)["messages"] == [] and not b.svc.chat.is_busy(b.nid, session)
 
 
 def test_trying_again_takes_it_from_the_sentence_not_from_the_page(b):
     other = install(b.svc, "观火")
-    events = b.say("怎么写", RuntimeError("断网"), skill=b.skill["id"])
+    events = b.say("怎么写", RuntimeError("断网"), skills=[b.skill["id"]])
     assert events[-1]["event"] == "error"
     b.model.lines.clear()
-    b.say("怎么写", retry=True, skill=other["id"])
+    b.say("怎么写", retry=True, skills=[other["id"]])
     assert WHOLE in b.heard()[-1] and "观火的全文" not in b.heard()[-1]
     b.model.lines.clear()
-    b.say("再来", RuntimeError("断网"), skill=b.skill["id"])
+    b.say("再来", RuntimeError("断网"), skills=[b.skill["id"]])
     b.svc.skills.turn(b.skill["id"], False)
     with pytest.raises(InvalidInput, match="停用着"):
         b.say("再来", retry=True)
@@ -110,11 +110,55 @@ def test_trying_again_takes_it_from_the_sentence_not_from_the_page(b):
 def test_an_answer_goes_with_the_sentence_that_led_to_the_question(b):
     ask = ("ask_user", {"title": "哪一种？", "options": [{"text": "快"}, {"text": "慢"}]})
     b.model.lines = [ai_message("", ask)]
-    list(chat_send(b.svc, b.nid, b.page, "起一张", skill=b.skill["id"]))
+    list(chat_send(b.svc, b.nid, b.page, "起一张", skills=[b.skill["id"]]))
     b.model.lines = [ai_message("", ("plan_stage", {})), ai_message("好")]
     list(chat_answer(b.svc, b.nid, b.page, "o1"))
     b.wait()
     assert WHOLE in b.heard()[-1] and WHOLE in b.model.sent("stage_card")[0]
+
+
+# ---- 一句话指定好几个 ----
+
+
+def test_several_in_one_sentence_all_go_with_it(b):
+    b.begin()
+    fire = install(b.svc, "观火")
+    b.say("想一章", ("plan_chapter", {}), skills=[b.skill["id"], fire["id"], b.skill["id"]])
+    for sent in (b.heard()[0], b.model.sent("chapter_ideas")[0]):
+        assert WHOLE in sent and "观火的全文" in sent and "这 2 个" in sent
+    assert b.idea()["draft"]["body"]["skills"] == ["听雪", "观火"]
+    assert [x["name"] for x in b.last_job()["detail"]["chosen_skills"]] == ["听雪", "观火"]
+    said = chat_history(b.svc, b.nid, b.page)["messages"][0]
+    assert [x["name"] for x in said["chosen_skills"]] == ["听雪", "观火"]
+
+
+def test_too_many_in_one_sentence_is_refused(b):
+    session = chat_session(b.svc, b.nid, b.page)
+    body = {"page_scope": b.page, "text": "写", "skills": [install(b.svc, f"第{x}个")["id"] for x in "一二三四五六"]}
+    assert "最多指定 5 个" in b.call("POST", f"/chat/{session}", body, status=400)["detail"]
+
+
+def test_answering_with_one_of_them_gone_keeps_the_other(b):
+    fire = install(b.svc, "观火")
+    ask = ("ask_user", {"title": "哪一种？", "options": [{"text": "快"}, {"text": "慢"}]})
+    b.model.lines = [ai_message("", ask)]
+    list(chat_send(b.svc, b.nid, b.page, "起一张", skills=[b.skill["id"], fire["id"]]))
+    b.svc.skills.turn(b.skill["id"], False)
+    b.model.lines = [ai_message("好")]
+    events = list(chat_answer(b.svc, b.nid, b.page, "o1"))
+    assert {"event": "skill_off", "data": {"names": ["听雪"], "why": "停用了"}} in events
+    assert WHOLE not in b.heard()[-1] and "观火的全文" in b.heard()[-1]
+
+
+def test_saying_two_out_loud_uses_both(b):
+    b.begin()
+    install(b.svc, "观火")
+    one, two = (
+        ("choose_skill", {"name": "听雪", "words": "用听雪"}),
+        ("choose_skill", {"name": "观火", "words": "用观火"}),
+    )
+    b.say("用听雪，也用观火，想一章", one, two, ("plan_chapter", {}))
+    assert b.idea()["draft"]["body"]["skills"] == ["听雪", "观火"]
 
 
 # ---- 这一轮 → 后台活 ----
@@ -124,20 +168,20 @@ def test_a_draft_made_over_again_uses_it_and_the_next_one_does_not(b):
     b.begin()
     b.draft("chapter")
     b.model.sides["chapter_ideas"] = ideas_reply("一", "二", "三")
-    b.say("换一份", ("revise_draft", {}), skill=b.skill["id"])
+    b.say("换一份", ("revise_draft", {}), skills=[b.skill["id"]])
     assert WHOLE in b.model.sent("chapter_ideas")[-1] and b.idea()["draft"]["body"]["skills"] == ["听雪"]
-    assert b.last_job()["detail"]["skill"]["name"] == "听雪"
+    assert b.last_job()["detail"]["chosen_skills"][0]["name"] == "听雪"
     b.model.sides["chapter_ideas"] = ideas_reply("四", "五", "六")
     b.say("再换一份", ("revise_draft", {}))
     assert WHOLE not in b.model.sent("chapter_ideas")[-1] and "skills" not in b.idea()["draft"]["body"]
-    assert "skill" not in b.last_job()["detail"]
+    assert "chosen_skills" not in b.last_job()["detail"]
 
 
 def test_settling_out_loud_writes_the_chapter_with_it(b):
     b.begin()
     b.draft("chapter")
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
-    b.say("就第一条", settle, skill=b.skill["id"])
+    b.say("就第一条", settle, skills=[b.skill["id"]])
     for role in ("chapter_think", "chapter_write"):
         assert WHOLE in b.model.sent(role)[0]
     assert b.work()["skills"] == ["听雪"]
@@ -148,11 +192,11 @@ def test_writing_and_revising_from_chat_use_it(b):
     b.write_next()
     [chapter] = b.route()["chapters"]
     b.model.seen.clear()
-    b.say("重写", ("write_chapter", {"chapter": f"chapter:{chapter['id']}"}), skill=b.skill["id"])
+    b.say("重写", ("write_chapter", {"chapter": f"chapter:{chapter['id']}"}), skills=[b.skill["id"]])
     assert WHOLE in b.model.sent("chapter_write")[0]
     b.model.sides["rework_check"] = found()
     remark = {"chapter": f"chapter:{chapter['id']}", "sentence": "船家倒了一碗酒。", "opinion": "两碗"}
-    b.say("这句改改", ("revise_text", {"remarks": [remark]}), skill=b.skill["id"])
+    b.say("这句改改", ("revise_text", {"remarks": [remark]}), skills=[b.skill["id"]])
     assert WHOLE in b.model.sent("chapter_revise")[-1]
     assert b.last_job()["detail"]["result"]["skills"] == ["听雪"]
 
@@ -168,7 +212,7 @@ def test_reading_it_all_over_afterwards_does_not_use_it(b):
     ]
     b.draft("chapter")
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
-    b.say("就第一条", settle, skill=b.skill["id"])
+    b.say("就第一条", settle, skills=[b.skill["id"]])
     [revised] = b.model.sent("chapter_revise")
     assert WHOLE not in revised and "- 听雪：" in revised  # AI 还是能自己挑
     works = [chapterstore.read_work(b.root, b.nid, b.card, x["id"]) for x in b.route()["chapters"]]
@@ -193,14 +237,14 @@ def test_what_broke_goes_on_with_it(b, kind):
     else:
         role, call = "chapter_write", ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
         good, b.model.sides[role] = b.model.sides[role], ""
-    b.say("就第一条", call, skill=b.skill["id"])
+    b.say("就第一条", call, skills=[b.skill["id"]])
     assert b.last_job()["state"] == "failed"
     b.model.sides[role] = good
     b.model.seen.clear()
     [broken] = b.items("job:")
     b.act(broken, "yes")
     assert WHOLE in b.model.sent(role)[0] and b.last_job()["state"] == "done"
-    assert b.last_job()["detail"]["skill"]["name"] == "听雪"
+    assert b.last_job()["detail"]["chosen_skills"][0]["name"] == "听雪"
 
 
 def test_a_stopped_draft_goes_on_with_it(b):
@@ -208,7 +252,7 @@ def test_a_stopped_draft_goes_on_with_it(b):
     quick = b.model
     b.model = held = HeldTalker(responses=[], sides=quick.sides, role="chapter_ideas")
     held.lines = [ai_message("", ("plan_chapter", {})), ai_message("好")]
-    list(chat_send(b.svc, b.nid, b.page, "想一章", skill=b.skill["id"]))
+    list(chat_send(b.svc, b.nid, b.page, "想一章", skills=[b.skill["id"]]))
     assert held.reached.wait(20)
     job = b.last_job()
     b.svc.jobs.stop(b.nid, job["id"])
@@ -228,7 +272,7 @@ class HeldTalker(HeldReader, Talker):
 def test_going_on_after_it_was_removed_says_so_and_what_to_do(b):
     b.begin()
     b.model.sides["chapter_ideas"] = "坏的"
-    b.say("想一章", ("plan_chapter", {}), skill=b.skill["id"])
+    b.say("想一章", ("plan_chapter", {}), skills=[b.skill["id"]])
     b.svc.skills.remove(b.skill["id"])
     [broken] = b.items("job:")
     detail = b.act(broken, "yes", status=400)["detail"]
@@ -240,7 +284,7 @@ def test_going_on_after_it_was_removed_says_so_and_what_to_do(b):
 
 def test_one_removed_while_it_is_working_stops_the_work_and_says_why(b):
     b.begin()
-    with chosen.scope({"id": "没有的", "name": "听雪"}):
+    with chosen.scope([{"id": "没有的", "name": "听雪"}]):
         job = b.svc.jobs.start(b.nid, b.card, "outline", "起草", lambda job: _use_it(b))
     b.wait()
     done = b.svc.jobs.read(b.nid, job["id"])
@@ -257,7 +301,7 @@ def _use_it(b) -> None:
 def test_buttons_on_the_card_never_use_it(b):
     b.begin()
     b.model.sides["chapter_ideas"] = "坏的"
-    b.say("要有船", ("plan_chapter", {}), skill=b.skill["id"])
+    b.say("要有船", ("plan_chapter", {}), skills=[b.skill["id"]])
     assert b.last_job()["state"] == "failed"
     b.model.sides["chapter_ideas"] = THREE
     b.draft("chapter")  # 借用上次没做成的那句要求，不借 Skill
@@ -270,23 +314,25 @@ def test_buttons_on_the_card_never_use_it(b):
 
 
 def test_the_scope_is_the_only_way_in_and_out():
-    assert chosen.current() is None
-    with chosen.scope({"id": "a", "name": "甲"}):
-        with chosen.scope(None):
-            assert chosen.current() is None
+    assert chosen.current() == []
+    with chosen.scope([{"id": "a", "name": "甲"}]):
+        with chosen.scope([]):
+            assert chosen.current() == []
         chosen.choose({"id": "b", "name": "乙"})
-        assert chosen.current()["name"] == "乙"
-    assert chosen.current() is None
+        chosen.choose({"id": "b", "name": "乙"})
+        assert [x["name"] for x in chosen.current()] == ["甲", "乙"]
+    assert chosen.current() == []
 
 
 # ---- 嘴上说 ----
 
 
 def _choose(b, said: str, name: str, words: str = "") -> tuple[str, dict | None]:
-    with chosen.scope(None):
+    """返回 (工具说的, 指定上了的那一个)。"""
+    with chosen.scope([]):
         tool = chat_tools(b.svc, b.nid, b.page, said=said, offer=Offer(b.svc.skills))["choose_skill"]
         call = {"type": "tool_call", "id": "x", "name": "choose_skill", "args": {"name": name, "words": words or said}}
-        return tool.invoke(call).content, chosen.current()
+        return tool.invoke(call).content, next(iter(chosen.current()), None)
 
 
 def test_he_says_which_one_and_everything_after_uses_it(b):
@@ -367,7 +413,7 @@ def test_the_files_of_the_one_he_picked_can_be_taken_in_a_draft_and_in_chat(b):
     take = ("read_skill", {"name": "带料", "file": "刀法.md"})
     b.begin()
     b.model.asks["chapter_ideas"] = [[take]]
-    b.say("想一章", take, ("plan_chapter", {}), skill=skill["id"])
+    b.say("想一章", take, ("plan_chapter", {}), skills=[skill["id"]])
     assert "刀法要快" in b.heard()[1] and "刀法要快" in b.model.sent("chapter_ideas")[-1]
     assert b.idea()["draft"]["body"]["skills"] == ["带料"]
 
@@ -390,14 +436,14 @@ def test_naming_it_after_the_work_started_is_told_as_it_is(b):
     use = ("choose_skill", {"name": "听雪", "words": "用听雪"})
     b.say("用听雪想一章", ("plan_chapter", {}), use)
     assert "刚才已经开始的「想这一章写什么」没有带上它" in b.heard()[2]
-    assert "skill" not in b.last_job()["detail"]
+    assert "chosen_skills" not in b.last_job()["detail"]
 
 
 @pytest.mark.parametrize(("how", "why"), [("off", "停用了"), ("gone", "删掉了")])
 def test_a_question_can_still_be_answered_when_it_is_gone(b, how, why):
     ask = ("ask_user", {"title": "哪一种？", "options": [{"text": "快"}, {"text": "慢"}]})
     b.model.lines = [ai_message("", ask)]
-    list(chat_send(b.svc, b.nid, b.page, "起一张", skill=b.skill["id"]))
+    list(chat_send(b.svc, b.nid, b.page, "起一张", skills=[b.skill["id"]]))
     b.svc.skills.turn(b.skill["id"], False) if how == "off" else b.svc.skills.remove(b.skill["id"])
     b.model.lines = [ai_message("好")]
     events = list(chat_answer(b.svc, b.nid, b.page, "o1"))
@@ -423,7 +469,7 @@ def test_removing_it_does_not_hold_up_what_no_longer_needs_it(b):
     b.draft("chapter")
     settle = ("settle_draft", {"words": "就第一条", "changed": "没有", "picked": [{"n": 1}]})
     quick, b.model = b.model, StageBroke(responses=[], sides=b.model.sides)
-    b.say("就第一条", settle, skill=b.skill["id"])
+    b.say("就第一条", settle, skills=[b.skill["id"]])
     assert b.last_job()["state"] == "failed" and b.last_job()["detail"]["todo"][0]["mode"] == "stage"
     b.model = quick
     b.svc.skills.remove(b.skill["id"])

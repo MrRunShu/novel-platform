@@ -1,14 +1,14 @@
 import { computed } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { COMMON } from "../labels/base.js";
-import { SayBar } from "../ui/index.js";
+import { SayBar, SkillsUsed } from "../ui/index.js";
 import { EditText, SaidLine, SmallCheck } from "./IdeaParts.js";
 import { OWN, hasChoice, turnAnswer, turnDone, turnRedo } from "./ideaEdits.js";
 import { IDEA } from "./labels.js";
 
 // 转折点写之前停下来问：出了什么事、怎么选。两样都能改，也能自己写一种。draft 见 ideaEdits.js。
 export default {
-  components: { EditText, SaidLine, SayBar, SmallCheck },
+  components: { EditText, SaidLine, SayBar, SkillsUsed, SmallCheck },
   directives: { autoGrow },
   props: { card: { type: Object, required: true }, draft: { type: Object, required: true }, busy: Boolean },
   emits: ["answer"],
@@ -52,7 +52,7 @@ export default {
       <SaidLine :said="idea.said" />
       <SayBar v-model="draft.opinion" :hint="IDEA.turnOpinion" :label="IDEA.opinion" :submit="IDEA.redo" :busy="locked" @submit="redo" />
     </div>
-    <div class="ch-acts"><button type="button" class="ui-lk ui-lk--s ui-lk--gray ch-acts__left" :title="IDEA.noTurningTip" :disabled="locked" @click="$emit('answer', { key: 'no' })">{{ IDEA.noTurning }}</button><span class="ui-sp"></span>
+    <div class="ch-acts"><button type="button" class="ui-lk ui-lk--s ui-lk--gray ch-acts__left" :title="IDEA.noTurningTip" :disabled="locked" @click="$emit('answer', { key: 'no' })">{{ IDEA.noTurning }}</button><SkillsUsed v-if="ready" :names="body.skills" /><span v-if="!ready || !body.skills" class="ui-sp"></span>
       <span v-if="!ready" class="ch-need">{{ IDEA.pickFirst }}</span>
       <button type="button" class="ui-b1" :disabled="locked || !ready" @click="yes">{{ busy ? COMMON.busy : IDEA.writeThis }}</button></div>`,
 };

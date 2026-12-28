@@ -225,8 +225,8 @@ class Jobs:
         这个对象上以前的活到这时清掉，只有 keep 这一种没做完的留着。
         作者这一回指定了 Skill 的，记进 detail：干活的线程里照样指定着，断了接着来还找得到。"""
         detail = dict(detail or {})
-        if skill := chosen.current():
-            detail[chosen.KEY] = skill
+        if skills := chosen.current():
+            detail[chosen.KEY] = skills
         job, row = self._claim(novel_id, owner_id, kind, label, True, detail, accept, keep)
         chosen.started(kind, label)
         self._launch(job, work, row)
@@ -258,16 +258,16 @@ class Jobs:
         now = changelog.current()
         turn = now if now and now.kind == changelog.TURN else None
         run = functools.partial(
-            contextvars.Context().run, self._run, job, work, entered, turn, row["detail"].get(chosen.KEY)
+            contextvars.Context().run, self._run, job, work, entered, turn, row["detail"].get(chosen.KEY, [])
         )
         activity.start(job.novel_id, run, f"job-{job.id}")
         entered.wait()  # 返回时这件活已经算「在跑」：这本书从此刻起不让退回
 
     def _run(
-        self, job: Job, work: Work, entered: threading.Event, turn: changelog.Change | None, skill: dict | None
+        self, job: Job, work: Work, entered: threading.Event, turn: changelog.Change | None, skills: list[dict]
     ) -> None:
         end, then = {"state": store.DONE}, None
-        with activity.working(job.novel_id), changelog.scope(turn), chosen.scope(skill):
+        with activity.working(job.novel_id), changelog.scope(turn), chosen.scope(skills):
             entered.set()
             try:
                 with stopping.stop_on(job.stopping):

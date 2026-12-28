@@ -1,0 +1,46 @@
+import { api } from "../api.js";
+import { resource } from "../book/resource.js";
+import { SKILLS } from "../labels/skills.js";
+
+const MB = 1024 * 1024;
+const SIZE_MAX = 20; // MB。和后端一样：太大的传到一半会被掐断，那时只看得到「连不上」，所以先在这里说清
+const COUNT_MAX = 500;
+
+// 作者装的写作 Skill，全软件一份：{ skills: [{ id, name, when, category, on, from_where }], categories 真有 Skill 的, builtin_categories 自带的 }
+export const skills = resource(() => api("GET", "/skills"));
+
+const at = (id, tail = "") => `/skills/${encodeURIComponent(id)}${tail}`;
+async function changed(work) {
+  const made = await work;
+  await skills.load();
+  return made;
+}
+
+// 三种来法：{ files: [File] }｜{ url }｜{ name, when, body } 自己写的
+function formOf({ files = [], ...cells }) {
+  if (files.length > COUNT_MAX) throw new Error(SKILLS.tooMany(files.length, COUNT_MAX));
+  if (files.reduce((sum, f) => sum + f.size, 0) > SIZE_MAX * MB) throw new Error(SKILLS.tooBig(SIZE_MAX));
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file, file.name);
+    if (file.webkitRelativePath) form.append("paths", file.webkitRelativePath);
+  }
+  for (const [key, value] of Object.entries(cells)) form.append(key, value);
+  return form;
+}
+
+const look = async (source) => api("POST", "/skills/look", formOf(source));
+// 装上看过的第 n 个；同名的换掉
+const add = ({ token, n = 1, when }) => changed(api("POST", "/skills", { token, n, when }));
+
+// 设置里那一页要做的事，都返回 Promise，办完 skills 已经是新的
+export const skillActions = {
+  look, // 读出里面有几个，不装：{ token, from_where, found: [{ n, name, when, body, files, programs, from_file, notes }], bad: [{ name, why }] }
+  add,
+  write: async (cells) => add({ token: (await look(cells)).token, when: cells.when }),
+  read: (id) => api("GET", at(id)), // 清单里的一项，另有 body、files、programs
+  file: ({ id, token, n }, path) => api("GET", (id ? at(id) : `/skills/look/${token}/${n}`) + `/file?path=${encodeURIComponent(path)}`).then((x) => x.text),
+  edit: (id, cells) => changed(api("PUT", at(id), cells)),
+  turn: (id, on) => changed(api("PUT", at(id, "/on"), { on })),
+  remove: (id) => changed(api("DELETE", at(id))),
+};

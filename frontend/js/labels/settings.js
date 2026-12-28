@@ -2,7 +2,7 @@
 
 export const SETTINGS = {
   title: "设置",
-  groups: { ai: "AI 模型", storage: "存储" }, // 左边的分类
+  groups: { ai: "AI 模型", skills: "Skill", storage: "存储" }, // 左边的分类
   pages: { tasks: "模型分配", providers: "服务商" },
   allProviders: "‹ 全部服务商",
 };

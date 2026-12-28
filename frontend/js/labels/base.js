@@ -48,6 +48,7 @@ export const COMMON = {
   see: "查看 ›",
   toSettings: "去设置 ›",
   unnamed: "未命名",
+  usedSkills: (names) => `用了 Skill：${names.join("、")}`,
   noMatch: "无匹配结果",
   duplicate: "已存在同名的",
   required: "必填",

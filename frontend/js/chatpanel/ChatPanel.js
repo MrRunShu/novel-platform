@@ -15,7 +15,7 @@ const PRESSED_MS = 3000; // 他点过以后这么久之内换的，才算是他�
 // （go 是去看某样东西，带引用）。
 //
 // actions（都返回 Promise；抛错时原因显示在按下的那个地方，resolve 时外面的数据应该已经是新的）：
-//   send(文字)            收下了就 resolve，不等回复完
+//   send(文字, 指定的 Skill)  收下了就 resolve，不等回复完
 //   row(row, 动作)        记录里一行上的事：undo retry go next rewind fork
 //   card(card, 回答)      待处理的一张卡；回答的形状见 cards.js
 //   searchSessions renameSession removeSession
@@ -35,6 +35,7 @@ export default {
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
     shelf: { type: Object, default: null }, // 模板库，和世界观页用同一个（worldtemplates/useShelf.js）；有 type=template 的卡时必须给
     refGroups: { type: Array, default: null }, // 阶段卡「引用内容」能挑的，见 ui/RefPicker.js；抛过 need-refs 以后再给就行
+    skills: { type: Object, default: null }, // 装着的 Skill { data, error, load }，见 app/skills.js；不给就不能打「/」
     closable: Boolean,
     actions: { type: Object, required: true },
   },
@@ -69,7 +70,7 @@ export default {
       rewinding.value = null;
     }
 
-    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs") });
+    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf, refGroups: computed(() => props.refGroups), next: computed(() => props.next), needRefs: () => emit("need-refs"), skills: computed(() => props.skills?.data?.skills || []) });
 
     // 点完「确定」「去做」，同一处马上换成「撤销」「停」：手慢再点一下就误按了
     const settling = ref(false);
@@ -102,7 +103,7 @@ export default {
                @reached="target = ''" @stop-job="$emit('stop-job')" @reload="$emit('reload')" />
       <ChatDock :cards="cards" :act="actions.card" :pinned="pinned" :fold-tick="foldTick" @inbox="$emit('inbox')" />
       <Composer ref="composerBox" :conversation-id="conversation.id" :context="composer" :replying="!!reply" :stopping="!!reply?.stopping" :blocked="blocked" :job-running="!!job"
-                :send="actions.send" @sent="foldTick++" @stop="$emit('stop-reply')" @handoff="$emit('handoff')" @only-notes="$emit('only-notes')"
+                :skills="skills" :send="actions.send" @sent="foldTick++" @stop="$emit('stop-reply')" @handoff="$emit('handoff')" @only-notes="$emit('only-notes')"
                 @drop-note="$emit('drop-note', $event)" @drop-quote="$emit('drop-quote', $event)" />
       <ChatStatusBar v-if="status" :settings="status.settings" :used-tokens="status.usedTokens" :compacting="status.compacting" @model="$emit('model', $event)"
                      @effort="$emit('effort', $event)" @more="$emit('more')" @fill-context="$emit('fill-context')" @compact="$emit('compact')" @new-chat="$emit('new-session')" />

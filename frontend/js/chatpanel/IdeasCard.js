@@ -1,7 +1,7 @@
 import { computed } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { COMMON } from "../labels/base.js";
-import { KindTag, SayBar, refType } from "../ui/index.js";
+import { KindTag, SayBar, SkillsUsed, refType } from "../ui/index.js";
 import { EditText, SaidLine, SmallCheck } from "./IdeaParts.js";
 import { chapterAnswer, chapterRedo, hasPick, ideaEnds, ideaText, turnEnds } from "./ideaEdits.js";
 import { IDEA } from "./labels.js";
@@ -9,7 +9,7 @@ import { IDEA } from "./labels.js";
 // 这一章写什么：三条建议，可以多选、改字、自己写。阶段卡上有还没写的转折点，这一章也能写它，几样能一起挑。
 // 「换一批」只换没勾的；最下面一格是修改意见，写了就照意见重来。draft 见 ideaEdits.js。
 export default {
-  components: { EditText, KindTag, SaidLine, SayBar, SmallCheck },
+  components: { EditText, KindTag, SaidLine, SayBar, SkillsUsed, SmallCheck },
   directives: { autoGrow },
   props: { card: { type: Object, required: true }, draft: { type: Object, required: true }, busy: Boolean },
   emits: ["answer"],
@@ -69,7 +69,7 @@ export default {
       <SaidLine :said="idea.said" />
       <SayBar v-model="draft.opinion" :hint="IDEA.chapterOpinion" :label="IDEA.opinion" :submit="IDEA.redo" :busy="locked" @submit="redo" />
     </div>
-    <div class="ch-acts"><span class="ui-sp"></span>
+    <div class="ch-acts"><SkillsUsed :names="idea.body.skills" /><span v-if="!idea.body.skills" class="ui-sp"></span>
       <button type="button" class="ui-b2" :title="IDEA.swapTip" :disabled="locked" @click="redo">{{ IDEA.swap }}</button>
       <button type="button" class="ui-b1" :disabled="locked || !ready" @click="yes">{{ busy ? COMMON.busy : IDEA.write }}</button></div>`,
 };

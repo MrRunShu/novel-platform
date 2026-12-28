@@ -76,7 +76,11 @@ def test_several_in_one_zip_are_added_one_by_one(page):
         (1, "听雪", ["run.py"], []),
         (2, "观火", [], ["例.md"]),
     ]
+    assert page.call("GET", f"/look/{seen['token']}/2/file?path=例.md") == {"text": "例"}
+    assert "没有" in page.call("GET", f"/look/{seen['token']}/1/file?path=例.md", 404)["detail"]
     made = page.add(seen, n=2)
+    assert page.call("GET", f"/{made['id']}/file?path=例.md") == {"text": "例"}
+    assert "没有" in page.call("GET", f"/{made['id']}/file?path=run.py", 404)["detail"]
     assert page.call("GET", f"/{made['id']}")["files"] == ["例.md"]
     page.add(seen)
     assert [x["name"] for x in page.call("GET")["skills"]] == ["观火", "听雪"]

@@ -396,7 +396,7 @@ def test_bad_words_inside_are_wrapped_and_cannot_pass_for_a_section(tmp_path):
     _checked(offer.read("听雪"))
     _checked(offer.again())
     _checked(offer.full())
-    with chosen.scope({"id": made["id"], "name": "听雪"}):
+    with chosen.scope([{"id": made["id"], "name": "听雪"}]):
         _checked(offer.section())
         assert offer.tools() == [] and offer.used == ["听雪"]
 
@@ -412,14 +412,14 @@ def test_a_name_cannot_carry_a_section_either(tmp_path):
 
 def test_the_reference_files_of_the_chosen_one_can_be_taken(tmp_path):
     offer, made = _offered(tmp_path, files={"刀法.md": "快"})
-    with chosen.scope({"id": made["id"], "name": "听雪"}):
+    with chosen.scope([{"id": made["id"], "name": "听雪"}]):
         assert "用得上就把 file 填上再取：刀法.md" in offer.section() and len(offer.tools()) == 1
         assert "快" in offer.read("听雪", "刀法.md") and "快" in offer.again()
         assert "快" in offer.full() and "没有给" not in offer.full()  # 取过的动笔时也带着
         assert "没有给：刀法.md" in Offer(offer._shelf).full()  # 没取过的，动笔时没有工具
         with pytest.raises(InvalidInput, match="作者指定了用「听雪」"):
             offer.read("别的")
-    with pytest.raises(InvalidInput, match="听雪"), chosen.scope({"id": "没有的", "name": "听雪"}):
+    with pytest.raises(InvalidInput, match="听雪"), chosen.scope([{"id": "没有的", "name": "听雪"}]):
         offer.section()
 
 

@@ -132,16 +132,19 @@ def forgotten(message: BaseMessage) -> BaseMessage:
 # ---- 作者指定的 Skill ----
 
 
-def skill_of(messages: list) -> dict | None:
-    """最后一句作者的话指定了哪个 Skill {id, name}：打「/」选的记在那句话上，嘴上说的记在那以后的工具结果上，后说的算。
+def skills_of(messages: list) -> list[dict]:
+    """最后一句作者的话指定了哪几个 Skill [{id, name}]：打「/」选的记在那句话上，嘴上说的记在那以后的工具结果上，都算。
     答问题卡不算新的一句：那张卡是它引出来的。"""
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage):
-            return message.additional_kwargs["chat"].get(chosen.KEY)
-        for event in getattr(message, "artifact", None) or []:
-            if event["event"] == "skill_used" and event["data"].get("chosen"):
-                return event["data"]["chosen"]
-    return None
+    at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
+    if at is None:
+        return []
+    said = [
+        event["data"]["chosen"]
+        for message in messages[at + 1 :]
+        for event in getattr(message, "artifact", None) or []
+        if event["event"] == "skill_used" and event["data"].get("chosen")
+    ]
+    return list({x["id"]: x for x in [*messages[at].additional_kwargs["chat"].get(chosen.KEY, []), *said]}.values())
 
 
 def with_section(messages: list, text: str) -> list:

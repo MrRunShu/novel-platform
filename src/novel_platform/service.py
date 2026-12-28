@@ -126,8 +126,8 @@ class Service:
         job = self.jobs.read(novel_id, job_id)
         if job is None:
             raise errors.NotFound("找不到这件活")
-        skill = job["detail"].pop(chosen.KEY, None)
-        with chosen.scope(skill and self._still_there(novel_id, job, skill)):  # 新起的活自然又记上
+        skills = job["detail"].pop(chosen.KEY, [])
+        with chosen.scope(filter(None, [self._still_there(novel_id, job, x) for x in skills])):  # 新起的活自然又记上
             return self._resume(novel_id, job)
 
     def _still_there(self, novel_id: str, job: dict, skill: dict) -> dict | None:

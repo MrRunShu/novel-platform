@@ -44,7 +44,7 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
     @ctx.tool("没用上")
     def choose_skill(name: str, words: str):
         """作者嘴上说了要用哪一个 Skill（「用听雪那个」）时用，这一轮后面起草、写正文、改正文都照它；先用它，再用别的工具开始干活。
-        他没说要用，不要用这个；听不准是哪一个，先问他。name 照抄名单上的名字；words：他这句话里说要用它的那几个字，照抄。"""
+        说了好几个的，一个一个来。他没说要用，不要用这个；听不准是哪一个，先问他。name 照抄名单上的名字；words：他这句话里说要用它的那几个字，照抄。"""
         every = shelf.listing()
         heard = spoken.named(words, ctx.said, [x["name"] for x in every], "用哪个 Skill")
         if not heard:
@@ -56,7 +56,7 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
         if not same_name(name, found["name"]):
             raise InvalidInput(f"他说的是「{found['name']}」，不是「{name}」")
         skill = shelf.pick(found["id"])
-        late = "、".join(f"「{label}」" for kind, label in chosen.without() if kind in _USES)
+        late = "、".join(f"「{label}」" for kind, label in chosen.without(skill["id"]) if kind in _USES)
         chosen.choose(skill)
         shelf.touch(skill["id"])
         told = f"这一轮照「{skill['name']}」来，后面起草、写、改都会带上它；它的全文已经给你了。"

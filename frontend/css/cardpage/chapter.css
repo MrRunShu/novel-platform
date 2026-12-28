@@ -35,6 +35,8 @@
 
 /* 写章过程，一行小字 */
 .cp-process { margin-bottom: 10px; }
+.cp-process__row { display: flex; align-items: center; gap: 10px; }
+.cp-process__row > .cp-process__line { flex: none; }
 .cp .cp-process__line { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 2px 8px 2px 0; border: 0; border-radius: var(--ui-r-8); background: transparent; color: var(--ui-ink-2); line-height: 20px; cursor: pointer; }
 .cp .cp-process__line:hover { background: #F6F9F3; }
 .cp-process__line i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-mid-green); }

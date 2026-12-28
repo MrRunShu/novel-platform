@@ -23,6 +23,7 @@ export { default as SayBar } from "./SayBar.js";
 export { default as SearchBox } from "./SearchBox.js";
 export { default as Segmented } from "./Segmented.js";
 export { default as SelectMenu } from "./SelectMenu.js";
+export { default as SkillsUsed } from "./SkillsUsed.js";
 export { default as StateBlock } from "./StateBlock.js";
 export { default as TwoPane } from "./TwoPane.js";
 export { useDismiss } from "./dismiss.js";

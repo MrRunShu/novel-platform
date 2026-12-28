@@ -38,6 +38,9 @@
 .ui-sp { flex: 1; }
 .ui-one { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* 用了哪几个 Skill：一行灰色小字 */
+.ui-skills { font-size: var(--ui-fs-12); line-height: 18px; color: var(--ui-muted); }
+
 /* 按钮 */
 .ui-b1, .ui-b2, .ui-del, .ui-ai {
   flex: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;

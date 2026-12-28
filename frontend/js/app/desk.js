@@ -171,9 +171,10 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, flash, note
     proceed().catch(tell);
   });
 
-  async function say(text) {
+  async function say(text, skills = []) {
     const [first, ...more] = quotes.value;
     await chat.say(text, {
+      skills,
       quote: first && { ref: first.ref, text: first.text },
       notes: more.map((q) => ({ label: DESK.alsoQuoted(q.label), text: q.text })),
       queued: running.value && book.jobOf(place.value.owner).kind === "push",

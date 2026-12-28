@@ -1,0 +1,29 @@
+/* 聊天里的 Skill：打「/」弹出的清单、句子里标亮的名字、停在上面弹的小卡。照定稿画布 style.css 的 skd、skh、sktip。 */
+.ch-in { position: relative; }
+.ch-sk { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); z-index: var(--ui-z-pop); max-height: 252px; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border-radius: 18px; background: var(--ui-surface); box-shadow: 0 12px 32px rgba(31, 42, 36, 0.2), 0 0 0 1px #DCE6DF; animation: ui-in 0.16s ease-out; }
+.ch-sk__row { width: 100%; min-height: 40px; box-sizing: border-box; display: flex; align-items: baseline; gap: 10px; padding: 9px 12px; border: 0; border-radius: var(--ui-r-12); background: transparent; line-height: 22px; text-align: left; cursor: pointer; }
+.ch .ch-sk__row { font-size: var(--ui-fs-14); }
+.ch-sk__row b { flex: none; max-width: 45%; font-weight: 600; }
+.ch-sk__row span { flex: 1; font-size: var(--ui-fs-12-5); color: var(--ui-muted); }
+.ch-sk__row:hover { background: var(--ui-tray); }
+.ch-sk__row--on, .ch-sk__row--on:hover { background: var(--ui-soft); }
+.ch-sk__row--on b { color: var(--ui-deep-ink); }
+.ch-sk__none { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; font-size: 13.5px; color: var(--ui-muted); overflow-wrap: anywhere; }
+.ch-sk__none button { flex: none; padding: 0; border: 0; background: transparent; font-weight: 700; cursor: pointer; }
+.ch .ch-sk__none button { font-size: 13.5px; color: var(--ui-deep); }
+
+.ch-write { position: relative; }
+/* 垫着的一层要和框排得一模一样：字号、行高、留白两处一起改 */
+.ch-write .ch-ta { position: relative; display: block; white-space: pre-wrap; overflow-wrap: break-word; }
+.ch-write__under { position: absolute; left: 0; top: 0; width: 100%; height: 100%; box-sizing: border-box; padding: 2px 4px; overflow: hidden; font-size: var(--ui-fs-14); line-height: 1.6; color: var(--ui-ink); white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; }
+.ch-write .ch-ta--lit { color: transparent; caret-color: var(--ui-ink); }
+.ch-skword { font-weight: inherit; color: var(--ui-deep); }
+.ch-write .ch-skword { border-radius: 4px; background: #DCE9DF; box-shadow: 0 0 0 2px #DCE9DF; }
+
+.ch-sktip { position: fixed; z-index: var(--ui-z-dropdown); box-sizing: border-box; max-width: 300px; padding: 10px 14px 11px; border-radius: var(--ui-r-14); background: var(--ui-surface); box-shadow: 0 10px 30px rgba(31, 42, 36, 0.18), 0 0 0 1px var(--ui-line); line-height: 1.6; pointer-events: none; overflow-wrap: anywhere; }
+.ch-sktip small { display: block; font-size: var(--ui-fs-13); color: var(--ui-muted); }
+.ch-sktip span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+
+/* 用了哪几个（.ui-skills）放在回话下面、卡最下面一行的左边 */
+.ch-row > .ui-skills { align-self: flex-start; max-width: 100%; margin-top: 4px; }
+.ch-acts > .ui-skills { flex: 1 1 0; min-width: 110px; }

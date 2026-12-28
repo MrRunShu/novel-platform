@@ -1,6 +1,6 @@
 """一次模型调用带着的 Skill：给哪些、怎么说、最多取几个、用了谁，都在这里，各处不各拼一遍。
 
-平时只给名单，AI 用得上时自己点名取全文；作者指定了，直接给那一个的全文，不给名单，只让 AI 取它的参考文件。
+平时只给名单，AI 用得上时自己点名取全文；作者指定了，直接给那几个的全文，不给名单，只让 AI 取它们的参考文件。
 Skill 是外来的文字：包在明确的头尾里，里面的标题降级，冒充不了材料的分段。
 """
 
@@ -23,6 +23,7 @@ _GUARD = (
 )
 _ROSTER = "下面是名单和各自什么时候用。这一次用得上哪个，先用 read_skill 取它的全文，最多取 {most} 个；都用不上就不取。"
 _CHOSEN = "作者指定这一次用它。"
+_CHOSEN_MANY = "作者指定这一次用这 {n} 个，都要用上。"
 _LEFT_OUT = "（它另外带的参考文件这一次没有给：{names}）"
 _CAN_READ = "（它另外带了参考文件，用得上就把 file 填上再取：{names}）"
 _HEADING = re.compile(r"^[ \t\u3000]*([#＃]+)[ \t\u3000]*", re.MULTILINE)
@@ -31,7 +32,7 @@ _UNDERLINE = re.compile(r"^[ \t]*(?:=+|-{2,})[ \t]*$", re.MULTILINE)  # 标题�
 
 class Offer:
     """每次调用建一份。taken 是以前就用上的（想这一章时取过的），接着写时照样带上全文。
-    指定的那一个停用了、删掉了，section 和 full 抛 InvalidInput，说清是哪一种。"""
+    指定的停用了、删掉了，section 和 full 抛 InvalidInput，说清是哪一种。"""
 
     def __init__(self, shelf: Shelf, taken: Iterable[dict] = ()) -> None:
         self._shelf = shelf
@@ -50,14 +51,15 @@ class Offer:
     def taken(self) -> list[dict]:
         """用上的 [{id, name, files 取过哪几份参考文件}]，存下来，接着写时交给下一个 Offer。"""
         got = {i: {"id": i, "name": name, "files": [x for x in files if x]} for i, (name, files) in self._got.items()}
-        picked = chosen.current()
-        first = {picked["id"]: {**picked, "files": got.get(picked["id"], {}).get("files", [])}} if picked else {}
+        first = {x["id"]: {**x, "files": got.get(x["id"], {}).get("files", [])} for x in chosen.current()}
         return list((first | {i: x for i, x in got.items() if i not in first}).values())
 
     def section(self) -> str:
-        """放进材料的一段：指定的那一个的全文，没指定是名单；都没有是空串。"""
+        """放进材料的一段：指定的那几个的全文，没指定是名单；都没有是空串。"""
         if picked := chosen.current():
-            return section(_TITLE, joined(_GUARD, _CHOSEN, self._whole(self._shelf.pick(**picked), _CAN_READ)))
+            told = _CHOSEN if len(picked) == 1 else _CHOSEN_MANY.format(n=len(picked))
+            texts = [self._whole(self._shelf.pick(**x), _CAN_READ) for x in picked]
+            return section(_TITLE, joined(_GUARD, told, *texts))
         if not self._on:
             return ""
         shown = self._on
@@ -77,10 +79,10 @@ class Offer:
         return section(_TITLE, joined(_GUARD, *texts)) if texts else ""
 
     def drop_lost(self) -> list[str]:
-        """取过、现在给不了的，不再算用上了，每个返回一句为什么；改过名的换成现在的名字。指定的那一个不在内，见类的说明。"""
-        picked, out = chosen.current() or {"id": ""}, []
+        """取过、现在给不了的，不再算用上了，每个返回一句为什么；改过名的换成现在的名字。指定的不在内，见类的说明。"""
+        picked, out = {x["id"] for x in chosen.current()}, []
         for skill_id, (name, files) in list(self._got.items()):
-            if skill_id == picked["id"]:
+            if skill_id in picked:
                 continue
             if why := self._shelf.why_not(skill_id):
                 out.append(f"「{name}」后来{why}")
@@ -116,20 +118,22 @@ class Offer:
     @property
     def has_roster(self) -> bool:
         """这一次给的是不是名单。"""
-        return bool(self._on) and chosen.current() is None
+        return bool(self._on) and not chosen.current()
 
     @property
     def can_read(self) -> bool:
-        """有没有东西可取：名单上的，或指定的那一个带的参考文件。"""
-        picked = chosen.current()
-        return bool(self._shelf.get(self._shelf.pick(**picked)["id"])["files"]) if picked else bool(self._on)
+        """有没有东西可取：名单上的，或指定的那几个带的参考文件。"""
+        if picked := chosen.current():
+            return any(self._shelf.get(self._shelf.pick(**x)["id"])["files"] for x in picked)
+        return bool(self._on)
 
     def read(self, name: str, file: str = "") -> str:
         """取全文或一份参考文件，算用上了。同一个再取不多算；不在名单上、取得太多、没有这份文件都抛错说清。"""
         picked = chosen.current()
-        row = _named([self._shelf.pick(**picked)] if picked else self._on, name)
+        row = _named([self._shelf.pick(**x) for x in picked] if picked else self._on, name)
         if row is None:
-            raise InvalidInput(f"作者指定了用「{picked['name']}」，只能取它的" if picked else f"名单上没有「{name}」")
+            names = "」「".join(x["name"] for x in picked)
+            raise InvalidInput(f"作者指定了用「{names}」，只能取它的" if picked else f"名单上没有「{name}」")
         if row["id"] not in self._got and not picked and len(self._got) >= MOST:
             names = "」「".join(name for name, _ in self._got.values())
             raise InvalidInput(f"一次最多用 {MOST} 个，已经取了「{names}」，照手上有的写")
