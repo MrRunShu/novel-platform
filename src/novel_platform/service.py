@@ -29,6 +29,8 @@ from novel_platform.storage import (
     shelf,
     state,
 )
+from novel_platform.userskills import chosen
+from novel_platform.userskills.store import FOLDER, Shelf
 from novel_platform.world import blend, opening
 from novel_platform.writing import reviewing, rework, write_chapter
 
@@ -36,8 +38,10 @@ _ON_CARD = (write_chapter.KIND, deduce.KIND, chapters.KIND)  # 做完以后，�
 
 
 class Service:
-    def __init__(self, root: Path, models: Models) -> None:
+    def __init__(self, root: Path, models: Models, skills: Shelf | None = None) -> None:
+        """skills 是作者装的 Skill，全软件一份，运行时一定给；测试不给，就放在这批书旁边，碰不到用户的那一份。"""
         self.root = Path(root)
+        self.skills = skills or Shelf(self.root / FOLDER)
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
         self.opening = opening.Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
@@ -127,6 +131,22 @@ class Service:
         job = self.jobs.read(novel_id, job_id)
         if job is None:
             raise errors.NotFound("找不到这件活")
+        skills = job["detail"].pop(chosen.KEY, [])
+        with chosen.scope(filter(None, [self._still_there(novel_id, job, x) for x in skills])):  # 新起的活自然又记上
+            return self._resume(novel_id, job)
+
+    def _still_there(self, novel_id: str, job: dict, skill: dict) -> dict | None:
+        """接着做时照样指定着的；用不了了，剩下的又不用它，就当没指定，不挡着。"""
+        try:
+            return self.skills.pick(**skill)
+        except errors.InvalidInput as exc:
+            if job["kind"] not in (outline.KIND, rework.KIND, write_chapter.KIND):
+                return None
+            if job["kind"] == write_chapter.KIND and not write_chapter.needs_chosen(self, novel_id, job):
+                return None
+            raise errors.InvalidInput(f"{exc}。不想用它了，先点「不用了」，再重新开始") from exc
+
+    def _resume(self, novel_id: str, job: dict) -> dict:
         owner_id, kind, onward = job["owner_id"], job["kind"], job["detail"].get("relay", "")
         if kind == deduce.KIND:
             return deduce.resume(self, novel_id, owner_id, relay=onward)
@@ -151,7 +171,7 @@ class Service:
             return rework.start(self, novel_id, owner_id, job["detail"]["notes"])
         if kind in reviewing.KINDS:
             return reviewing.resume(self, novel_id, job)
-        return write_chapter.resume_writing(self, novel_id, job_id)
+        return write_chapter.resume_writing(self, novel_id, job["id"])
 
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
         """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝；正在审的先停下。"""

@@ -207,3 +207,5 @@ export const STORAGE_CASES = {
 STORAGE_CASES.plain = STORAGE_CASES.one;
 
 export const SETTINGS_NO_CONTEXT = settingsWith(SETTINGS_CASES.full.providers, ["google", "gemini-3.6-flash"], { chat: ["custom", "my-finetune-with-a-very-long-model-name-v2"] });
+
+export const SKILL_SHELF = { data: { skills: [], categories: [], builtin_categories: ["通用"], recommended: [] }, error: "", load() {} };

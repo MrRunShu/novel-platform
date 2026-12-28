@@ -1,5 +1,7 @@
 """对外的入口：起草、定下、照一句话重来、接着断了的来，和摆给作者看的样子。三种建议各自怎么做，在各自的文件里。"""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from novel_platform.outline.material import names_of
 from novel_platform.storage import chapterstore, drafts, novels, route
 from novel_platform.storage import jobs as job_store
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills import chosen
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -38,6 +41,20 @@ def draft(
         return resume(service, novel_id, failed, wish, keep, edits)
     more = {"keep": keep} if kind == drafts.CHAPTER else {}
     return _WAYS[kind].draft(service, novel_id, card_id, wish, edits=edits, **more)
+
+
+@contextmanager
+def same_skills(service: "Service", novel_id: str, draft_id: str) -> Iterator[None]:
+    """在里面重来，照样用作者为这一份指定过的 Skill。后来停用、删掉的不带，在对话里说一声。"""
+    with novels.session(service.root, novel_id) as s:
+        picked, left = drafts.read(s, draft_id)["body"].get(drafting.CHOSEN, []), []
+    for x in picked:
+        if why := service.skills.why_not(x["id"]):
+            service.chat.tell(novel_id, "skill_off", {"names": [x["name"]], "why": why})
+        else:
+            left.append(x)
+    with chosen.scope(left):
+        yield
 
 
 def _failed(service: "Service", novel_id: str, card_id: str) -> dict | None:
@@ -109,9 +126,9 @@ def answer(
             cells["turns"] = [{"text": turn_text}] if turn_text else []
         return cells | ({"finish": True} if finish else {})
     if kind == drafts.CHAPTER:
-        chosen = {"picked": [{**x, **ends} for x in picked], "own": own, "turn": turn, **cells}
-        chosen |= {"own_ends_stage": ends_stage} if own and ends else {}
-        return chosen | ({"turn_ends_stage": ends_stage} if turn and ends else {})
+        picks = {"picked": [{**x, **ends} for x in picked], "own": own, "turn": turn, **cells}
+        picks |= {"own_ends_stage": ends_stage} if own and ends else {}
+        return picks | ({"turn_ends_stage": ends_stage} if turn and ends else {})
     if len(picked) + bool(own) != 1:
         raise InvalidInput("转折点只能选一种，先问清楚是哪一种")
     return {**cells, **ends, **({"own": own} if own else {"pick": picked[0]})}
@@ -154,7 +171,7 @@ def shown(s: Session, found: dict) -> dict:
     used = [*body.get("refs", []), *(ref for x in body.get("ideas", body.get("points", [])) for ref in x["uses"])]
     return {
         **{k: found[k] for k in ("id", "kind", "said")},
-        "body": {k: v for k, v in body.items() if k != turning.BACK},
+        "body": {k: v for k, v in body.items() if k not in (turning.BACK, drafting.CHOSEN)},
         "no": no,
         "stage": stage and {k: stage[k] for k in ("id", "n", "name", "goal")},
         "can_finish": found["kind"] == drafts.STAGE and stage is None and bool(stages),

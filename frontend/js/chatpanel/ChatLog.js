@@ -1,6 +1,7 @@
 import { computed, nextTick, onErrorCaptured, ref, watch } from "vue";
+import { skillsUsed } from "../book/chatRows.js";
 import { COMMON, jobText } from "../labels/base.js";
-import { StateBlock } from "../ui/index.js";
+import { SkillsUsed, StateBlock } from "../ui/index.js";
 import { PANEL, ROW } from "./labels.js";
 import { usePanel } from "./panelContext.js";
 import { DoneRow, ErrorRow, HintRow, PointerRow } from "./recordRows.js";
@@ -14,7 +15,8 @@ const FOUND_MS = 2500; // 搜索点过来的那一句亮这么久
 // 记录里的一行。外层这个 div 带 content-visibility：几百行的长对话只排看得见的那些。
 // 一行画不出来（不认识的种类、内容缺了一块）只写一句「无法显示」，别的行照常
 const LogRow = {
-  props: { row: { type: Object, required: true }, latest: Boolean, working: Boolean, found: Boolean },
+  components: { SkillsUsed },
+  props: { row: { type: Object, required: true }, latest: Boolean, working: Boolean, found: Boolean, skills: { type: Array, default: () => [] } },
   setup(props) {
     const view = KINDS[props.row.kind];
     const broken = ref(!view);
@@ -28,7 +30,7 @@ const LogRow = {
   },
   template: `
     <div class="ch-row" :class="{ 'ch-row--fresh': fresh, 'ch-row--found': found }" :data-row="row.id" :data-kind="row.kind">
-      <div v-if="broken" class="ch-hint">{{ ROW.broken }}</div><component :is="view" v-else :row="row" v-bind="extra()" /></div>`,
+      <div v-if="broken" class="ch-hint">{{ ROW.broken }}</div><component :is="view" v-else :row="row" v-bind="extra()" /><SkillsUsed :names="skills" /></div>`,
 };
 
 // 来往记录：自己滚，新的在最下面；作者往上翻时不动，右下出「回到最新」。
@@ -47,7 +49,8 @@ export default {
     const content = ref(null);
     const { arriving } = usePanel();
     const { stuck, toEnd, release, onScroll, onHand, onGrab } = useStickToBottom(box, content);
-    const rows = computed(() => props.conversation.rows);
+    const rows = computed(() => props.conversation.rows.filter((r) => r.kind !== "skills"));
+    const used = computed(() => skillsUsed(props.conversation.rows, !!props.reply));
     const latestReport = computed(() => rows.value.findLast((r) => r.kind === "report")?.id);
     const working = computed(() => !!props.job || props.broken);
     // 第一个字出来以后，那一行自己就在长，不再另写「正在想」
@@ -79,7 +82,7 @@ export default {
     watch(() => rows.value.findLast((r) => r.kind === "author")?.id, () => !props.target && nextTick(toEnd));
     // 作者点开、收起记录里的一段时，别跟着拉到底
     const onClick = (e) => e.target.closest("[aria-expanded]") && release();
-    return { box, content, stuck, toEnd, onScroll, onHand, onGrab, onClick, rows, latestReport, working, waiting, found, PANEL, ROW, jobText, COMMON };
+    return { box, content, stuck, toEnd, onScroll, onHand, onGrab, onClick, rows, used, latestReport, working, waiting, found, PANEL, ROW, jobText, COMMON };
   },
   template: `
     <div class="ch-logwrap">
@@ -89,7 +92,7 @@ export default {
           <StateBlock v-else-if="conversation.state === 'error'" kind="error" :text="conversation.error" @retry="$emit('reload')" />
           <template v-else>
             <p v-if="!rows.length && !job && !reply" class="ch-empty">{{ PANEL.empty }}</p>
-            <LogRow v-for="r in rows" :key="r.id" :row="r" :latest="r.id === latestReport" :working="working && r.id === latestReport" :found="r.id === found" />
+            <LogRow v-for="r in rows" :key="r.id" :row="r" :latest="r.id === latestReport" :working="working && r.id === latestReport" :found="r.id === found" :skills="used.get(r.id)" />
             <div v-if="job" class="ch-row"><div class="ch-pg" role="status">
               <i class="ch-gold" aria-hidden="true"></i><span class="ch-pg__text">{{ jobText(job) }}</span>
               <button type="button" class="ch-stop" :disabled="job.stopping" :title="job.kind === 'push' ? ROW.stopTip.push : ROW.stopTip.other" @click="$emit('stop-job')">

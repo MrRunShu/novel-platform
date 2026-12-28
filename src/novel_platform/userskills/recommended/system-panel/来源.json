@@ -1,0 +1,10 @@
+{
+  "category": "游戏",
+  "templates": [
+    "lord"
+  ],
+  "author": "xiaoyuCR7；另有自己整理的部分",
+  "url": "https://github.com/xiaoyuCR7/general-novel-skill/blob/e667a1a0bfb012ffc837987b7e4e51e0fe4a8fd4/references/genres/xuanhuan-naodong.md",
+  "license": "MIT",
+  "changed": "和同一作者的 dushi-naodong.md（都市脑洞）并成一份，删了平台、禁用词、章数、占比、人物卡字段、开篇公式；点数取舍、岔路、同一面板给不同人看几条，是读一本同类小说自己补的"
+}

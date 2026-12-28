@@ -4,6 +4,7 @@
 export const CHAT = {
   started: (label) => `开始了 · ${label}`,
   skills: (names) => (names.length ? `查过技巧：${names.join("、")}` : "查过技巧，没有合适的"),
+  skillOff: (names, why) => `Skill「${names.join("」「")}」${why}，这次没有用上`,
   unanswered: "没有回答",
   stopped: "已停止",
   summarized: "较早的内容已压缩为摘要",

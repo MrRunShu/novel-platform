@@ -16,6 +16,7 @@ answer        他嘴上选定的，换成 settle 要的样子
 another_turn  只换、只提一个转折点，也是后台活
 redo          照作者在聊天里的一句话重来，正想着的也行
 resume        接着停了、出错的起草
+same_skills   在卡上重来时，照样用他为这一份指定过的 Skill
 shown、told   草稿摆给作者看的样子，和写给聊天 AI 看的样子
 stage_text    定下的一张阶段卡写给模型看
 names_of      草稿和阶段卡里的引用叫什么名字
@@ -24,7 +25,7 @@ names_of      草稿和阶段卡里的引用叫什么名字
 
 from novel_platform.outline.drafting import KIND
 from novel_platform.outline.material import names_of, stage_text
-from novel_platform.outline.run import answer, draft, drop, redo, resume, settle, shown, told
+from novel_platform.outline.run import answer, draft, drop, redo, resume, same_skills, settle, shown, told
 from novel_platform.outline.stage_card import another_turn
 
 __all__ = [
@@ -36,6 +37,7 @@ __all__ = [
     "names_of",
     "redo",
     "resume",
+    "same_skills",
     "settle",
     "shown",
     "stage_text",

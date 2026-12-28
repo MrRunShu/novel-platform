@@ -16,6 +16,7 @@ from novel_platform.llm.models import Task
 from novel_platform.storage import authors, changes, chapterstore, issues, mdsections, novels, paragraphs, refs, reviews
 from novel_platform.storage.mdsections import bare
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing import bundle, check, review, route_ideas
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.facts import Facts
@@ -35,7 +36,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
     before = bundle.previous(*desk.at, chapter_id)
     earlier = chapterstore.read_card_chapters(*desk.at, before_id=chapter_id)
 
-    def look(bodies: dict[str, str]) -> list[dict]:
+    def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
         body = bodies[chapter_id]
         return check.chapter_problems(
             desk.model(Task.REVIEW),
@@ -45,6 +46,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
             earlier=[x["summary"] for x in earlier if x["summary"]],
             end_state=material.end_state,
             seen=seen,
+            offer=offer,
         )
 
     rounds = [x for x in chapterstore.read_work(*desk.at, chapter_id)["rounds"] if x["scope"] == CHAPTER]
@@ -79,9 +81,9 @@ def draft_of(desk: Desk, chapter_id: str) -> str | None:
 def polish_span(desk: Desk, span: Span) -> list[str]:
     """审一段。要作者定的几条只取头一遍看出来的，看完就存：后面几轮只改字，剧情没变，再提只会多出差不多的。"""
 
-    def look(bodies: dict[str, str]) -> list[dict]:
+    def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
         chapters = [x for x in review.finished_chapters(*desk.at) if x["id"] in bodies]
-        found = review.span_problems(desk.model(Task.REVIEW), *desk.at, chapters, bodies)
+        found = review.span_problems(desk.model(Task.REVIEW), *desk.at, chapters, bodies, offer)
         if not desk.job.detail().get("told"):
             with desk.job.saving(told=True, dropped=found.dropped), novels.session(desk.root, desk.novel_id) as s:
                 alive = {x["id"] for x in span.chapters(desk)}  # 它想的这段时间里删了、重写了的不算
@@ -116,10 +118,10 @@ def polish_card(desk: Desk, span: Span) -> list[str]:
     """整张卡写完了：读者会在哪里出戏、缺了什么前提、哪里可以更精彩；顺带看伏笔收了没有、谁该升档。"""
     raised: list[dict] = []
 
-    def look(bodies: dict[str, str]) -> list[dict]:
+    def look(bodies: dict[str, str], offer: Offer) -> list[dict]:
         nonlocal raised
         chapters = [x for x in review.finished_chapters(*desk.at) if x["id"] in bodies]
-        problems, raised = review.card_problems(desk.model(Task.REVIEW), *desk.at, chapters, bodies)
+        problems, raised = review.card_problems(desk.model(Task.REVIEW), *desk.at, chapters, bodies, offer)
         return problems
 
     left = _polish(desk, CARD, list(span.drafts), look, span=span)
@@ -133,13 +135,13 @@ def _polish(
     desk: Desk,
     scope: str,
     chapter_ids: list[str],
-    look: Callable[[dict[str, str]], list[dict]],
+    look: Callable[[dict[str, str], Offer], list[dict]],
     *,
     done: int = 0,
     stuck: list[dict] = (),
     span: Span | None = None,
 ) -> list[dict]:
-    """查一遍、改一轮，直到没有毛病、改不动了、或改满几轮；返回剩下的毛病。look 收 {章 id: 正文}。
+    """查一遍、改一轮，直到没有毛病、改不动了、或改满几轮；返回剩下的毛病。look 收 {章 id: 正文} 和带着的 Skill。
     done 是已经改过几轮，stuck 是以前几轮说改不了的。模型的回复怎么问都不合格时，这一层就查到这里，不挡后面的事。
     span 是审核才给：它不占着卡，每一轮、每次存之前都重新看一遍哪几章还能碰。"""
     done, most = (span.done, REVIEW_ROUNDS) if span else (done, _ROUNDS)
@@ -154,14 +156,16 @@ def _polish(
             bodies = {i: chapterstore.read_chapter(desk.root, desk.novel_id, i)["body"] for i in chapter_ids}
         if not bodies:
             return []
+        offer = Offer(desk.service.skills)
         try:
-            left = look(bodies)
+            left = look(bodies, offer)
             looked = True
         except AgentOutputError:
             _log.warning("检查没有得到能用的回复", exc_info=True)
             if span and not looked:  # 一遍都没看成，不能算审过了
                 raise LLMError("AI 这次的回复读不出来，没有审成，请重试") from None
             return [x for x in left if bare(x["quote"]) in given_up]
+        _note_checked(desk, scope, chapter_ids, offer.used, span)
         todo = [x for x in left if bare(x["quote"]) not in given_up or not x["quote"]]
         if not todo or done >= most:
             return left
@@ -171,6 +175,19 @@ def _polish(
         given_up |= {bare(x["quote"]) for each in changed for x in each["stuck"]}
         if not any(each["edits"] for each in changed):
             return left
+
+
+def _note_checked(desk: Desk, scope: str, chapter_ids: list[str], used: list[str], span: Span | None) -> None:
+    """检查用上了哪几个 Skill，查完马上记在看过的每一章上：没查出毛病的不会有 rounds，等改完再记就漏了。"""
+    if not used:
+        return
+    with desk.job.saving():
+        still = [x["id"] for x in span.chapters(desk)] if span else chapter_ids  # 查的这段时间里删了、重写了的不记
+        for chapter_id in still:
+            work = _work(desk, chapter_id)
+            before = work["check_skills"].get(scope, [])
+            noted = {**work["check_skills"], scope: list(dict.fromkeys([*before, *used]))}
+            chapterstore.update_chapter(*desk.at, chapter_id, {"work": {**work, "check_skills": noted}})
 
 
 def _of(problems: list[dict], chapter_id: str) -> list[dict]:
@@ -191,7 +208,8 @@ def _revise_one(desk: Desk, scope: str, chapter_id: str, problems: list[dict], d
     allowed = {i for i, x in enumerate(who) if x == "ai"}
     rewrite = partial(revise, more="review_revise") if span and scope == STAGE else revise
     try:
-        found = rewrite(desk.model(Task.WRITING), desk.material(chapter_id), chapter["body"], problems, allowed=allowed)
+        given = {"allowed": allowed, "shelf": desk.service.skills}
+        found = rewrite(desk.model(Task.WRITING), desk.material(chapter_id), chapter["body"], problems, **given)
     except NotFound:
         if span and not _touchable(desk, span, chapter_id):  # 正好这时候删了
             return _NOTHING
@@ -208,6 +226,7 @@ def _revise_one(desk: Desk, scope: str, chapter_id: str, problems: list[dict], d
             "scope": scope,
             "thought": found.thought,
             "skills": found.skills,
+            "user_skills": found.user_skills,
             "problems": [{key: x[key] for key in kept} for x in problems],
             "edits": edits,
             "stuck": [{"quote": problems[n - 1]["quote"], "why": why} for n, why in found.stuck.items()],

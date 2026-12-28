@@ -21,6 +21,7 @@ from novel_platform.outline.drafting import Answer, opinions, read_answer
 from novel_platform.storage import changes, drafts, novels, refs, route
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.mdsections import bare
+from novel_platform.userskills.offer import Offer
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -90,9 +91,9 @@ def draft(
     given = [*(old["body"]["given"] if old else []), *(x["text"] for n, x in enumerate(batch, 1) if n not in kept)]
     said, turn = opinions(old["said"] if old else [], wish), drafting.next_turn(stage)
 
-    def think(model: BaseChatModel, dropped: list[str]) -> dict:
+    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
         m = material.read(service.root, novel_id, card_id)
-        new = iter(_ask(model, m, list(kept.values()), given, said, dropped, _shown(his, changed, batch)))
+        new = iter(_ask(model, m, list(kept.values()), given, said, dropped, offer, _shown(his, changed, batch)))
         placed = [(n, x) for n in range(1, _COUNT + 1) if (x := kept.get(n) or next(new, None))]
         still = {n: i for i, (n, _) in enumerate(placed, 1) if n in kept}  # 有几条没补上时，后面的往前挪
         picked = [
@@ -129,6 +130,7 @@ def _ask(
     given: list[str],
     said: list[str],
     dropped: list[str],
+    offer: Offer,
     his: str,
 ) -> list[dict]:
     """要补的几条。最后一次还不够数的，有几条算几条。"""
@@ -166,7 +168,7 @@ def _ask(
 
     system = "\n\n".join(load_prompt(x).strip() for x in ("chapter_ideas", "chapter_kinds"))
     # 问到最后一次还没用上的也收下：建议本身是好的，作者能自己换
-    return drafting.question(model, "chapter_ideas", m, text, parse, dropped, system=system)
+    return drafting.question(model, "chapter_ideas", m, text, parse, dropped, offer, system=system)
 
 
 # ---- 定下来 ----

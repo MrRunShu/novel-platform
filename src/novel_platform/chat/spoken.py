@@ -22,6 +22,9 @@ SETTLED = re.compile(
 SKIPPED = re.compile(r"不用?(再)?(记|管|理)|别(记|管|理)|跳过|往下|继续|接着|算了|直接")
 ENDED = re.compile(r"完|结束|到(这|此)|收尾|告一段落|收了|下一?个?阶段|打住")
 
+USING = re.compile(r"(?<![不别没])(?<!不要)(?<!不想)(?<![别不]再)(?:用|照|按|选|换|要|来|使)")
+_HEARD_LEAST = 2  # 只说了名字的开头几个字，至少这么多才算
+
 _YES = {"好", "好的", "行", "可以", "嗯", "嗯嗯", "对", "中", "成", "ok", "定", "就它", "没问题", "是", "是的"}
 _TAIL = re.compile(r"[吧啊呀呢啦了呗嘛哈]+$")
 _NOT_BEFORE = re.compile(r"(不|别|没|不要|不想|先别|先不|不是|还没)(就|说|要|想)?$")
@@ -67,3 +70,75 @@ def check(words: str, said: str, meaning: re.Pattern, what: str) -> None:
         unsure = unsure or _PRAISE.search(after) or _ASKING.search(after)
     if unsure or any(_NOT_BEFORE.search(x[0]) or _ASKING.search(x[2]) or _PRAISE.search(x[2]) for x in around):
         raise InvalidInput(f"听着他还没说定要{what}：可能是在问、只是夸一句，或说完又改了口。先问他一句，不要替他定")
+
+
+def named(words: str, said: str, names: list[str], what: str) -> list[str]:
+    """他要用 names 里的哪一个，words 是 AI 抄的他说的那几个字；说得像好几个就都返回，一个都不像是空的。
+    words 对不上他这句话、听着没说定（说不要用、在问、说的是以前），都抛 InvalidInput。
+    光说一个名字也算：多半是在答「你说的是哪一个」。"""
+    plain = {x: _plain(x) for x in names}
+    alone = "|".join(re.escape(x) for x in plain.values() if x)
+    check(words, said, re.compile(f"{USING.pattern}|^(?:{alone})$") if alone else USING, what)
+    heard = _plain(words)
+    after = [heard[m.end() :] for m in USING.finditer(heard)] or [heard]
+    whole = _whole_names(heard, plain)
+    if whole:
+        found = {x: plain[x] for x in whole if any(y.startswith(plain[x]) for y in after)}
+        found = found or {x: plain[x] for x in whole}
+    else:
+        like = {x: max((_begins_in(y, plain[x]) for y in after), key=len) for x in names}
+        most = max(map(len, like.values()), default=0)
+        found = {x: y for x, y in like.items() if len(y) == most} if most >= _HEARD_LEAST else {}
+    if any(_unsettled(said, y) for y in found.values()):
+        raise InvalidInput(
+            f"听着他还没说定要{what}：可能是不要用、在问、说的是以前，或说完又改了口。先问他一句，不要替他定"
+        )
+    return list(found)
+
+
+def mentioned(said: str, names: list[str]) -> list[str]:
+    """他这句话里完整说到的几个名字。"""
+    return _whole_names(_plain(said), {x: _plain(x) for x in names})
+
+
+def _whole_names(heard: str, plain: dict[str, str]) -> list[str]:
+    """plain 是 {名字: 理过的名字}。「听雪剑法」里的「听雪」不另算。"""
+    whole = [x for x, y in plain.items() if y and y in heard]
+    return [x for x in whole if not any(plain[x] != plain[y] and plain[x] in plain[y] for y in whole)]
+
+
+_HARMLESS = re.compile(
+    r"不过|不错|不如|没问题|没事|特别|分别|别的|要不(?!要|用)|^(我|那|就|想)*还是(?=(就|用|照|按|选|换|要))"
+)
+_NOT_NOW = re.compile(
+    r"不|别|没|甭|停|关掉|删|为什么|为啥|怎么|上次|上回|上一次|昨天|前天|之前|以前|刚才|刚刚|还是|除了|是否|用过|用了|假如|如果|要是"
+)
+_TURNED_DOWN = re.compile(
+    r"(不|别|甭)(再|要|想|准|能)*用|不要了|不行|不好|停(了|掉|用)|关(了|掉)|删|用过|还是(?!用|就|来)"
+)
+_ASKED = re.compile(r"(吗|么|嘛|呢|好不好|行不行|怎么样|咋样|如何|会不会.*|能不能.*)$")
+
+
+def _unsettled(said: str, name: str) -> bool:
+    """他最后一次说到 name 的那一小句，是不是不算说定了要用它。"""
+    clauses = [(_plain(x[1]), x[2]) for x in re.finditer(r"([^，,。；;！!？?\n]*)([，,。；;！!？?\n]|$)", said)]
+    at = next((n for n in range(len(clauses) - 1, -1, -1) if name in clauses[n][0]), None)
+    if at is None:  # 名字跨着标点说的，_plain 去掉了标点才对上
+        clauses, at = [(_plain(said), "")], 0
+    text, mark = clauses[at]
+    before, _, after = text.rpartition(name)
+    rest = after + "".join(x for x, _ in clauses[at + 1 :])
+    return bool(
+        mark in ("？", "?")
+        or _NOT_NOW.search(_HARMLESS.sub("", before))
+        or _TURNED_DOWN.search(after)
+        or _ASKED.search(after)
+        or _ASKING.search(rest)
+        or _TAKEN_BACK.search(rest)
+        or any(_TAKEN_BACK.search(x) for x, _ in clauses[at + 1 :])
+    )
+
+
+def _begins_in(text: str, name: str) -> str:
+    """text 开头最长的、在 name 里连着的一段。"""
+    return next((text[:n] for n in range(min(len(text), len(name)), 0, -1) if text[:n] in name), "")

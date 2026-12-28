@@ -9,14 +9,16 @@ export const apiUrl = (path) => "/api" + path;
 
 const fail = (message, status) => Object.assign(new Error(message), { status });
 
+// body 是 FormData 时照表单发（带文件），别的发 JSON
 async function ask(method, path, body, signal) {
+  const isForm = body instanceof FormData;
   let reply;
   try {
     reply = await fetch(apiUrl(path), {
       method,
       signal,
-      headers: { "X-Window": WINDOW, ...(session && { "X-Chat-Session": session }), ...(body !== undefined && { "Content-Type": "application/json" }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { "X-Window": WINDOW, ...(session && { "X-Chat-Session": session }), ...(body !== undefined && !isForm && { "Content-Type": "application/json" }) },
+      body: body === undefined || isForm ? body : JSON.stringify(body),
     });
   } catch {
     throw fail("连不上本机的服务，请确认软件还开着。", 0);

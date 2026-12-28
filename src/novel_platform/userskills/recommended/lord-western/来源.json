@@ -1,0 +1,10 @@
+{
+  "category": "西幻",
+  "templates": [
+    "lord"
+  ],
+  "author": "zenstory-ai（oh-story）",
+  "url": "https://github.com/zenstory-ai/oh-story/blob/34e183fb84c5e50409e170d4ca156feabf6b3c05/skills/story-long-write/references/genre-styles/%E8%A5%BF%E6%96%B9%E5%A5%87%E5%B9%BB%E9%A2%86%E4%B8%BB.md",
+  "license": "MIT",
+  "changed": "删了来源不明的两段小说片段、照着它们写的桥段、列车求生、章数字数、平台和烂好对照例子；桥段换成破局的办法"
+}

@@ -29,7 +29,7 @@ import TwoPane from "../../frontend/js/ui/TwoPane.js";
 import { hasDrafts, openDraftsOf, useDraft } from "../../frontend/js/ui/drafts.js";
 import { LINE_COLORS, nextLineColor } from "../../frontend/js/ui/linePalette.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
-import { BOOKS, LINES, LONG_TREE, MANY_LINES, SETTINGS_CASES, SETTINGS_FOLLOWING, SETTINGS_NO_CONTEXT, STORAGE_CASES, TREE, makeRoute, showcaseRoute, thinkingRoute, volumeRoute } from "./fixtures.js";
+import { BOOKS, LINES, LONG_TREE, MANY_LINES, SETTINGS_CASES, SETTINGS_FOLLOWING, SETTINGS_NO_CONTEXT, SKILL_SHELF, STORAGE_CASES, TREE, makeRoute, showcaseRoute, thinkingRoute, volumeRoute } from "./fixtures.js";
 
 const SWATCHES = ["bg", "surface", "paper", "ink", "ink-2", "muted", "faint", "deep", "mid-green", "soft", "soft-2", "ring", "line", "dashed", "ai-bg", "ai-tag", "honey", "delete", "ok", "bad", "err-bg", "warn-ink"];
 
@@ -202,7 +202,7 @@ const App = {
       }, 400);
     };
     return {
-      demo, saveDemo, drop, log, note, open, seg, sel, pop, name, pane, side, drafts, saveName, renameNode, refreshTree, maps, mapRefs, origin, settings, openSettings, STORAGE_CASES, fakeConnect, isDirty,
+      demo, saveDemo, drop, log, note, open, seg, sel, pop, name, pane, side, drafts, saveName, renameNode, refreshTree, maps, mapRefs, origin, settings, openSettings, SKILL_SHELF, STORAGE_CASES, fakeConnect, isDirty,
       SWATCHES, LINE_COLORS, LINES, MANY_LINES, TREE, LONG_TREE, BOOKS, SETTINGS_CASES, SETTINGS_FOLLOWING, SETTINGS_NO_CONTEXT, CREATE, REMOVE,
       OPTS: [{ value: "a", label: "甲" }, { value: "b", label: "乙" }, { value: "c", label: "丙", disabled: true }],
       SEL: [{ value: "a", label: "gemini-3.6-flash", note: "Google Gemini" }, { value: "b", label: "deepseek-chat", note: "DeepSeek" }, { value: "c", label: "一个名字特别特别特别长的模型名称用来看省略号", note: "自定义" }],
@@ -397,7 +397,7 @@ const App = {
     <ConfirmDialog v-if="open === 'delete'" title="删除「欠债三亿的冒险者」？" gone="这张故事卡的卡纲、6 张阶段卡、14 章正文" kept="世界观、故事线（归在它上面的步变回无故事线）"
                    :action="REMOVE.action.card" :note="REMOVE.final" :work="drop" @done="open = ''" @cancel="open = ''" />
     <ConfirmDialog v-if="open === 'delete-fail'" title="删除「一张名字特别特别特别特别特别特别特别特别特别特别特别特别长的故事卡」？" gone="这张故事卡的卡纲" :action="REMOVE.action.card" :note="REMOVE.final" :work="drop" @done="open = ''" @cancel="open = ''" />
-    <SettingsDialog v-if="open.startsWith('settings')" :key="settings.which + settings.tab" :settings="settings.data" :storage="STORAGE_CASES[settings.which].storage" :change="STORAGE_CASES[settings.which].change" :start-page="settings.tab"
+    <SettingsDialog v-if="open.startsWith('settings')" :key="settings.which + settings.tab" :settings="settings.data" :storage="STORAGE_CASES[settings.which].storage" :change="STORAGE_CASES[settings.which].change" :start-page="settings.tab" :skills="SKILL_SHELF" :skill-actions="{}"
                     :busy="settings.busy" :outcome="settings.outcome" @close="open = ''" @connect="fakeConnect" @disconnect="note('disconnect', $event)" @refresh="note('refresh', $event)"
                     @add-model="note('add-model', $event)" @remove-model="note('remove-model', $event)" @default="note('default', $event)" @assign="note('assign', $event)"
                     @compact="note('compact', $event)" @open-folder="note('open-folder')" @pick-folder="note('pick-folder')" @give-folder="note('give-folder', $event)"

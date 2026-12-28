@@ -10,7 +10,7 @@ const AGAIN = 1200; // 毫秒：回复还在后台写、这里却没在听时，
  * at() 给他现在在哪一页（world、card:…），每句话都带着；kept 是记在浏览器里的 { id 在看哪个对话, aside 他说先不用的那张确认卡 }。
  *   state   { id（空 = 还没说过话的新对话）, state, error, reply 正在回复, question 停下来问的那张卡, usedTokens, compacting }
  *   rows    一行一行的记录；confirm 是摆出来等他点头的那张卡
- *   say(文字, { quote, notes, queued })  answer(卡, 回答)   后端收下了就算完，不等回复完
+ *   say(文字, { quote, notes, skills 指定的 [{ id, name }], queued })  answer(卡, 回答)   后端收下了就算完，不等回复完
  */
 export function openChat(book, { at, kept }) {
   const state = shallowReactive({ id: "", state: "ready", error: "", reply: null, question: null, usedTokens: 0, compacting: false });
@@ -146,20 +146,23 @@ export function openChat(book, { at, kept }) {
     return () => follow(events, mine);
   }
 
-  async function say(text, { quote = null, notes = [], retry = false, queued = false } = {}) {
+  async function say(text, { quote = null, notes = [], skills = [], retry = false, queued = false } = {}) {
     await started?.catch(() => {}); // 刚打开书就说话：等它定下看哪个对话，不然这句会被换掉
     await ensure();
-    const receive = await post("", { text, quote, notes, retry });
+    const receive = await post("", { text, quote, notes, retry, skills: skills.map((x) => x.id) });
     if (!receive) return;
     if (retry) rows.splice(0, rows.length, ...rows.filter((r) => r.kind !== "error"));
-    else rows.push({ id: newId(), kind: "author", text, quote: quote?.text, queued });
+    else rows.push({ id: newId(), kind: "author", text, quote: quote?.text, skills, queued });
     receive();
   }
   const answer = async (card, { key, text = "" }) => (await post("/answer", { id: card.id, key, text }))?.();
 
   // ---- 一个对话上的别的事 ----
 
-  const retry = () => say(rows.findLast((r) => r.kind === "author").text, { retry: true });
+  function retry() {
+    const { text, skills } = rows.findLast((r) => r.kind === "author");
+    return say(text, { retry: true, skills });
+  }
   async function stop() {
     state.reply = { ...state.reply, stopping: true };
     await book.change("POST", url("/stop"));

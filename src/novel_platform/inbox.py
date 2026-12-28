@@ -507,9 +507,12 @@ def _tell_idea(now: _Now, item: dict, reply: Reply) -> dict:
     if reply.key == "yes":
         return outline.settle(service, novel_id, draft["id"], reply.body)
     if reply.key == "redo":
-        return {"job": outline.draft(service, novel_id, card_id, draft["kind"], reply.text, reply.keep, reply.body)}
+        with outline.same_skills(service, novel_id, draft["id"]):
+            return {"job": outline.draft(service, novel_id, card_id, draft["kind"], reply.text, reply.keep, reply.body)}
     if reply.key == "turn" and draft["kind"] == drafts.STAGE:
-        return {"job": outline.another_turn(service, novel_id, draft_id=draft["id"], wish=reply.text, edits=reply.body)}
+        with outline.same_skills(service, novel_id, draft["id"]):
+            job = outline.another_turn(service, novel_id, draft_id=draft["id"], wish=reply.text, edits=reply.body)
+        return {"job": job}
     if reply.key == "end" and draft["stage"]:
         return ending.end_stage(service, novel_id, draft["stage"]["id"])
     if reply.key != "no":

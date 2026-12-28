@@ -7,12 +7,14 @@ from typing import Iterator, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from novel_platform.storage import transcript
+from novel_platform.userskills import chosen
 
 INTERRUPTED = "（这一步被中断了）"
 SKIPPED_BY_SAYING = "作者没有回答这张卡，直接说了别的话。"
 STOP_MARK = "（作者在这里点了停止）"
 ASK_TOOL = "ask_user"
 _SKILL_TOOL = "find_skills"
+READ_SKILL, CHOOSE_SKILL = "read_skill", "choose_skill"
 
 
 # ---- 半截的工具调用 ----
@@ -118,12 +120,40 @@ def told_whole(messages: list) -> set[str]:
 
 def forgotten(message: BaseMessage) -> BaseMessage:
     """早先轮次查到的技巧原文换成一句占位：它们很长，用完就不该一直占着上下文。返回新的一份，不改传进来的。"""
-    if not isinstance(message, ToolMessage) or message.name != _SKILL_TOOL:
+    if not isinstance(message, ToolMessage) or message.name not in (_SKILL_TOOL, READ_SKILL):
         return message
     names = [n for e in message.artifact or [] for n in e["data"]["names"]]
     if not names:  # 没查到：结果本来就只有一句话
         return message
-    return message.model_copy(update={"content": f"（查过技巧「{'、'.join(names)}」，原文已省略，需要时再查）"})
+    what = "取过 Skill" if message.name == READ_SKILL else "查过技巧"
+    return message.model_copy(update={"content": f"（{what}「{'、'.join(names)}」，原文已省略，需要时再查）"})
+
+
+# ---- 作者指定的 Skill ----
+
+
+def skills_of(messages: list) -> list[dict]:
+    """最后一句作者的话指定了哪几个 Skill [{id, name}]：打「/」选的记在那句话上，嘴上说的记在那以后的工具结果上，都算。
+    答问题卡不算新的一句：那张卡是它引出来的。"""
+    at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
+    if at is None:
+        return []
+    said = [
+        event["data"]["chosen"]
+        for message in messages[at + 1 :]
+        for event in getattr(message, "artifact", None) or []
+        if event["event"] == "skill_used" and event["data"].get("chosen")
+    ]
+    return list({x["id"]: x for x in [*messages[at].additional_kwargs["chat"].get(chosen.KEY, []), *said]}.values())
+
+
+def with_section(messages: list, text: str) -> list:
+    """作者最后一句话前面临时加上一段，只给这一次调用看：记进对话的话，后面每一句都要带着它。"""
+    at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
+    if not text or at is None:
+        return messages
+    said = messages[at].model_copy(update={"content": f"{text}\n\n{messages[at].content}"})
+    return [*messages[:at], said, *messages[at + 1 :]]
 
 
 # ---- 页面历史 ----

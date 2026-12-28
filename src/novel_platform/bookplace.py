@@ -97,7 +97,7 @@ class BookPlace:
         with self._still(old):
             with copied(old.root, target) if copy else nullcontext():
                 old.models.store.set_books_dir(target)
-            state.service = Service(target, old.models)
+            state.service = Service(target, old.models, old.skills)
             self._chosen, self._problem = True, ""
             db.dispose_all(old.root)
         old.jobs.retire()  # 页面一听到就会来读书架，所以等放行以后再说

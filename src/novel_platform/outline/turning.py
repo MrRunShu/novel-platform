@@ -20,6 +20,7 @@ from novel_platform.outline import drafting, make, material
 from novel_platform.outline.drafting import Answer, opinions, read_answer
 from novel_platform.storage import drafts, novels, route
 from novel_platform.storage import setting_fields as fields
+from novel_platform.userskills.offer import Offer
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -103,7 +104,7 @@ def draft(
         x.options = x.options[:_MOST]
         return x.model_dump()
 
-    def think(model: BaseChatModel, dropped: list[str]) -> dict:
+    def think(model: BaseChatModel, dropped: list[str], offer: Offer) -> dict:
         m = material.read(service.root, novel_id, card_id)
         text = joined(
             m.text,
@@ -113,7 +114,7 @@ def draft(
             section("作者在卡上改的，看得出他想要什么样的", his),
             section("作者的意见", "\n".join(f"- {x}" for x in said)),
         )
-        found = drafting.question(model, "turning_point", m, text, parse, dropped)
+        found = drafting.question(model, "turning_point", m, text, parse, dropped, offer)
         return {
             **found,
             "turn": turn,

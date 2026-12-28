@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { COMMON, SLOW, STAGE_PACES } from "../labels/base.js";
-import { RefPicker, SayBar, Segmented } from "../ui/index.js";
+import { RefPicker, SayBar, Segmented, SkillsUsed } from "../ui/index.js";
 import { EditText, SaidLine } from "./IdeaParts.js";
 import { cellOf, finishAnswer, isAddedTurn, refsOf, stageAgain, stageAnswer, turnsOf } from "./ideaEdits.js";
 import { IDEA } from "./labels.js";
@@ -12,7 +12,7 @@ const CELLS = ["name", "situation", "goal"];
 // 给已经定下的阶段加一个转折点时也是它，只有转折点那一格。
 // card.last 是上一个阶段 { name, before }，不知道就没有。draft 见 ideaEdits.js。
 export default {
-  components: { EditText, RefPicker, SaidLine, SayBar, Segmented },
+  components: { EditText, RefPicker, SaidLine, SayBar, Segmented, SkillsUsed },
   props: { card: { type: Object, required: true }, draft: { type: Object, required: true }, busy: Boolean },
   emits: ["answer"],
   setup(props, { emit }) {
@@ -89,7 +89,7 @@ export default {
       <SayBar v-model="draft.opinion" :hint="IDEA.stageOpinion" :label="IDEA.opinion" :submit="IDEA.redo" :busy="locked" @submit="again('redo')" />
       <RefPicker v-if="picker" :anchor="picker" :groups="refGroups" :chosen="chosen.map((r) => r.ref)" @toggle="toggle" @close="picker = null" />
     </div>
-    <div class="ch-acts"><span class="ui-sp"></span>
+    <div class="ch-acts"><SkillsUsed :names="idea.body.skills" /><span v-if="!idea.body.skills" class="ui-sp"></span>
       <button v-if="idea.can_finish" type="button" class="ui-lk ui-lk--s ui-lk--gray" :title="IDEA.finishTip" :disabled="locked" @click="finish">{{ IDEA.finish }}</button>
       <button v-if="added" type="button" class="ui-b2" :disabled="locked" @click="$emit('answer', { key: 'no' })">{{ IDEA.dropTurn }}</button>
       <button type="button" class="ui-b1" :disabled="locked" @click="yes">{{ busy ? COMMON.busy : added ? IDEA.addTurn : IDEA.settle }}</button></div>`,

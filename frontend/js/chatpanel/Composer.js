@@ -1,8 +1,9 @@
 import { computed, nextTick, ref, watch } from "vue";
-import { autoGrow } from "../autogrow.js";
 import { COMPOSER } from "./labels.js";
 import { Reason, reasonOf, useDraft } from "../ui/index.js";
 import NotesTray from "./NotesTray.js";
+import SkillInput from "./SkillInput.js";
+import { chosenIn } from "./skillWords.js";
 
 const TEXT_MAX = 4000; // 一条消息的字数上限：再长既发不出去，也占满模型的上下文
 const COUNT_FROM = 3600; // 快到上限才显示计数
@@ -11,8 +12,7 @@ const STOP_AFTER_MS = 600; // 停止钮刚在发送钮的位置上出现时不�
 // 输入框：标签、引用、要交给 AI 的清单、文字、发送或停止。
 // 打到一半的话按对话记着，换到别的对话、刷新、关掉软件再回来都还在。AI 回复时照样能打字，只是不能发。发出去立刻清空；没发成（send 抛错）字放回来，原因写在下面。
 export default {
-  components: { NotesTray, Reason },
-  directives: { autoGrow },
+  components: { NotesTray, Reason, SkillInput },
   props: {
     conversationId: { type: String, required: true }, // 空 = 新对话
     context: { type: Object, required: true }, // {place, quotes:[{id,label}], notes, handoff}；有意见时左下角是「改完接着做」，handoff 是它的说明
@@ -20,7 +20,8 @@ export default {
     stopping: Boolean,
     blocked: { type: String, default: "" }, // 「改完接着做」现在不能点的原因
     jobRunning: Boolean,
-    send: { type: Function, required: true }, // (文字) => Promise，收下了才 resolve
+    skills: { type: Object, default: null }, // 装着的 Skill，见 SkillInput.js
+    send: { type: Function, required: true }, // (文字, 指定的 Skill [{ id, name }]) => Promise，收下了才 resolve
   },
   emits: ["sent", "stop", "handoff", "only-notes", "drop-note", "drop-quote"],
   setup(props, { emit, expose }) {
@@ -33,6 +34,8 @@ export default {
     const notes = computed(() => props.context.notes || []);
     watch(() => notes.value.length, (n) => n || (trayOpen.value = false));
 
+    watch(text, () => (error.value = "")); // 话改了，上一次没发成的原因就不再挂着
+
     const over = computed(() => text.value.length - TEXT_MAX);
     const canSend = computed(() => !!text.value.trim() && over.value <= 0 && !props.replying && !sending.value);
     const hint = computed(() => {
@@ -43,9 +46,8 @@ export default {
     });
 
     // 放一段字进来（退回、分叉、发送失败）：已经打的字不丢，接在后面
-    async function fill(more) {
+    function fill(more) {
       text.value = text.value.trim() ? `${more}\n${text.value}` : more;
-      await nextTick();
       input.value.focus();
     }
     expose({ fill });
@@ -58,25 +60,21 @@ export default {
       text.value = "";
       emit("sent");
       try {
-        await props.send(words);
+        await props.send(words, chosenIn(words, (props.skills?.data?.skills || []).filter((x) => x.on)));
       } catch (e) {
-        error.value = reasonOf(e);
         fill(words);
+        await nextTick();
+        error.value = reasonOf(e);
+        props.skills?.load(); // 也许是指定的那个在别处停用了：清单换成新的，那个名字就不再亮
       } finally {
         sending.value = false;
       }
-    }
-    // 回车发送，Shift+回车换行；输入法选字的回车（有的浏览器只给 229）不算
-    function onEnter(e) {
-      if (e.shiftKey || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      submit();
     }
 
     let replyingSince = 0;
     watch(() => props.replying, (now) => now && (replyingSince = Date.now()), { immediate: true, flush: "sync" });
     const stop = () => Date.now() - replyingSince >= STOP_AFTER_MS && emit("stop");
-    return { text, input, error, trayOpen, notes, over, canSend, hint, submit, onEnter, stop, COMPOSER };
+    return { text, input, error, trayOpen, notes, over, canSend, hint, submit, stop, COMPOSER };
   },
   template: `
     <div class="ch-in">
@@ -90,7 +88,7 @@ export default {
           <button type="button" class="ch-only" :title="COMPOSER.onlyNotesTip" :disabled="jobRunning" @click="$emit('only-notes')">{{ COMPOSER.onlyNotes(notes.length) }}</button>
         </template>
       </div>
-      <textarea ref="input" v-model="text" v-auto-grow class="ch-ta" rows="1" :placeholder="COMPOSER.placeholder" :aria-label="COMPOSER.label" @keydown.enter="onEnter"></textarea>
+      <SkillInput ref="input" v-model="text" :skills="skills" :placeholder="COMPOSER.placeholder" :label="COMPOSER.label" @enter="submit" />
       <div v-if="error" class="ch-fail" role="alert"><Reason :text="error" /></div>
       <div class="ch-send-row">
         <button v-if="notes.length" type="button" class="ch-next ui-ai" :disabled="!!blocked" :title="blocked || context.handoff" @click="$emit('handoff')">{{ COMPOSER.handoffNotes }}</button>

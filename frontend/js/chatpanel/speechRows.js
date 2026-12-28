@@ -1,23 +1,25 @@
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { Glyph } from "../ui/index.js";
 import AiText from "./AiText.js";
 import { ROW } from "./labels.js";
 import { useRowAction, usePanel } from "./panelContext.js";
+import SkillTip from "./SkillTip.js";
+import { split } from "./skillWords.js";
 
-// 作者的话。能做的事（退回、分叉……）收在左边的「⋯」里，点了在下面原地出一行，不弹浮层
+// 作者的话，指定的 Skill 名字是绿字。能做的事（退回、分叉……）收在左边的「⋯」里，点了在下面原地出一行，不弹浮层
 export const AuthorRow = {
-  components: { Glyph },
+  components: { Glyph, SkillTip },
   props: { row: { type: Object, required: true } },
   setup(props) {
-    const { replying } = usePanel();
+    const { replying, skills } = usePanel();
     const open = ref(false);
-    return { ...useRowAction(props), replying, open, ROW };
+    return { ...useRowAction(props), replying, skills, parts: computed(() => split(props.row.text, (props.row.skills || []).map((x) => x.name))), open, ROW };
   },
   template: `
     <div class="ch-u-line">
       <button v-if="row.can?.length" type="button" class="ch-u-more" :class="{ 'ch-u-more--on': open }" :title="ROW.more" :aria-label="ROW.more" :aria-expanded="open"
               @click="open = !open"><Glyph name="more" :size="14" /></button>
-      <div class="ch-u"><div v-if="row.quote" class="ch-u__quote ui-one" :title="row.quote">{{ ROW.quote(row.quote) }}</div>{{ row.text }}</div>
+      <SkillTip class="ch-u" :skills="skills"><div v-if="row.quote" class="ch-u__quote ui-one" :title="row.quote">{{ ROW.quote(row.quote) }}</div><template v-for="(p, i) in parts" :key="i"><b v-if="p.name" class="ch-skword" :data-skill="p.name">{{ p.text }}</b><template v-else>{{ p.text }}</template></template></SkillTip>
     </div>
     <div v-if="open" class="ch-u-tools">
       <button v-for="name in row.can" :key="name" type="button" class="ch-x" :disabled="replying || busy" @click="run(name)">{{ ROW.tools[name] }}</button>

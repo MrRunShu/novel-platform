@@ -33,6 +33,7 @@ from novel_platform.feed import Feed
 from novel_platform.stopping import Stopped
 from novel_platform.storage import activity, changelog, novels
 from novel_platform.storage import jobs as store
+from novel_platform.userskills import chosen
 
 _WAIT_SECONDS = 15.0
 _STILL_RUNNING = "它还没停下来，请稍后再试"
@@ -226,9 +227,14 @@ class Jobs:
     ) -> dict:
         """占住 owner_id，在后台线程里跑 work(job)，马上返回这件活。已经有活占着就拒绝（Conflict，说清它在干什么）。
         accept 是开始前要写进业务表的，和占位同一个事务：没占到就不写，它抛异常就不开始。
-        这个对象上以前的活到这时清掉，只有 keep 这一种没做完的留着。"""
-        job, row = self._claim(novel_id, owner_id, kind, label, True, detail or {}, accept, keep)
-        self._launch(job, work)
+        这个对象上以前的活到这时清掉，只有 keep 这一种没做完的留着。
+        作者这一回指定了 Skill 的，记进 detail：干活的线程里照样指定着，断了接着来还找得到。"""
+        detail = dict(detail or {})
+        if skills := chosen.current():
+            detail[chosen.KEY] = skills
+        job, row = self._claim(novel_id, owner_id, kind, label, True, detail, accept, keep)
+        chosen.started(kind, label)
+        self._launch(job, work, row)
         return row
 
     def answer(self, novel_id: str, job_id: str, question_id: str, work: Work, accept: Callable[[], None]) -> dict:
@@ -245,24 +251,28 @@ class Jobs:
                 return self._leave_waiting(novel_id, job_id, store.RUNNING)
 
         job, row = self._occupy(novel_id, take)
-        self._launch(job, work)
+        self._launch(job, work, row)
         return row
 
     def _leave_waiting(self, novel_id: str, job_id: str, state: str) -> dict | None:
         return store.change(self.root, novel_id, job_id, store.WAITING, state=state, detail={"question": None})
 
-    def _launch(self, job: Job, work: Work) -> None:
+    def _launch(self, job: Job, work: Work, row: dict) -> None:
         entered = threading.Event()
         # 空的上下文，只带上作者那句话：聊天里开始的活跟着那句话退回；自己开了改动的（推演）不算在内
         now = changelog.current()
         turn = now if now and now.kind == changelog.TURN else None
-        run = functools.partial(contextvars.Context().run, self._run, job, work, entered, turn)
+        run = functools.partial(
+            contextvars.Context().run, self._run, job, work, entered, turn, row["detail"].get(chosen.KEY, [])
+        )
         activity.start(job.novel_id, run, f"job-{job.id}")
         entered.wait()  # 返回时这件活已经算「在跑」：这本书从此刻起不让退回
 
-    def _run(self, job: Job, work: Work, entered: threading.Event, turn: changelog.Change | None) -> None:
+    def _run(
+        self, job: Job, work: Work, entered: threading.Event, turn: changelog.Change | None, skills: list[dict]
+    ) -> None:
         end, then = {"state": store.DONE}, None
-        with activity.working(job.novel_id), changelog.scope(turn):
+        with activity.working(job.novel_id), changelog.scope(turn), chosen.scope(skills):
             entered.set()
             try:
                 with stopping.stop_on(job.stopping):

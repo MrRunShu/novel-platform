@@ -104,6 +104,11 @@ def _groups() -> tuple[dict, ...]:
     return tuple(json.loads((PROMPTS_DIR / "world_groups.json").read_text(encoding="utf-8")))
 
 
+def genres() -> list[str]:
+    """流派大类的名字，按先后；放作者自己模板的那一类不算流派。"""
+    return [g["name"] for g in _groups() if g["id"] != OWN]
+
+
 def _own(root: Path) -> list[Template]:
     found = []
     for file in sorted((root / _OWN_DIR).glob("*.json")):

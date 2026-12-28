@@ -18,6 +18,7 @@ from langchain_core.tools import BaseTool, InjectedToolArg, InjectedToolCallId
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from novel_platform.chat.skill_tools import skill_tools
 from novel_platform.chat.work_tools import NOT_DONE, ToolContext, event, started, work_tools
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.planning import promote, stages, volume_plan
@@ -397,4 +398,5 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         *work_tools(ctx),
         ask_user,
         find_skills,
+        *skill_tools(ctx),
     ]

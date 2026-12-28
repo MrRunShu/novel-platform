@@ -39,6 +39,7 @@ from novel_platform.storage import (
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import SettingChange
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills.offer import Offer
 from novel_platform.writing import route_ideas
 from novel_platform.writing.check import BLOCK, ask_review, find
 
@@ -85,7 +86,13 @@ class _Opinion(route_ideas.Said):
 
 
 def span_problems(
-    model: BaseChatModel, root: Path, novel_id: str, card_id: str, chapters: list[dict], bodies: dict[str, str]
+    model: BaseChatModel,
+    root: Path,
+    novel_id: str,
+    card_id: str,
+    chapters: list[dict],
+    bodies: dict[str, str],
+    offer: Offer,
 ) -> Found:
     """连着读挨着的几章。chapters 是 finished_chapters 里的几项，bodies 是它们现在的正文 {章 id: 正文}。
     几条里有写得不对的先重问一次，还不对就丢掉那几条，别的照收。"""
@@ -93,10 +100,12 @@ def span_problems(
     chapters = [x for x in chapters if x["id"] in {y["id"] for y in every}]
     text, tool = _material(root, novel_id, chapters, bodies)
     with novels.session(root, novel_id) as s:
-        user = joined(_around(s, card_id, chapters, every), section("要看的几章", f"\n{text}"))
+        user = joined(offer.section(), _around(s, card_id, chapters, every), section("要看的几章", f"\n{text}"))
     numbers = {x["position"]: x["id"] for x in every}
     parse = partial(_read_span, bodies=bodies, numbers=numbers)
-    return ask(model, "stage_review", user, parse, 1, block=BLOCK, tool=tool, lenient=partial(parse, strict=False))
+    tools = [*([tool] if tool else []), *offer.tools()]
+    given = {"block": BLOCK, "tools": tools, "looked": offer.again, "lenient": partial(parse, strict=False)}
+    return ask(model, "stage_review", user, parse, 1, **given)
 
 
 def _around(s: Session, card_id: str, chapters: list[dict], every: list[dict]) -> str:
@@ -187,13 +196,15 @@ def _whole(chapters: list[dict], bodies: dict[str, str]) -> str:
     return "\n\n".join(f"## 第 {x['position']} 章 {x['title']}\n{bodies[x['id']].strip()}" for x in chapters)
 
 
-def knock_on(model: BaseChatModel, root: Path, novel_id: str, card_id: str, edits: list[dict]) -> list[dict]:
+def knock_on(
+    model: BaseChatModel, root: Path, novel_id: str, card_id: str, edits: list[dict], offer: Offer
+) -> list[dict]:
     """作者要改的几段（{chapter_id, index, before, after}）换掉以后，这张卡里别处因此对不上的 [{chapter_id, index, before, text}]。"""
     chapters = finished_chapters(root, novel_id, card_id)
     bodies = {x["id"]: x["body"] for x in chapters}
     changed = "\n\n".join(f"原来：{x['before']}\n改成：{x['after'] or '（删掉）'}" for x in edits)
     text, tool = _material(root, novel_id, chapters, bodies)
-    found, _ = ask_review(model, "rework_check", f"{text}\n\n## 要改的几段\n{changed}", bodies, tool)
+    found, _ = ask_review(model, "rework_check", f"{text}\n\n## 要改的几段\n{changed}", bodies, tool, offer)
     named = {(x["chapter_id"], x["index"]) for x in edits}
     return [
         {"chapter_id": x["chapter_id"], "index": x["index"], "before": block, "text": x["text"]}
@@ -213,14 +224,20 @@ class _Raise(BaseModel):
 
 
 def card_problems(
-    model: BaseChatModel, root: Path, novel_id: str, card_id: str, chapters: list[dict], bodies: dict[str, str]
+    model: BaseChatModel,
+    root: Path,
+    novel_id: str,
+    card_id: str,
+    chapters: list[dict],
+    bodies: dict[str, str],
+    offer: Offer,
 ) -> tuple[list[dict], list[dict]]:
     """(问题, 该升档的人 [{ref, name, tier, why}])。"""
     people = _people(root, novel_id, chapters, bodies)
     cast = "\n".join(f"- {x['name']}（{x['tier'] or '没定档'}）：出现在第 {x['where']} 章" for x in people.values())
     text, tool = _material(root, novel_id, chapters, bodies)
     user = f"{text}\n\n## 出场的人\n{cast}" if cast else text
-    problems, reply = ask_review(model, "card_check", user, bodies, tool)
+    problems, reply = ask_review(model, "card_check", user, bodies, tool, offer)
     return problems, _raised(reply.get("该升档"), people)
 
 

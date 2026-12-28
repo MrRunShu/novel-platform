@@ -1,0 +1,10 @@
+{
+  "category": "末日",
+  "templates": [
+    "road"
+  ],
+  "author": "xiaoyuCR7",
+  "url": "https://github.com/xiaoyuCR7/general-novel-skill/blob/e667a1a0bfb012ffc837987b7e4e51e0fe4a8fd4/references/genres/moshi.md",
+  "license": "MIT",
+  "changed": "删了平台、禁用词、依据、人物卡字段、重生囤货的开篇公式、章数，和「每章必须有威胁」这类死规矩"
+}
