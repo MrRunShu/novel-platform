@@ -4,5 +4,5 @@ import { COMMON } from "../labels/base.js";
 export default {
   props: { names: { type: Array, default: () => [] } },
   setup: () => ({ COMMON }),
-  template: `<div v-if="names.length" class="ui-skills ui-one" :title="COMMON.usedSkills(names)">{{ COMMON.usedSkills(names) }}</div>`,
+  template: `<div v-if="names.length" class="ui-skills">{{ COMMON.usedSkills(names) }}</div>`,
 };

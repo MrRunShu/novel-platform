@@ -1,6 +1,7 @@
 """聊天里用 Skill 的两样工具。AI 自己取来看，和作者嘴上指定，是两回事：看一眼不等于作者要用它。
 
-一个开着的都没有，就没有这两样，给模型的工具和没装时一样。作者已经打「/」指定了的，只剩取它的参考文件这一样。
+一个开着的都没有，就没有这两样，给模型的工具和没装时一样。作者已经打「/」指定了的，read_skill 只取它们的参考文件；
+他又嘴上说了别的，照样用 choose_skill 指定上，两种都算。
 """
 
 from langchain_core.tools import BaseTool
@@ -10,10 +11,12 @@ from novel_platform.chat import spoken
 from novel_platform.chat.work_tools import ToolContext, event
 from novel_platform.errors import InvalidInput
 from novel_platform.userskills import chosen
+from novel_platform.userskills.offer import tamed
 from novel_platform.userskills.store import Shelf, same_name
 from novel_platform.writing import rework
 from novel_platform.writing.write_chapter import KIND as WRITE
 
+_ALSO_MOST = 40
 _USES = (outline.KIND, WRITE, rework.KIND)  # 会用到 Skill 的几种活
 
 
@@ -28,11 +31,25 @@ def off_note(shelf: Shelf, said: str) -> str:
     )
 
 
+def also_note(shelf: Shelf) -> str:
+    """已经指定了的时候，另外还有哪几个可以指定：他打「/」指定一个、嘴上又说一个时，AI 要认得出说的是谁。没有是空串。"""
+    picked = {x["id"] for x in chosen.current()}
+    rest = [x for x in shelf.enabled() if x["id"] not in picked]
+    if not picked or not rest:
+        return ""
+    names = "、".join(tamed(x["name"]) for x in shelf.lately(rest)[:_ALSO_MOST])
+    return (
+        f"另外还开着的 Skill：{names}。他这句话里嘴上说了还要用哪一个，先用 choose_skill 指定上；没说就不用管。"
+        "没指定上的，照实告诉他没有用上。"
+    )
+
+
 def skill_tools(ctx: ToolContext) -> list[BaseTool]:
     offer = ctx.offer
-    if offer is None or not offer.can_read:
+    if offer is None:
         return []
     shelf = ctx.service.skills
+    picked = {x["id"] for x in chosen.current()}
 
     @ctx.tool("没取到")
     def read_skill(name: str, file: str = ""):
@@ -55,7 +72,9 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
         found = next(x for x in every if x["name"] == heard[0])
         if not same_name(name, found["name"]):
             raise InvalidInput(f"他说的是「{found['name']}」，不是「{name}」")
-        skill = shelf.pick(found["id"])
+        skill, now = shelf.pick(found["id"]), {x["id"] for x in chosen.current()}
+        if len(now | {skill["id"]}) > chosen.MOST:
+            raise InvalidInput(f"一句话最多指定 {chosen.MOST} 个，「{skill['name']}」没有用上，照实跟他说")
         late = "、".join(f"「{label}」" for kind, label in chosen.without(skill["id"]) if kind in _USES)
         chosen.choose(skill)
         shelf.touch(skill["id"])
@@ -64,4 +83,5 @@ def skill_tools(ctx: ToolContext) -> list[BaseTool]:
             told += f"刚才已经开始的{late}没有带上它：照实跟他说，要带上就得重来，问他要不要。"
         return told, [event("skill_used", names=[skill["name"]], chosen=skill)]
 
-    return [read_skill, choose_skill] if offer.has_roster else [read_skill]
+    more = any(x["id"] not in picked for x in shelf.enabled())
+    return [*([read_skill] if offer.can_read else []), *([choose_skill] if more else [])]

@@ -40,7 +40,7 @@ export default {
     <div class="sk-body sk-body--scroll" data-scroll="text">
       <div ref="line" class="sk-title"><b class="ui-one" :title="skill.name">{{ skill.name }}</b>
         <template v-if="asking"><span class="sk-title__ask">{{ SKILLS.removeNote }}</span><button type="button" class="ui-b2" :disabled="!!busy" @click="ask(false)">{{ COMMON.cancel }}</button><button type="button" class="ui-del" :disabled="!!busy" @click="drop">{{ COMMON.remove }}</button></template>
-        <template v-else><button type="button" class="ui-lk ui-lk--s" :disabled="!ready" @click="$emit('edit', whole)">{{ COMMON.edit }}</button><button type="button" class="ui-lk ui-lk--s ui-lk--gray" @click="ask(true)">{{ COMMON.remove }}</button><SkillSwitch :skill="skill" @turn="turn" /></template></div>
+        <template v-else><button type="button" class="ui-lk ui-lk--s" :disabled="!ready" @click="$emit('edit', whole)">{{ COMMON.edit }}</button><button type="button" class="ui-lk ui-lk--s ui-lk--gray" @click="ask(true)">{{ COMMON.remove }}</button><SkillSwitch :skill="skill" :busy="!!busy" @turn="turn" /></template></div>
       <div v-if="error" class="sk-err" role="alert">{{ error }}</div>
       <StateBlock v-if="!ready" :kind="wrong ? 'error' : 'loading'" :text="wrong" @retry="read" />
       <SkillText v-else :skill="whole" :read-file="readFile"><template #category><div class="sk-f"><span class="sk-f__label">{{ SKILLS.category }}</span><CategoryPick :options="categories" :model-value="skill.category" :busy="!!busy" @update:model-value="setCategory" /></div></template></SkillText>

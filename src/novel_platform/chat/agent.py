@@ -45,7 +45,7 @@ from novel_platform.chat import page as pages
 from novel_platform.chat.page import Page
 from novel_platform.chat.reports import chapter_row, report_of
 from novel_platform.chat.running import RunningReply
-from novel_platform.chat.skill_tools import off_note, skill_tools
+from novel_platform.chat.skill_tools import also_note, off_note, skill_tools
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
 from novel_platform.errors import Conflict, InvalidInput, NovelPlatformError
@@ -229,7 +229,9 @@ class ChatManager:
         """这一轮带的 Skill 在对话以外又占多少：临时加上的一段，和取它的工具。没有是 0。"""
         tools = skill_tools(ToolContext(self._service, "", Page(pages.WORLD), offer=offer))
         shown = json.dumps(loop.defined(tools), ensure_ascii=False) if tools else ""
-        return estimate_tokens(offer.section()) + estimate_tokens(shown)
+        return estimate_tokens(context.joined(offer.section(), also_note(self._service.skills))) + estimate_tokens(
+            shown
+        )
 
     def _budget(self) -> compress.Budget:
         """聊天回复能用多少，Skill 占的没算在内；没有能用的模型时抛 LLMError。"""
@@ -432,7 +434,7 @@ class ChatManager:
         off = off_note(self._service.skills, said[0])
 
         def skills() -> str:
-            return context.joined(offer.section(), off)
+            return context.joined(offer.section(), also_note(self._service.skills), off)
 
         return (
             yield from loop.run(

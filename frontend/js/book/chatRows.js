@@ -55,15 +55,17 @@ export function skillsUsed(rows, talking) {
   let turn = null;
   function close() {
     const last = turn && (turn.rows.findLast((r) => r.kind === "ai") || turn.rows.at(-1));
-    if (last && turn.names.size) out.set(last.id, [...turn.names]);
+    const names = turn && [...new Set([...turn.told, ...turn.names])];
+    if (last && names.length) out.set(last.id, names);
   }
   for (const row of rows) {
     if (row.kind === "author") {
       close();
-      turn = { names: new Set((row.skills || []).map((x) => x.name)), rows: [] };
+      turn = { names: new Set((row.skills || []).map((x) => x.name)), told: [], rows: [] };
     } else if (row.kind === "skills") row.names.forEach((x) => turn?.names.add(x));
     else {
       row.off?.forEach((x) => turn?.names.delete(x));
+      if (row.kind === "ai" && turn) turn.told = [...turn.names]; // 说这句话时用着的；以后才停用的，不改口
       if (row.kind !== "error") turn?.rows.push(row);
     }
   }

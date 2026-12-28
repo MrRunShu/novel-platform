@@ -1,4 +1,4 @@
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { COMPOSER } from "./labels.js";
 import { Reason, reasonOf, useDraft } from "../ui/index.js";
 import NotesTray from "./NotesTray.js";
@@ -34,6 +34,8 @@ export default {
     const notes = computed(() => props.context.notes || []);
     watch(() => notes.value.length, (n) => n || (trayOpen.value = false));
 
+    watch(text, () => (error.value = "")); // 话改了，上一次没发成的原因就不再挂着
+
     const over = computed(() => text.value.length - TEXT_MAX);
     const canSend = computed(() => !!text.value.trim() && over.value <= 0 && !props.replying && !sending.value);
     const hint = computed(() => {
@@ -60,8 +62,9 @@ export default {
       try {
         await props.send(words, chosenIn(words, (props.skills?.data?.skills || []).filter((x) => x.on)));
       } catch (e) {
-        error.value = reasonOf(e);
         fill(words);
+        await nextTick();
+        error.value = reasonOf(e);
         props.skills?.load(); // 也许是指定的那个在别处停用了：清单换成新的，那个名字就不再亮
       } finally {
         sending.value = false;

@@ -47,7 +47,7 @@ _SEEDS_TOLD = 8  # 写完一张故事卡的交代里，没收的伏笔最多说�
 _LAST = {"last_after": "after", "last_ending": "ending", "last_outcome": "outcome"}  # 草稿里的格 -> 上一张阶段卡上的格
 _TITLES = {k: x.title for k, x in StageCells.model_fields.items()}
 _TITLES |= {"last_after": "上一阶段写完时", "last_ending": "上一阶段的结尾", "last_outcome": "上一阶段的目标"}
-_NOT_CELLS = {"why", "given", drafting.SKILLS}  # 草稿里记着、又不是阶段卡上的格子的
+_NOT_CELLS = {"why", "given", drafting.SKILLS, drafting.CHOSEN}  # 草稿里记着、又不是阶段卡上的格子的
 _NO_TURN_WHEN_SLOW = "舒缓的阶段不设转折点。要设，先把节奏改成平稳或紧凑"
 
 

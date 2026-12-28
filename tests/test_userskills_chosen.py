@@ -150,6 +150,22 @@ def test_answering_with_one_of_them_gone_keeps_the_other(b):
     assert WHOLE not in b.heard()[-1] and "观火的全文" in b.heard()[-1]
 
 
+def test_one_typed_and_one_said_both_count(b):
+    b.begin()
+    install(b.svc, "观火")
+    use = ("choose_skill", {"name": "观火", "words": "用观火那个"})
+    b.say("/听雪 再用观火那个，想一章", use, ("plan_chapter", {}), skills=[b.skill["id"]])
+    assert "另外还开着的 Skill：观火" in b.heard()[0] and "观火的全文" in b.heard()[1]
+    assert b.idea()["draft"]["body"]["skills"] == ["听雪", "观火"]
+
+
+def test_more_than_five_counting_the_ones_he_said_is_told(b):
+    ids = [b.skill["id"], *(install(b.svc, f"第{x}个")["id"] for x in "一二三四")]
+    install(b.svc, "观火")
+    b.say("再用观火", ("choose_skill", {"name": "观火", "words": "用观火"}), skills=ids)
+    assert "「观火」没有用上" in b.heard()[1] and "观火的全文" not in b.heard()[1]
+
+
 def test_saying_two_out_loud_uses_both(b):
     b.begin()
     install(b.svc, "观火")
@@ -296,6 +312,33 @@ def _use_it(b) -> None:
 
 
 # ---- 从卡上点的 ----
+
+
+@pytest.mark.parametrize("role", ["stage_card", "chapter_ideas"])
+def test_making_the_same_card_over_again_still_uses_it(b, role):
+    if role == "chapter_ideas":
+        b.begin()
+    b.say("想一个", ("plan_chapter" if role == "chapter_ideas" else "plan_stage", {}), skills=[b.skill["id"]])
+    assert "chosen_skills" not in b.idea()["draft"]["body"]
+    for n, wish in enumerate(("更狠一点", "")):
+        if role == "chapter_ideas":
+            b.model.sides[role] = ideas_reply(*(f"第{n}批{x}" for x in "甲乙丙"))
+        b.act(b.idea(), "redo", text=wish)
+        assert WHOLE in b.model.sent(role)[-1] and b.idea()["draft"]["body"]["skills"] == ["听雪"]
+    if role == "stage_card":
+        b.act(b.idea(), "turn")
+        assert WHOLE in b.model.sent("stage_turn")[-1]
+        b.act(b.idea(), "yes")
+        return
+    b.svc.skills.turn(b.skill["id"], False)
+    b.model.sides[role] = ideas_reply("丁", "戊", "己")
+    b.act(b.idea(), "redo", text="再来")
+    assert WHOLE not in b.model.sent(role)[-1] and "skills" not in b.idea()["draft"]["body"]
+    off = [x["data"] for x in chat_history(b.svc, b.nid, b.page)["messages"] if x.get("event") == "skill_off"]
+    assert off == [{"names": ["听雪"], "why": "停用了"}]
+    b.svc.skills.turn(b.skill["id"], True)
+    b.act(b.idea(), "yes", body={"picked": [{"n": 1}]})
+    assert WHOLE not in b.model.sent("chapter_write")[-1]  # 写章不带
 
 
 def test_buttons_on_the_card_never_use_it(b):

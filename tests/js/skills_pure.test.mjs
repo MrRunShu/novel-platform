@@ -16,7 +16,7 @@ test("标亮「/名字」：句首、空格、标点后都算；改坏一个字�
   assert.deepEqual(lit("/听 写"), []);
   assert.deepEqual(lit("/听雪吧"), []);
   assert.deepEqual(lit("听雪"), []);
-  assert.deepEqual(lit("他/听雪"), []);
+  assert.deepEqual(lit("写1/听雪"), []);
 });
 
 test("一句里好几个；名字互相包含时取长的；拼起来还是原来那句", () => {
@@ -30,24 +30,47 @@ test("一句里好几个；名字互相包含时取长的；拼起来还是原�
 
 test("正打到哪：光标前面那个「/」；网址、分数里的不算；打全了就不再弹，后面还有更长的名字才接着弹", () => {
   const at = (text) => slashAt(text, text.length, NAMES);
-  assert.deepEqual(at("/"), { from: 0, word: "" });
-  assert.deepEqual(at("写 /听"), { from: 2, word: "听" });
-  assert.deepEqual(at("写\n/听"), { from: 2, word: "听" });
+  assert.deepEqual(at("/"), { from: 0, word: "", loose: false });
+  assert.deepEqual(at("写 /听"), { from: 2, word: "听", loose: false });
+  assert.deepEqual(at("写\n/听"), { from: 2, word: "听", loose: false });
   assert.equal(at("https:/"), null);
   assert.equal(at("https://"), null);
-  assert.equal(at("他或/"), null);
   assert.equal(at("/听雪剑法"), null);
-  assert.deepEqual(at("/听雪"), { from: 0, word: "听雪" });
+  assert.deepEqual(at("/听雪"), { from: 0, word: "听雪", loose: false });
   assert.equal(at("/听雪 写"), null);
-  assert.deepEqual(at("/Show N"), { from: 0, word: "Show N" });
-  assert.deepEqual(slashAt("/听雪", 1, NAMES), { from: 0, word: "" });
+  assert.deepEqual(at("/Show N"), { from: 0, word: "Show N", loose: false });
+  assert.deepEqual(slashAt("/听雪", 1, NAMES), { from: 0, word: "", loose: false });
 });
 
 test("筛：名字开头对得上的在前，「什么时候用」里有的也算", () => {
-  assert.deepEqual(matching(S, "").map((x) => x.id), ["k0", "k1", "k2"]);
-  assert.deepEqual(matching(S, "剑").map((x) => x.id), ["k1"]);
-  assert.deepEqual(matching(S, "show").map((x) => x.id), ["k2"]);
-  assert.deepEqual(matching(S, "第2").map((x) => x.id), ["k2"]);
+  assert.deepEqual(matching(S, { word: "" }).map((x) => x.id), ["k0", "k1", "k2"]);
+  assert.deepEqual(matching(S, { word: "剑" }).map((x) => x.id), ["k1"]);
+  assert.deepEqual(matching(S, { word: "show" }).map((x) => x.id), ["k2"]);
+  assert.deepEqual(matching(S, { word: "第2" }).map((x) => x.id), ["k2"]);
+});
+
+test("汉字后面紧跟着的「/」也弹、也标亮；日期、网址、他/她不拦", () => {
+  const at = (text) => slashAt(text, text.length, NAMES);
+  assert.deepEqual(at("这章用/"), { from: 3, word: "", loose: true });
+  assert.deepEqual(lit("这章用/听雪 写慢点"), ["听雪"]);
+  assert.deepEqual(matching(S, at("他/她")), []);
+  assert.deepEqual(matching([{ name: "听雪", when: "写她" }], at("他/她")), []); // 只有「什么时候用」对得上的不算
+  for (const text of ["2026/12/", "1/", "https://a.com/", "D:/"]) assert.equal(at(text), null, text);
+});
+
+test("「／」当「/」；句首、空格后面的「、」也弹，别的顿号不拦", () => {
+  const at = (text) => slashAt(text, text.length, NAMES);
+  assert.deepEqual(at("／听"), { from: 0, word: "听", loose: false });
+  assert.deepEqual(lit("／听雪 写"), ["听雪"]);
+  assert.deepEqual(at("、"), { from: 0, word: "", loose: true });
+  assert.deepEqual(at("写 、听"), { from: 2, word: "听", loose: true });
+  assert.equal(at("刀、"), null);
+  assert.equal(put("写 、听", at("写 、听"), 4, "听雪").text, "/听雪 ");
+});
+
+test("名字一字不差的排第一", () => {
+  const skills = [{ name: "打斗节奏", when: "" }, { name: "打斗", when: "" }];
+  assert.deepEqual(matching(skills, { word: "打斗" }).map((x) => x.name), ["打斗", "打斗节奏"]);
 });
 
 test("挑中一个：换掉打到一半的字，后面留一个空格，不多不少", () => {
@@ -69,6 +92,8 @@ test("用了哪几个写在这一次最后一句回话下面；用不了的不�
     author("i", "听雪"), { id: "j", kind: "done" },
   ];
   assert.deepEqual([...skillsUsed(rows, false)], [["d", ["听雪", "观火"]], ["j", ["听雪"]]]);
+  const later = [author("a", "听雪"), { id: "b", kind: "ai" }, { id: "c", kind: "hint", off: ["听雪"] }];
+  assert.deepEqual([...skillsUsed(later, false)], [["b", ["听雪"]]]); // 后来才停用的，不改口
   assert.deepEqual([...skillsUsed(rows, true)], [["d", ["听雪", "观火"]]]);
 });
 

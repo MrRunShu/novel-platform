@@ -65,7 +65,7 @@ class Offer:
         shown = self._on
         if len(shown) > _LISTED:
             shown = self._shelf.lately(shown)[:_LISTED]
-        rows = [f"- {_tame(x['name'])}：{_tame(x['when'])}" for x in shown]
+        rows = [f"- {tamed(x['name'])}：{tamed(x['when'])}" for x in shown]
         rows += unlisted(len(self._on) - len(shown), "个好久没用的")
         return section(_TITLE, joined(_GUARD, _ROSTER.format(most=MOST), _wrapped("名单", "\n".join(rows))))
 
@@ -116,11 +116,6 @@ class Offer:
         return [read_skill]
 
     @property
-    def has_roster(self) -> bool:
-        """这一次给的是不是名单。"""
-        return bool(self._on) and not chosen.current()
-
-    @property
     def can_read(self) -> bool:
         """有没有东西可取：名单上的，或指定的那几个带的参考文件。"""
         if picked := chosen.current():
@@ -143,14 +138,14 @@ class Offer:
         return f"{_GUARD}\n\n{text}"
 
     def _file(self, row: dict, file: str) -> str:
-        return _wrapped(f"{row['name']} 的 {file}", _tame(self._shelf.text(row["id"], file)))
+        return _wrapped(f"{row['name']} 的 {file}", tamed(self._shelf.text(row["id"], file)))
 
     def _whole(self, row: dict, note: str, given: Iterable[str] = ()) -> str:
         """row 有 id 就行。note 怎么说没给的参考文件，given 是已经给了的。"""
         found = self._shelf.get(row["id"])
         left = [x for x in found["files"] if x not in given]
         return joined(
-            _wrapped(found["name"], _tame(found["body"])), note.format(names=_tame("、".join(left))) if left else ""
+            _wrapped(found["name"], tamed(found["body"])), note.format(names=tamed("、".join(left))) if left else ""
         )
 
 
@@ -159,10 +154,10 @@ def _named(rows: list[dict], name: str) -> dict | None:
 
 
 def _wrapped(name: str, text: str) -> str:
-    return f"<<<Skill 原文开始：{_tame(name)}>>>\n{text}\n<<<Skill 原文结束>>>"
+    return f"<<<Skill 原文开始：{tamed(name)}>>>\n{text}\n<<<Skill 原文结束>>>"
 
 
-def _tame(text: str) -> str:
+def tamed(text: str) -> str:
     """标题都降到材料用不到的层级，写不出和我们一样的头尾。"""
     text = _HEADING.sub(lambda m: "#" * min(6, len(m[1]) + 3) + " ", text)
     return _UNDERLINE.sub("", text).replace("<<<", "＜＜＜").replace(">>>", "＞＞＞")

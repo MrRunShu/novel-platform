@@ -32,7 +32,14 @@ _LICENSE = re.compile(
 _NOT_CODE = re.compile(r"(?:\.(?:md|txt|rst|lesser|\d+))?", re.IGNORECASE)
 _JUNK = re.compile(r"(?:^|/)(?:__MACOSX|\.git|\.DS_Store|Thumbs\.db|desktop\.ini)(?:/|$)", re.IGNORECASE)
 _HEAD = re.compile(r"\s*---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)", re.DOTALL)
-_HEAD_CELL = re.compile(r"[\w-]+[ \t]*:")
+_HEAD_LINE = re.compile(r"[ \t]*([^\s:：#][^:：\n]{0,20}?)[ \t]*[:：][ \t]*(.*)")
+# 开头那几行认得的格子，左边是大家的各种写法
+_CELL_NAMES = {
+    **dict.fromkeys(("name", "名字", "名称", "标题"), "name"),
+    **dict.fromkeys(("description", "什么时候用", "描述", "说明", "简介", "用途"), "description"),
+    **dict.fromkeys(("license", "许可", "许可证"), "license"),
+}
+_FOLDED = re.compile(r"[>|][+-]?")
 _TITLE = re.compile(r"^#[ \t]+(.+)$", re.MULTILINE)
 _NEWLINE = re.compile("\r\n|[\r\x0b\x0c\x85\u2028\u2029]")
 # 看不见的字：能藏话给模型看，人在页面上却看不到。\ud800 这一段是半个字，存不下来
@@ -47,7 +54,8 @@ _DEVICE = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.IGNORECASE)
 class Found:
     """一个还没装的 Skill。when 空着是没写，作者补上才能装。files 是参考文件 {相对路径: 文字}，programs 只有名字。
     license 是开头写的那一句。kept 是要原样留着的 {在 KEPT 里的相对路径: 原来的字节}：原来的 SKILL.md 和许可证，自己写的没有。
-    from_file 是正文取自哪个文件，取自 SKILL.md 时是空的。notes 是要让作者看着改的几句话。"""
+    from_file 是正文取自哪个文件，取自 SKILL.md 时是空的。notes 是要让作者看着改的几句话。
+    category 只有推荐的才有。"""
 
     name: str
     when: str
@@ -58,6 +66,7 @@ class Found:
     notes: list[str] = field(default_factory=list)
     license: str = ""
     kept: dict[str, bytes] = field(default_factory=dict)
+    category: str = ""
 
 
 def read(files: list[tuple[str, bytes]], inside: str = "") -> tuple[list[Found], list[dict]]:
@@ -112,15 +121,55 @@ def one_line(text: str) -> str:
 
 
 def split_head(text: str) -> tuple[dict[str, str], str, bool]:
-    """(开头 --- 之间写的几格，只留文字和数字的, 后面的正文, 开头那几行读不读得懂)。没有那几行是空的，算读得懂。"""
-    head = _HEAD.match(text)
-    if head is None:
+    """(开头 --- 之间写的几格，格子名都换成 name、description、license, 后面的正文, 开头那几行写得标不标准)。
+    不标准的（冒号没加引号、漏了结尾的 ---）照「一行一格」取出来。没有那几行是空的，算标准。"""
+    if not re.match(r"\s*---[ \t]*\n", text):
         return {}, text, True
-    try:
-        cells = _head_cells(head[1])
-    except Exception:  # noqa: BLE001 外来的写法太怪时，yaml 抛什么的都有
-        return ({}, text[head.end() :], False) if _HEAD_CELL.match(head[1].lstrip()) else ({}, text, True)
-    return ({}, text, True) if cells is None else (cells, text[head.end() :], True)
+    head, broken = _HEAD.match(text), False
+    if head:
+        try:
+            if (cells := _head_cells(head[1])) is not None:
+                return cells, text[head.end() :], True
+        except Exception:  # noqa: BLE001 外来的写法太怪时，yaml 抛什么的都有
+            broken = True
+    cells, body = _by_line(text)
+    if cells:
+        return cells, body, bool(head) and not broken
+    if broken and _HEAD_LINE.match(head[1].lstrip()):
+        return {}, text[head.end() :], False
+    return {}, text, True
+
+
+def _by_line(text: str) -> tuple[dict[str, str], str]:
+    """开头的 --- 以后，一行一格，直到不像一格的那一行。只收认得的格子；一格都不认得是空的。"""
+    lines = text[re.match(r"\s*---[ \t]*\n", text).end() :].split("\n")
+    cells, at, now = {}, 0, ""
+    for at, line in enumerate(lines):
+        if re.fullmatch(r"---[ \t]*", line):
+            at += 1
+            break
+        cell = _HEAD_LINE.fullmatch(line)
+        if line[:1] in (" ", "\t") and at and line.strip():  # 缩进的接着上一格
+            if now:
+                cells[now] = f"{cells[now]} {line.strip()}"
+        elif cell:
+            now = _CELL_NAMES.get(cell[1].strip().lower(), "")
+            now = "" if now in cells else now  # 写了两遍的，头一遍算
+            if now:
+                cells[now] = "" if _FOLDED.fullmatch(cell[2].strip()) else cell[2]
+        elif line.strip() or not any(_cell_name(x) for x in lines[at + 1 : at + 2]):
+            break
+    else:
+        at += 1
+    cells = {k: one_line(v).strip("\"'“”") for k, v in cells.items() if not v.startswith("!!")}
+    if len(cells.get("name", "")) > NAME_MAX or cells.get("name", "").startswith(("[", "{", "&", "*", "!")):
+        del cells["name"]  # 太怪、太长，用正文的标题
+    return cells, "\n".join(lines[at:]).lstrip("\n")
+
+
+def _cell_name(line: str) -> str:
+    cell = _HEAD_LINE.fullmatch(line)
+    return _CELL_NAMES.get(cell[1].strip().lower(), "") if cell else "-" if re.fullmatch(r"---[ \t]*", line) else ""
 
 
 def _head_cells(text: str) -> dict[str, str] | None:
@@ -131,7 +180,11 @@ def _head_cells(text: str) -> dict[str, str] | None:
     cells = yaml.safe_load(text)
     if not isinstance(cells, dict):
         return None
-    return {str(k): one_line(str(v)) for k, v in cells.items() if isinstance(v, (str, int, float))}
+    found: dict[str, str] = {}
+    for k, v in cells.items():
+        if isinstance(v, (str, int, float)) and (name := _CELL_NAMES.get(str(k).strip().lower())):
+            found.setdefault(name, one_line(str(v)))
+    return found
 
 
 def too_big(what: str) -> InvalidInput:
@@ -292,7 +345,7 @@ def _one(
     if len({x.casefold() for x in files}) < len(files):
         raise InvalidInput(f"「{name}」里有两份参考文件只差大小写，存不下来")
     programs = [one_line(x)[:_SHOWN_PATH_MAX] for x, text in beside.items() if text is None]
-    notes = [] if clear else ["文件开头那几行读不懂，名字和「什么时候用」请对一下、补上"]
+    notes = [] if clear else ["文件开头那几行写得不标准，名字和「什么时候用」请对一下"]
     found = _found(name, cells.get("description", ""), body, files, programs, path if lone else "", notes)
     said = cells.get("license", "")[:_LICENSE_MAX]
     return replace(found, license=said, kept={MAIN: data, **licenses})

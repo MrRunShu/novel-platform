@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -15,8 +16,7 @@ from starlette.exceptions import HTTPException
 
 from novel_platform.api.common import Body, Svc
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.userskills import links, reading, store
-from novel_platform.userskills.offer import Offer
+from novel_platform.userskills import links, reading, recommended, store
 from novel_platform.userskills.reading import Found
 
 router = APIRouter(prefix="/api/skills")
@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/skills")
 _KEPT_SECONDS = 600.0
 _KEPT_MOST = 8  # 同时留着几份看过没装的，再多就扔最早的：每一份都占着内存
 _WRAPPING = 1024 * 1024  # 表单本身的字也要占地方
-_CELLS = ("name", "when", "body", "url", "paths")
+_CELLS = ("name", "when", "body", "url", "recommended", "paths")
 
 
 class Looked:
@@ -68,13 +68,13 @@ _looked = Looked()
 
 @router.get("")
 def list_skills(svc: Svc):
-    """skills 是清单，categories 是真有 Skill 的分类，builtin_categories 是可以选的自带分类，
-    prompt_chars 是开着的这些让 AI 每次动笔、检查、聊天大约多看多少字。"""
+    """skills 是清单，categories 是真有 Skill 的分类，builtin_categories 是可以选的自带分类；
+    recommended 是跟着软件放的推荐 [{id, name, when, category, added 装过同名的没有}]。"""
     return {
         "skills": svc.skills.listing(),
         "categories": svc.skills.categories(),
         "builtin_categories": store.builtin_categories(),
-        "prompt_chars": len(Offer(svc.skills).section()),
+        "recommended": [{**x, "added": bool(svc.skills.named(x["name"]))} for x in recommended.listing()],
     }
 
 
@@ -142,13 +142,19 @@ async def _given(request: Request) -> _Given:
 
 @router.post("/look")
 def look(given: Annotated[_Given, Depends(_given)], svc: Svc):
-    """读出里面有几个 Skill，不装。表单三选一：files（可以带同样多的 paths，是文件夹里的相对路径）；url；name、when、body（自己写的）。
-    回 {token, from_where, found, bad}，token 十分钟有效；bad 是里面不合格、装不了的 [{name, why}]。
+    """读出里面有几个 Skill，不装。表单四选一：files（可以带同样多的 paths，是文件夹里的相对路径）；url；
+    recommended（推荐的哪一份的 id）；name、when、body（自己写的）。
+    回 {token, from_where, origin, found, bad}，origin 只有推荐的才有：{author, license, url}。token 十分钟有效；bad 是里面不合格、装不了的 [{name, why}]。
     整份读不了、超了、一个能用的都没有是 400，说清是哪一条。"""
-    url, own = given.cells.get("url", "").strip(), {k: v for k, v in given.cells.items() if k != "url"}
-    if sum(map(bool, (given.files, url, any(x.strip() for x in own.values())))) != 1:
+    own = {k: v for k, v in given.cells.items() if k in ("name", "when", "body")}
+    url, wanted, origin = given.cells.get("url", "").strip(), given.cells.get("recommended", ""), None
+    if sum(map(bool, (given.files, url, wanted, any(x.strip() for x in own.values())))) != 1:
         raise InvalidInput("选文件、粘贴链接、自己写，一次只能用一种")
-    if url:
+    if wanted:
+        one, about = recommended.get(wanted)
+        found, bad, from_where = [one], [], recommended.FROM
+        origin = about.model_dump(include={"author", "license", "url"})
+    elif url:
         fetched = links.fetch(url)
         found, bad = reading.read([(fetched.name, fetched.data)], fetched.inside)
         from_where = url.partition("?")[0].partition("#")[0]  # 问号后面可能带着钥匙
@@ -161,14 +167,13 @@ def look(given: Annotated[_Given, Depends(_given)], svc: Svc):
     return {
         "token": _looked.keep(found, from_where),
         "from_where": from_where,
-        "found": [_shown(n, x, svc) for n, x in enumerate(found, 1)],
+        "origin": origin,
+        "found": [_shown(n, x) for n, x in enumerate(found, 1)],
         "bad": bad,
     }
 
 
-def _shown(n: int, x: Found, svc: Svc) -> dict:
-    """replaces 是会换掉的那个同名的 {id, name}，没有是 None。"""
-    old = svc.skills.named(x.name)
+def _shown(n: int, x: Found) -> dict:
     return {
         "n": n,
         "name": x.name,
@@ -179,14 +184,14 @@ def _shown(n: int, x: Found, svc: Svc) -> dict:
         "license": x.license,
         "from_file": x.from_file,
         "notes": x.notes,
-        "replaces": old and {"id": old["id"], "name": old["name"]},
     }
 
 
 class AddIn(Body):
     token: str
     n: int = 1  # look 回来的第几个
-    when: str | None = None  # 作者改过才给
+    name: str | None = None  # 名字、什么时候用，作者改过才给
+    when: str | None = None
     category: str = ""
 
 
@@ -194,6 +199,8 @@ class AddIn(Body):
 def add(body: AddIn, svc: Svc):
     """装上 look 看过的一个，回清单里的一项。同名的换掉，开关留着，没给分类的分类也留着。"""
     found, from_where = _looked.take(body.token, body.n)
+    if body.name is not None:
+        found = replace(found, name=body.name)
     when = found.when if body.when is None else body.when
     return svc.skills.add(found, when, body.category, from_where)
 

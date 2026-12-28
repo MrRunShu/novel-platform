@@ -34,7 +34,11 @@ export default {
       if (category !== props.modelValue) emit("update:modelValue", category);
     }
     // 输入法选字的回车不算
-    const onEnter = (e) => !e.isComposing && e.keyCode !== 229 && made.value.trim() && pick(made.value.trim());
+    function onEnter(e) {
+      if (e.isComposing || e.keyCode === 229 || !made.value.trim()) return;
+      e.preventDefault(); // 不然这一下回车会落到刚拿到焦点的按钮上，菜单又开了
+      pick(made.value.trim());
+    }
     return { root, button, open, tall, made, toggle, pick, onEnter, NAME_MAX, SKILLS };
   },
   template: `

@@ -30,6 +30,7 @@ export const SKILLS = {
   open: "查看",
   tooMany: (n, most) => `文件太多：选了 ${n} 份，一次最多 ${most} 份。`,
   tooBig: (most) => `文件太大：一次最多 ${most} MB。`,
+  recommended: "推荐",
   // 看全文
   when: "什么时候用",
   body: "内容",
@@ -37,6 +38,10 @@ export const SKILLS = {
   notRun: "不运行",
   notRunTip: "程序文件，不运行",
   from: (where) => `来自「${where}」，还没有添加`,
+  fromPack: (added) => `来自推荐，${added ? "已添加" : "还没有添加"}`,
+  origin: ({ author, license, url }) => (url ? `作者 ${author}，${license} 许可` : author),
+  original: "查看原文 ›",
+  goBack: "返回",
   fromFile: (file) => `没有 SKILL.md，读的是「${file}」`,
   replaceNote: "已有同名 Skill，添加后替换原来的。",
   programsNote: "只读取文字，附带的程序不会运行。",

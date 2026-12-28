@@ -1,6 +1,7 @@
 """写作 Skill 的页面：设置里装、写、改、删，聊天里打「/」指定，用完写一行小字。真服务加无头浏览器，模型是假的，不联网取 Skill。"""
 
 import json
+import time
 
 import builders
 import fake_app
@@ -306,13 +307,12 @@ def test_picking_with_the_keyboard_and_sending_two(talk):
     assert menu.locator("b").all_inner_texts() == ["打斗节奏", "对话带动作", "打斗"]  # 停用的不出现
     app.shot("打斜杠_清单")
     page.keyboard.type("打斗")
-    assert menu.locator("b").all_inner_texts() == ["打斗节奏", "打斗"]
+    assert menu.locator("b").all_inner_texts() == ["打斗", "打斗节奏"]  # 一字不差的排第一
     app.shot("打斜杠_筛")
     page.keyboard.press("ArrowDown")
     page.keyboard.press("ArrowUp")
     page.keyboard.press("ArrowUp")
-    assert menu.locator(".ch-sk__row--on b").inner_text() == "打斗"
-    page.keyboard.press("ArrowDown")
+    assert menu.locator(".ch-sk__row--on b").inner_text() == "打斗节奏"
     page.keyboard.press("Enter")
     assert box.input_value() == "写下一章，/打斗节奏 " and not menu.count() and app.sent == []
     page.keyboard.type("/对")
@@ -374,6 +374,11 @@ def test_escape_waves_it_away_and_other_slashes_are_left_alone(talk):
     page.keyboard.press("Escape")
     page.keyboard.type("打")
     assert not app.menu.count()
+    page.keyboard.press("Enter")
+    page.locator("[data-kind=author]", has_text="/打").wait_for()
+    page.locator(".ch-send[aria-label=发送]").wait_for()
+    page.keyboard.type("/")
+    app.menu.wait_for()
     box.fill("")
     page.keyboard.type("https:/")
     assert not app.menu.count()
@@ -381,7 +386,7 @@ def test_escape_waves_it_away_and_other_slashes_are_left_alone(talk):
     assert not app.menu.count()
     page.keyboard.press("Enter")  # 不拦着：照样发得出去
     page.locator("[data-kind=author]", has_text="没有这个").wait_for()
-    page.keyboard.type("/")
+    page.keyboard.type("/打")  # 换了一句，上一句按过 Esc 的不算数
     app.menu.wait_for()
     page.mouse.click(400, 400)
     app.menu.wait_for(state="detached")
@@ -399,7 +404,8 @@ def test_choosing_words_with_an_input_method(talk):
     ime.send("Input.dispatchKeyEvent", {"type": "rawKeyDown", **enter})
     assert app.sent == [] and box.input_value() == "/da'dou"
     ime.send("Input.insertText", {"text": "打斗"})
-    assert app.menu.locator("b").all_inner_texts() == ["打斗节奏", "打斗"]
+    assert app.menu.locator("b").all_inner_texts() == ["打斗", "打斗节奏"]
+    page.keyboard.press("ArrowDown")
     page.keyboard.press("Enter")
     ime.send("Input.imeSetComposition", {"text": "xie", "selectionStart": 3, "selectionEnd": 3})
     under, clear = page.locator(".ch-write__under"), "rgba(0, 0, 0, 0)"
@@ -485,6 +491,10 @@ def test_the_card_the_chapter_and_the_answer_all_say_what_was_used(start, monkey
     ideas = app.idea("chapter_ideas")
     ideas.locator(".ui-skills").wait_for()
     app.shot("这一章_用了")
+    old = ideas.locator("[data-idea='1'] textarea").element_handle()
+    app.button("换一批", ideas).click()  # 在同一张卡上重来，还照着它
+    page.wait_for_function("(e) => !e.isConnected || e.value.startsWith('第2批')", arg=old)
+    assert ideas.locator(".ui-skills").inner_text() == "用了 Skill：打斗节奏"
     ideas.locator("[data-idea='1'] .ch-ck").click()
     app.press("确认并写作")
     app.report("写好了第 1 章").wait_for()
@@ -511,3 +521,130 @@ def test_what_the_ai_took_by_itself_is_told_under_its_answer(talk, monkeypatch):
     line = talk.page.locator("[data-kind=ai] .ui-skills")
     line.wait_for()
     assert line.inner_text() == "用了 Skill：打斗"
+
+
+def test_right_after_a_word_and_what_an_input_method_types(talk):
+    app, page, box, menu = talk, talk.page, talk.box, talk.menu
+    box.click()
+    page.keyboard.type("这章用/")
+    menu.wait_for()
+    app.shot("汉字后面打斜杠")
+    page.keyboard.type("打斗")
+    page.keyboard.press("Enter")
+    assert box.input_value() == "这章用/打斗 " and app.lit.all_inner_texts() == ["/打斗"]
+    for typed in ("／对", "、对"):
+        box.fill("")
+        page.keyboard.insert_text(typed)
+        menu.locator("b", has_text="对话带动作").wait_for()
+        page.keyboard.press("Tab")
+        assert box.input_value() == "/对话带动作 "
+    for typed in ("他/她", "2026/12/27", "刀、枪"):
+        box.fill("")
+        page.keyboard.type(typed)
+        assert not menu.count(), typed
+
+
+def test_a_name_just_picked_is_settled_even_when_a_longer_one_begins_with_it(talk):
+    app, page, box = talk, talk.page, talk.box
+    install(app.svc, "打斗 慢镜头", "写慢动作")
+    box.click()
+    page.keyboard.type("/")
+    app.menu.locator("b", has_text="打斗 慢镜头").wait_for()
+    page.keyboard.type("打斗")
+    page.keyboard.press("Enter")
+    assert box.input_value() == "/打斗 " and not app.menu.count()
+    page.keyboard.press("Enter")
+    page.locator("[data-kind=author]", has_text="/打斗").wait_for()
+    assert len(app.sent[-1]["skills"]) == 1
+
+
+def test_why_it_was_not_sent_goes_away_once_the_words_change(talk):
+    app, page, box = talk, talk.page, talk.box
+    for n in range(5):
+        install(app.svc, f"第{n}个")
+    box.click()
+    page.keyboard.type("/第")
+    app.menu.locator("b", has_text="第4个").wait_for()
+    box.fill("/打斗 " + " ".join(f"/第{n}个" for n in range(5)))
+    page.keyboard.press("Enter")
+    fail = page.locator(".ch-in .ch-fail")
+    fail.get_by_text("最多指定 5 个").wait_for()
+    page.keyboard.press("Backspace")
+    fail.wait_for(state="detached")
+    app.problems.clear()
+
+
+# ---- 推荐、和从头点一遍挑出来的 ----
+
+
+def test_recommended_ones_are_added_one_after_another(app):
+    dialog = open_skills(app)
+    rows = dialog.locator(".sk-row")
+    rows.first.wait_for()
+    assert rows.count() >= 14 and dialog.locator(".sk-cat").first.inner_text() == "全部"
+    app.shot("Skill_推荐")
+    assert app.scan() == []
+    app.button("游戏", dialog).click()
+    app.shot("Skill_推荐_一类")
+    dialog.locator(".sk-row__main", has_text="全民领主当英雄").click()
+    dialog.get_by_text("来自推荐，还没有添加").wait_for()
+    dialog.get_by_text("自己整理", exact=True).wait_for()
+    assert not dialog.get_by_text("查看原文").count()
+    app.button("‹ Skill", dialog).click()
+    app.button("全部", dialog).click()
+    dialog.locator(".sk-row__main", has_text="去AI味").click()
+    dialog.get_by_text("作者 tance-mang，MIT 许可").wait_for()
+    app.shot("Skill_推荐_看全文")
+    assert app.scan() == []
+    app.button("添加", dialog).click()
+    said(dialog, "已添加「去AI味」")
+    app.button("添加对白", dialog).click()  # 留在这一页接着挑
+    said(dialog, "已添加「对白」")
+    assert dialog.locator(".sk-row__done").count() == 2
+    app.shot("Skill_推荐_已添加")
+    dialog.locator(".sk-row__main", has_text="对白").click()
+    dialog.get_by_text("来自推荐，已添加").wait_for()
+    app.button("返回", dialog).click()
+    app.button("‹ 全部 Skill", dialog).click()
+    assert names(dialog) == ["去AI味", "对白"]
+
+
+def test_a_head_written_loosely_is_filled_in_and_the_name_can_be_changed(app):
+    dialog = open_skills(app)
+    text = "---\nname: 听雪\ndescription: 用在这些时候: 写打斗, 写追逐\n---\n慢慢写"
+    choose(app, dialog, ("a.md", text.encode()))
+    dialog.get_by_text("写得不标准").wait_for()
+    assert dialog.get_by_label("什么时候用").input_value() == "用在这些时候: 写打斗, 写追逐"
+    dialog.get_by_label("名称").fill("听雨")
+    app.shot("Skill_开头不标准")
+    app.button("添加", dialog).click()
+    said(dialog, "已添加「听雨」")
+
+
+def test_two_switches_one_right_after_the_other_both_count(app, monkeypatch):
+    for name in ("听雪", "观火"):
+        install(app.svc, name)
+    real = app.svc.skills.turn
+    monkeypatch.setattr(app.svc.skills, "turn", lambda *a: (time.sleep(0.6), real(*a))[1])
+    dialog = open_skills(app)
+    first, second = dialog.get_by_role("switch", name="听雪"), dialog.get_by_role("switch", name="观火")
+    first.click()
+    second.click()
+    dialog.locator(".sk-switch[aria-checked=false]").nth(1).wait_for()
+    assert not any(x["on"] for x in app.svc.skills.listing())
+
+
+def test_making_a_category_that_is_there_already_just_closes_the_menu(app):
+    install(app.svc)
+    page, dialog = app.page, open_skills(app)
+    dialog.locator(".sk-row__main").click()
+    dialog.locator(".sk-pick__btn").click()
+    dialog.get_by_label("新建分类").fill("未分类")
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(200)
+    assert not dialog.locator(".sk-menu").count()
+    dialog.locator(".sk-pick__btn").click()
+    dialog.get_by_label("新建分类").fill("全部")
+    page.keyboard.press("Enter")
+    dialog.locator(".sk-err").get_by_text("不能当分类的名字").wait_for()
+    app.problems.clear()

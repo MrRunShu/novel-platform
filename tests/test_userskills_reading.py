@@ -87,18 +87,27 @@ def test_the_name_falls_back_to_the_first_title_then_the_folder():
 
 
 @pytest.mark.parametrize(
-    "head",
+    ("head", "name", "when", "clear"),
     [
-        "description: 用在: 打斗: 时候\nname: 听雪",
-        "a: &a [1]\nb: *a\nname: 听雪",
-        "name: [" + "[" * 3000,
-        "name: '没关上",
+        ("description: 用在这些时候: 写打斗, 写追逐\nname: 听雪", "听雪", "用在这些时候: 写打斗, 写追逐", False),
+        ("a: &a [1]\nb: *a\nname: 听雪", "听雪", "", False),
+        ("name: [" + "[" * 3000, "标题", "", False),
+        ("name: '听雪\ndescription: 用在: 打斗\n  和追逐", "听雪", "用在: 打斗 和追逐", False),
+        ("名称：听雪\n什么时候用：写打斗", "听雪", "写打斗", True),
+        ("名称: 听雪\n什么时候用: 写打斗", "听雪", "写打斗", True),
+        ("name：听雪\n作者：某人\ndescription：写打斗", "听雪", "写打斗", True),
     ],
 )
-def test_a_head_that_cannot_be_read_is_said_and_left_to_him(head):
+def test_a_head_written_loosely_is_taken_line_by_line(head, name, when, clear):
     found = md(f"---\n{head}\n---\n# 标题\n正文")
-    assert (found.name, found.when) == ("标题", "") and "读不懂" in found.notes[0]
-    assert found.body == "# 标题\n正文"
+    assert (found.name, found.when, found.body) == (name, when, "# 标题\n正文")
+    assert found.notes == [] if clear else "写得不标准" in found.notes[0]
+
+
+def test_a_head_never_closed_does_not_run_into_the_text():
+    found = md("---\nname: 听雪\ndescription: 写打斗\n\n# 标题\n正文：这样写\n---\n还是正文")
+    assert (found.name, found.when) == ("听雪", "写打斗") and "写得不标准" in found.notes[0]
+    assert found.body == "# 标题\n正文：这样写\n---\n还是正文"
 
 
 def test_a_line_drawn_at_the_top_is_not_a_head():
@@ -235,7 +244,7 @@ def test_a_bad_one_does_not_keep_the_good_ones_out():
 )
 def test_strange_yaml_is_said_and_never_blows_up(cell):
     found = md(f"---\nname: 听雪\ndescription: {cell}\n---\n# 标题\n正文")
-    assert (found.name, found.when) == ("标题", "") and found.notes
+    assert (found.name, found.when) == ("听雪", "") and found.notes
 
 
 def test_half_characters_are_dropped():

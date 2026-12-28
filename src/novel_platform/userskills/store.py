@@ -22,6 +22,7 @@ from novel_platform.world import library
 FOLDER = "我的Skill"
 _LIST = "清单.json"
 COMMON, NO_CATEGORY = "通用", "未分类"
+ALL = "全部"  # 页面上分类那一行的头一个
 _CATEGORY_MAX = 20
 _log = logging.getLogger(__name__)
 
@@ -150,7 +151,7 @@ class Shelf:
                 id=old.id if old else uuid.uuid4().hex[:12],
                 name=name,
                 when=when,
-                category=category or (old.category if old else ""),
+                category=category or (old.category if old else "") or found.category,
                 on=old.on if old else True,
                 added=old.added if old else stamp(),
                 used=old.used if old else "",
@@ -286,6 +287,8 @@ def _kept(name: str) -> str:
 
 def _category(text: str) -> str:
     text = reading.one_line(text)
+    if text == ALL:
+        raise InvalidInput(f"「{ALL}」不能当分类的名字，请换一个")
     if len(text) > _CATEGORY_MAX:
         raise InvalidInput(f"分类的名字最多 {_CATEGORY_MAX} 字")
     return "" if text == NO_CATEGORY else text

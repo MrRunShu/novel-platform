@@ -57,14 +57,13 @@ def test_a_file_is_looked_at_first_and_added_only_when_he_says_so(page):
             "license": "",
             "from_file": "听雪.md",
             "notes": [],
-            "replaces": None,
         }
     ]
     assert page.call("GET")["skills"] == [] and not (page.root / "我的Skill").exists()
     made = page.add(seen, when="写刀的时候", category="玄幻")
     listed = page.call("GET")
     assert listed["skills"] == [made] and listed["categories"] == ["玄幻"]
-    assert 0 < listed["prompt_chars"] < 1000 and seen["bad"] == []
+    assert seen["bad"] == [] and seen["origin"] is None
     assert listed["builtin_categories"][:3] == ["通用", "西幻", "玄幻"]
     assert (made["when"], made["on"], made["from_where"]) == ("写刀的时候", True, "听雪.md")
 
@@ -116,11 +115,10 @@ def test_a_link_to_this_computer_is_refused(page):
     assert "内网" in page.look(status=400, url="https://127.0.0.1/a.md")["detail"]
 
 
-def test_the_same_name_says_what_it_replaces(page):
+def test_the_same_name_replaces_and_stays_off(page):
     made = page.add(page.look(name="听雪", when="写打斗", body="旧的"))
     page.call("PUT", f"/{made['id']}/on", json={"on": False})
     seen = page.look(name="听雪", when="写打斗", body="新的")
-    assert seen["found"][0]["replaces"] == {"id": made["id"], "name": "听雪"}
     assert page.add(seen) == {**made, "on": False}
     assert page.call("GET", f"/{made['id']}")["body"] == "新的"
 
@@ -208,4 +206,40 @@ def test_half_characters_from_the_page_do_not_blow_up(page):
 def test_with_none_turned_on_it_costs_nothing(page):
     made = page.add(page.look(name="听雪", when="写打斗", body="旧的"))
     page.call("PUT", f"/{made['id']}/on", json={"on": False})
-    assert page.call("GET")["prompt_chars"] == 0
+
+
+# ---- 推荐 ----
+
+
+def test_recommended_ones_are_listed_read_whole_and_added_with_where_they_came_from(page):
+    listed = page.call("GET")
+    assert listed["skills"] == [] and len(listed["recommended"]) >= 14
+    assert {x["category"] for x in listed["recommended"]} <= set(listed["builtin_categories"])
+    assert not any(x["added"] for x in listed["recommended"])
+    for one in listed["recommended"]:
+        seen = page.look(recommended=one["id"])
+        [found] = seen["found"]
+        assert (found["name"], found["when"]) == (one["name"], one["when"])
+        assert found["notes"] == found["files"] == found["programs"] == [] and found["from_file"] == ""
+        assert seen["from_where"] == "推荐" and seen["origin"]["author"] and len(found["when"]) <= 120
+        made = page.add(seen)
+        assert (made["category"], made["from_where"], made["on"]) == (one["category"], "推荐", True)
+    assert all(x["added"] for x in page.call("GET")["recommended"])
+    kept = {str(x.relative_to(page.root)).replace("\\", "/").split("/", 2)[2] for x in page.root.rglob("原件/*")}
+    assert kept == {"原件/SKILL.md", "原件/LICENSE", "原件/来源.json"}
+    assert "没有这一份推荐" in page.look(recommended="没有的", status=404)["detail"]
+
+
+def test_the_one_put_together_here_has_no_link(page):
+    mine = page.look(recommended="lord-hero")
+    assert mine["origin"] == {"author": "自己整理", "license": "自己整理", "url": ""}
+
+
+def test_recommended_ones_are_packed_with_the_software():
+    config = Path(__file__).parent.parent / "pyproject.toml"
+    assert "userskills/recommended/*/*" in config.read_text(encoding="utf-8")
+
+
+def test_the_name_can_be_changed_before_it_is_added(page):
+    seen = page.look(("a.md", "---\nname: 听雪\ndescription: 用在: 打斗\n---\n正文".encode()))
+    assert page.add(seen, name="听雨", when="写雨")["name"] == "听雨"

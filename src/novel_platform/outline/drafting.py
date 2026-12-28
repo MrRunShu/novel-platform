@@ -22,6 +22,7 @@ from novel_platform.storage import jobs as job_store
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
+from novel_platform.userskills import chosen
 from novel_platform.userskills.offer import Offer
 from novel_platform.writing.draft import GO_ON, UNFINISHED
 from novel_platform.writing.write_chapter import KIND as WRITE
@@ -30,7 +31,8 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 KIND = "outline"  # 这种活在 jobs 表里的名字
-SKILLS = "skills"  # 草稿的 body 里记着用了哪几个 Skill 的那一格，不是作者能改的
+# 草稿的 body 里另外记着的两格，不是作者能改的：用了哪几个 Skill；其中作者指定的 [{id, name}]，在这张卡上重来时照样带上，不摆出去
+SKILLS, CHOSEN = "skills", "chosen_skills"
 _BLOCK = "定阶段和章"
 _RETRIES = 2
 
@@ -99,6 +101,8 @@ def start(
         body = think(model, dropped, offer)
         if used := list(dict.fromkeys([*body.get(SKILLS, []), *offer.used])):  # 只换一格的，别的格子用过的还算
             body = {**body, SKILLS: used}
+        if picked := {x["id"]: x for x in [*body.get(CHOSEN, []), *chosen.current()]}:
+            body = {**body, CHOSEN: list(picked.values())}
         with job.saving(dropped=dropped) as detail, novels.session(service.root, novel_id) as s:
             detail["draft_id"] = drafts.put(s, card_id, kind, body, said=said, stage_id=stage_id)
 

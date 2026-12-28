@@ -28,7 +28,10 @@ export default {
     const composing = ref(false); // 选字时有的输入法给那几个字铺底色，会盖住垫着的一层：这时让框自己把字画出来
     watch(text, (now) => {
       shown.value = now;
-      if (now !== input.value?.value) close(); // 不是打字改的：换了对话、发出去了
+      if (now === input.value?.value) return;
+      close(); // 不是打字改的：换了对话、发出去了。按过 Esc 的、刚挑好的都是上一句的事
+      waved = -1;
+      picked = null;
     });
 
     const all = computed(() => props.skills?.data?.skills || []);
@@ -52,12 +55,14 @@ export default {
     const typing = ref(null); // 正打着的「/…」，见 slashAt
     const active = ref(0);
     let waved = -1; // 按过 Esc 的那个「/」在第几个字：接着打也不再弹
-    const rows = computed(() => (typing.value ? matching(usable.value, typing.value.word) : []));
+    let picked = null; // 刚挑好的 { from, name }：后面接着打的字不当成更长的名字
+    const rows = computed(() => (typing.value ? matching(usable.value, typing.value) : []));
     const open = computed(() => !!typing.value && (rows.value.length > 0 || !typing.value.word)); // 打的是别的带「/」的话，不拦着
     const close = () => (typing.value = null);
     function look() {
       const el = input.value;
-      const now = props.skills && el.selectionStart === el.selectionEnd ? slashAt(el.value, el.selectionStart, names.value) : null;
+      let now = props.skills && el.selectionStart === el.selectionEnd ? slashAt(el.value, el.selectionStart, names.value) : null;
+      if (now && now.from === picked?.from && now.word.startsWith(`${picked.name} `)) now = null;
       if (now?.from !== waved) waved = -1;
       if (now && now.from === waved) return close();
       if (now && !typing.value) props.skills.load(); // 别的窗口也许刚装了一个
@@ -74,6 +79,7 @@ export default {
     function pick(skill) {
       const el = input.value;
       const { from, to, text: word } = put(el.value, typing.value, el.selectionStart, skill.name);
+      picked = { from, name: skill.name };
       el.focus();
       el.setSelectionRange(from, to);
       if (document.execCommand("insertText", false, word)) return;

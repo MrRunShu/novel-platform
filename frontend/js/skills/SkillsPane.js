@@ -1,7 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
 import { SKILLS } from "../labels/skills.js";
-import { Glyph, StateBlock, useTask } from "../ui/index.js";
+import { Glyph, StateBlock, reasonOf } from "../ui/index.js";
 import { choices, named } from "./model.js";
 import SkillAdd from "./SkillAdd.js";
 import SkillForm from "./SkillForm.js";
@@ -25,9 +25,9 @@ export default {
   setup(props) {
     const root = ref(null);
     const all = computed(() => props.shelf.data?.skills || []);
-    const wanted = ref({ name: "list" }); // list｜add｜see { id }｜look { found } 装之前看｜form { skill } 写和改
+    const wanted = ref({ name: "list" }); // list｜add｜see { id }｜look { looked, found } 装之前看｜form { skill } 写和改
     const shown = reactive({ category: "", word: "" });
-    const adding = reactive({ linking: false, url: "", looked: null, done: [] });
+    const adding = reactive({ linking: false, url: "", looked: null, done: [], category: "" });
     const seen = computed(() => all.value.find((x) => x.id === wanted.value.id));
     const view = computed(() => {
       const now = wanted.value.name === "see" && !seen.value ? { name: "list" } : wanted.value; // 看着的那一个没了
@@ -38,7 +38,7 @@ export default {
     // ---- 走到哪一屏 ----
     const go = (name, more = {}) => (wanted.value = { name, ...more });
     function home() {
-      Object.assign(adding, { linking: false, url: "", looked: null, done: [] });
+      Object.assign(adding, { linking: false, url: "", looked: null, done: [], category: "" });
       go("list");
     }
     const back = computed(() => {
@@ -86,11 +86,12 @@ export default {
       Object.assign(shown, { category: "", word: "" });
       return made;
     }
-    // 一份里有好几个：装了一个，回去接着挑；都装完了才回清单
-    async function install(found, when) {
-      await put(found.name, () => props.actions.add({ token: adding.looked.token, n: found.n, when }));
+    // 一份里有好几个的、推荐的：装了一个，回去接着挑；一份里的都装完了才回清单
+    async function install(looked, found, { name = found.name, when } = {}) {
+      await put(name, () => props.actions.add({ token: looked.token, n: found.n, name, when }));
+      if (looked.origin) return go("add");
       adding.done.push(found.n);
-      if (adding.looked.found.some((x) => !adding.done.includes(x.n))) go("add");
+      if (looked.found.some((x) => !adding.done.includes(x.n))) go("add");
       else home();
     }
     async function write(cells) {
@@ -105,13 +106,24 @@ export default {
       home();
       say(SKILLS.saidRemoved(name));
     }
-    const replaces = computed(() => !!view.value.found && !!named(all.value, view.value.found.name));
-    const turning = useTask();
-    const turn = (id, on) => turning.run(() => props.actions.turn(id, on));
+    // 每个开关各存各的，前一个还没存完也能按下一个
+    const turning = reactive(new Set());
+    const turnError = ref("");
+    async function turn(id, on) {
+      turning.add(id);
+      turnError.value = "";
+      try {
+        await props.actions.turn(id, on);
+      } catch (e) {
+        turnError.value = reasonOf(e);
+      } finally {
+        turning.delete(id);
+      }
+    }
     return {
-      root, all, view, seen, shown, adding, back, go, home, said, freshId, install, write, remove, replaces, turn, turnError: turning.error,
+      root, all, view, seen, shown, adding, back, go, home, said, freshId, install, write, remove, turn, turning, turnError,
       searchable: computed(() => all.value.length >= SEARCH_FROM), options: computed(() => choices(props.shelf.data)), COMMON, SKILLS,
-      readFound: (path) => props.actions.file({ token: adding.looked.token, n: view.value.found.n }, path),
+      readFound: (path) => props.actions.file({ token: view.value.looked.token, n: view.value.found.n }, path),
     };
   },
   template: `
@@ -124,10 +136,10 @@ export default {
         <button type="button" class="ui-icon ui-icon--s" :aria-label="COMMON.close" :title="COMMON.close" @click="$emit('close')"><Glyph name="close" :size="13" /></button></header>
       <div v-if="shelf.data && (turnError || shelf.error)" class="sk-err sk-err--top" role="alert">{{ turnError || shelf.error }}</div>
       <StateBlock v-if="!shelf.data" class="st-wait" :kind="shelf.error ? 'error' : 'loading'" :text="shelf.error" @retry="shelf.load()" />
-      <SkillList v-else-if="view.name === 'list'" :shelf="shelf.data" :shown="shown" :fresh-id="freshId" @open="go('see', { id: $event })" @turn="turn" />
-      <SkillAdd v-else-if="view.name === 'add'" :state="adding" :skills="all" :look="actions.look" :install="install" @open="go('look', { found: $event })" @write="go('form')" />
+      <SkillList v-else-if="view.name === 'list'" :shelf="shelf.data" :shown="shown" :fresh-id="freshId" :turning="turning" @open="go('see', { id: $event })" @turn="turn" />
+      <SkillAdd v-else-if="view.name === 'add'" :state="adding" :shelf="shelf.data" :look="actions.look" :install="install" @open="(looked, found) => go('look', { looked, found })" @write="go('form')" />
       <SkillView v-else-if="view.name === 'see'" :key="seen.id" :skill="seen" :categories="options" :actions="actions" :remove="() => remove(seen)" @edit="go('form', { skill: $event })" />
-      <SkillPreview v-else-if="view.name === 'look'" :looked="adding.looked" :found="view.found" :replaces="replaces" :install="(when) => install(view.found, when)" :read-file="readFound" @back="go('add')" />
+      <SkillPreview v-else-if="view.name === 'look'" :looked="view.looked" :found="view.found" :skills="all" :install="(cells) => install(view.looked, view.found, cells)" :read-file="readFound" @back="go('add')" />
       <SkillForm v-else :key="view.skill?.id || 'new'" :skill="view.skill" :skills="all" :work="write" @back="back.go()" />
       <div v-if="said" class="sk-said" role="status">{{ said }}</div>
     </div>`,

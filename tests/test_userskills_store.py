@@ -147,3 +147,10 @@ def test_the_original_stays_through_edits_and_goes_when_it_is_replaced(shelf, ro
     assert (found["body"], found["license"], found["files"]) == ("改过的", "MIT", ["例.md"])
     put(shelf, body="新的")
     assert list(root.rglob("原件")) == [] and shelf.get(made["id"])["license"] == ""
+
+
+def test_the_word_for_every_category_cannot_be_one(shelf):
+    made = put(shelf)
+    with pytest.raises(InvalidInput, match="不能当分类的名字"):
+        shelf.edit(made["id"], category=" 全部 ")
+    assert shelf.edit(made["id"], category="未分类")["category"] == "未分类"

@@ -56,6 +56,7 @@
 .sk-bad span { font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-err-text); }
 
 .sk-switch { flex: none; width: 52px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--ui-r-12); background: transparent; cursor: pointer; }
+.sk-switch:disabled { cursor: default; opacity: 0.6; }
 .sk-switch i { position: relative; width: 36px; height: 22px; border-radius: var(--ui-r-pill); background: var(--ui-dashed); transition: background 0.16s; }
 .sk-switch i::after { content: ''; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--ui-surface); box-shadow: 0 1px 2px rgba(31, 42, 36, 0.25); transition: transform 0.16s; }
 .sk-switch[aria-checked="true"] i { background: var(--ui-mid-green); }
@@ -129,6 +130,7 @@
 .sk-origin { flex: none; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .sk-origin b { font-size: 20px; line-height: 1.5; }
 .sk-origin span { font-size: var(--ui-fs-13); color: var(--ui-muted); }
+.sk-origin a { margin-left: 8px; color: var(--ui-deep); }
 .sk-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
 .sk-scroll > * { flex: none; }
 .sk-foot { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
